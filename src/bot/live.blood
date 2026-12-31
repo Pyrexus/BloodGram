@@ -93,3 +93,16 @@ priv fn network(e: http.ClientError) -> BotError {
         .Response { status, .. } => BotError.Network { detail: "unreadable answer, HTTP $status" },
     }
 }
+
+/// Whether `token` has the form `<bot id>:<secret>`. Only `Bot.get_me` can tell if it is in use.
+pub fn is_bot_token(token: str) -> bool {
+    let at = token.find(":") ?? return false
+    let digits = token[0..at].clone()
+    let secret = token[at + 1..token.len()].clone()
+    if (std.num.parse_i64(digits) ?? 0) <= 0 || digits.starts_with("+") || secret.len() < 30 { return false }
+    for i in 0..secret.len() {
+        let b = secret.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') { return false }
+    }
+    true
+}

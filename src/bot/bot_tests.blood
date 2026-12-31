@@ -110,3 +110,8 @@ test "shortcuts fill in the chat, the topic and the reply" {
         assert m.url() == .Some("https://t.me/c/1234567890/7")
     }
 }
+
+test "the form of a token" {
+    let secret = "a".repeat(35)
+    assert is_bot_token("42:$secret") && !is_bot_token("42:short") && !is_bot_token("x:$secret") && !is_bot_token(secret) && !is_bot_token("42:${secret}!")
+}
