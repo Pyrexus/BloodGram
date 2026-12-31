@@ -32,6 +32,7 @@ jobs:
         run: |
           for g in tools/gen/bot_api.py tools/gen/tl.py; do if [ -f "$g" ]; then python3 "$g"; fi; done
           git diff --exit-code
+          python3 tools/check_docs.py
       - name: Install Blood
         env:
           GH_TOKEN: ${{ github.token }}

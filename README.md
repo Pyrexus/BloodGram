@@ -36,10 +36,11 @@ layer Echo: bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
 }
 ```
 
-The whole program, with its `main`, is [examples/src/echo.blood](examples/src/echo.blood). More examples:
+The whole program, with its `main`, is [examples/src/echo.blood](examples/src/echo.blood). **[Writing a bot](docs/guide.md)** explains the rest. More examples:
 
 - [survey](examples/src/survey.blood): a conversation in steps that survives a restart
 - [menu](examples/src/menu.blood): buttons, formatting, default settings, and staying within Telegram's limits
+- [parts](examples/src/parts.blood): a larger bot in parts, with a test
 - [many](examples/src/many.blood): several bots in one process
 
 Run one from this repository with Blood 0.0.28:
