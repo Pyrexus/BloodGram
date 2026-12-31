@@ -1,0 +1,39 @@
+namespace bloodgram
+
+/// What every storage has to do. Storages of other packages can run it too.
+priv fn check_storage() needs { Storage } fails { StorageError } {
+    assert Storage.load("a")? is .None
+    Storage.save("a", .Some("{\"x\":\"é\"}"))?
+    Storage.save("A/../b", .Some("2"))?
+    Storage.save("a", .Some("1"))?
+    assert Storage.load("a")? == .Some("1") && Storage.load("A/../b")? == .Some("2")
+    Storage.save("a", .None)?
+    Storage.save("a", .None)?
+    assert Storage.load("a")? is .None && Storage.load("A/../b")? == .Some("2")
+}
+
+test "the memory storage" {
+    provide { Storage.Memory } { check_storage()? }
+}
+
+test "the file storage keeps records in its folder" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/states")?
+        provide { Storage.File("/states") } { check_storage()? }
+        // A new storage on the same folder finds the old records.
+        provide { Storage.File("/states") } { assert Storage.load("A/../b")? == .Some("2") }
+        assert std.sys.Fs.list("/states")?.len() == 1
+    }
+}
+
+test "states can be entered and left again" {
+    provide { Storage.Memory } {
+        let ctx = Context.new(std.json.decode<Update>(r#"{"update_id":1,"poll_answer":{"poll_id":"1","option_ids":[],"option_persistent_ids":[],"user":{"id":5,"is_bot":false,"first_name":"A"}}}"#)?)
+        ctx.key = "k"
+        ctx.enter("one")?
+        ctx.enter("two")?
+        assert ctx.back()? && ctx.state == "one"
+        assert !ctx.back()? && ctx.state == ""
+        assert Storage.load("k")? is .None
+    }
+}
