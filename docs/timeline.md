@@ -3,10 +3,10 @@
 ## CURRENT STATE
 
 - **Phase:** 3, bot framework, in progress; phase 4 crypto and transports in parallel
-- **Work in progress:** shortcuts, formatting and utilities (lead, `main`); MTProto crypto and transports (agy, branch `phase4/crypto-transport`)
+- **Work in progress:** TL types and codec, package `bloodgram.tl` (lead); fixes, handshake, session and network (Neon, branch `phase4/crypto-transport`)
 - **Active sub-agents:** agy (Antigravity CLI, Gemini 4 Neon XHigh), at the owner's request; the lead reviews its work before merging
 - **Blockers:** none. A test bot token and an `api_id` are needed later for live tests
-- **Exact next step:** finish the framework utilities, then storages, then TL generation
+- **Exact next step:** finish tools/gen/tl.py and its tests; review Neon's fixes and merge
 
 ## LOG
 
@@ -45,6 +45,11 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T028 | 2026-12-31 20:15 | owner | delegate | branch phase4/crypto-transport | The owner runs Neon in their own window, as headless mode refused its shell commands | in progress | |
 | T029 | 2026-12-31 20:25 | lead | create | src/app, src/fsm | Phase 3: routes, filters, context, conversations, hooks, polling, webhook | done; 24 of 24 tests pass in CI | this commit |
 | T030 | 2026-12-31 20:25 | lead | decision | src/app/polling.blood | A compiled regex cannot be shared between tasks | every worker builds its own dispatcher; updates of one conversation share a worker, which keeps their order without locks | this commit |
+| T031 | 2026-12-31 21:05 | lead | create | src/text, src/utils, src/i18n, src/bot/layers.blood, examples | Phase 3: formatting, keyboards, links, albums, signature checks, translations, wrapping layers, example bots | done; 110 of 110 tests pass in CI; nothing has been sent to Telegram yet | d1dd9fe to d923b9b |
+| T032 | 2026-12-31 21:05 | lead | create | tools/gen/bot_api.py | Hand-written tests covered only a few methods | generated tests encode and decode all 426 types and 194 methods | cca97af |
+| T033 | 2026-12-31 21:05 | lead | edit | .github/workflows/ci.yml | CI ran one after the other and looked for tests in src only | four parallel jobs; every *_tests.blood file in the repo is dealt out | d1dd9fe |
+| T034 | 2026-12-31 21:10 | lead | review | branch phase4/crypto-transport | Neon finished crypto and transports | native CI run is green; review found defects (padded intermediate loses padded packets and errors, fixed Miller-Rabin bases, incomplete fake TLS, missing RSA keys); not merged until fixed | not merged |
+| T035 | 2026-12-31 21:10 | lead | delegate | branch phase4/crypto-transport | Next part for Neon | PLANNED: the fixes, then MTProto wire types, auth key handshake, session and network link | |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

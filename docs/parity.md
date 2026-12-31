@@ -1,7 +1,7 @@
 # BloodGram parity
 
 Status values: `todo`, `wip`, `done`, `tested` (done and covered by tests), `skip` (with a reason).
-Everything is `todo` until the owner approves the build. Phase numbers refer to [plan.md](plan.md).
+`tested` for the Bot API means that a generated test encodes and decodes it; no request has been sent to Telegram yet. Phase numbers refer to [plan.md](plan.md).
 
 Sources and licences are in [research.md](research.md). Names only are listed; no code or documentation text was copied.
 
@@ -19,631 +19,631 @@ Sources and licences are in [research.md](research.md). Names only are listed; n
 
 | Method | Section | Status |
 |---|---|---|
-| `getUpdates` | Getting updates | todo |
-| `setWebhook` | Getting updates | todo |
-| `deleteWebhook` | Getting updates | todo |
-| `getWebhookInfo` | Getting updates | todo |
-| `getMe` | Available methods | todo |
-| `logOut` | Available methods | todo |
-| `close` | Available methods | todo |
-| `sendMessage` | Available methods | todo |
-| `forwardMessage` | Available methods | todo |
-| `forwardMessages` | Available methods | todo |
-| `copyMessage` | Available methods | todo |
-| `copyMessages` | Available methods | todo |
-| `sendPhoto` | Available methods | todo |
-| `sendLivePhoto` | Available methods | todo |
-| `sendAudio` | Available methods | todo |
-| `sendDocument` | Available methods | todo |
-| `sendVideo` | Available methods | todo |
-| `sendAnimation` | Available methods | todo |
-| `sendVoice` | Available methods | todo |
-| `sendVideoNote` | Available methods | todo |
-| `sendWidget` | Available methods | todo |
-| `sendSharedWidget` | Available methods | todo |
-| `sendPaidMedia` | Available methods | todo |
-| `sendMediaGroup` | Available methods | todo |
-| `sendLocation` | Available methods | todo |
-| `sendVenue` | Available methods | todo |
-| `sendContact` | Available methods | todo |
-| `sendPoll` | Available methods | todo |
-| `sendChecklist` | Available methods | todo |
-| `sendDice` | Available methods | todo |
-| `sendMessageDraft` | Available methods | todo |
-| `sendChatAction` | Available methods | todo |
-| `setMessageReaction` | Available methods | todo |
-| `getUserProfilePhotos` | Available methods | todo |
-| `getUserProfileAudios` | Available methods | todo |
-| `setUserEmojiStatus` | Available methods | todo |
-| `getFile` | Available methods | todo |
-| `banChatMember` | Available methods | todo |
-| `unbanChatMember` | Available methods | todo |
-| `restrictChatMember` | Available methods | todo |
-| `promoteChatMember` | Available methods | todo |
-| `setChatAdministratorCustomTitle` | Available methods | todo |
-| `setChatMemberTag` | Available methods | todo |
-| `banChatSenderChat` | Available methods | todo |
-| `unbanChatSenderChat` | Available methods | todo |
-| `setChatPermissions` | Available methods | todo |
-| `exportChatInviteLink` | Available methods | todo |
-| `createChatInviteLink` | Available methods | todo |
-| `editChatInviteLink` | Available methods | todo |
-| `createChatSubscriptionInviteLink` | Available methods | todo |
-| `editChatSubscriptionInviteLink` | Available methods | todo |
-| `revokeChatInviteLink` | Available methods | todo |
-| `approveChatJoinRequest` | Available methods | todo |
-| `declineChatJoinRequest` | Available methods | todo |
-| `answerChatJoinRequestQuery` | Available methods | todo |
-| `sendChatJoinRequestWebApp` | Available methods | todo |
-| `setChatPhoto` | Available methods | todo |
-| `deleteChatPhoto` | Available methods | todo |
-| `setChatTitle` | Available methods | todo |
-| `setChatDescription` | Available methods | todo |
-| `pinChatMessage` | Available methods | todo |
-| `unpinChatMessage` | Available methods | todo |
-| `unpinAllChatMessages` | Available methods | todo |
-| `leaveChat` | Available methods | todo |
-| `getChat` | Available methods | todo |
-| `getChatAdministrators` | Available methods | todo |
-| `getChatMemberCount` | Available methods | todo |
-| `getChatMember` | Available methods | todo |
-| `getChatShareThemeBackdrops` | Available methods | todo |
-| `getUserPersonalChatMessages` | Available methods | todo |
-| `setChatStickerSet` | Available methods | todo |
-| `deleteChatStickerSet` | Available methods | todo |
-| `getForumTopicIconStickers` | Available methods | todo |
-| `createForumTopic` | Available methods | todo |
-| `editForumTopic` | Available methods | todo |
-| `closeForumTopic` | Available methods | todo |
-| `reopenForumTopic` | Available methods | todo |
-| `deleteForumTopic` | Available methods | todo |
-| `unpinAllForumTopicMessages` | Available methods | todo |
-| `editGeneralForumTopic` | Available methods | todo |
-| `closeGeneralForumTopic` | Available methods | todo |
-| `reopenGeneralForumTopic` | Available methods | todo |
-| `hideGeneralForumTopic` | Available methods | todo |
-| `unhideGeneralForumTopic` | Available methods | todo |
-| `unpinAllGeneralForumTopicMessages` | Available methods | todo |
-| `answerCallbackQuery` | Available methods | todo |
-| `answerWidgetQuery` | Available methods | todo |
-| `answerGuestQuery` | Available methods | todo |
-| `getUserChatBoosts` | Available methods | todo |
-| `getBusinessConnection` | Available methods | todo |
-| `getManagedBotToken` | Available methods | todo |
-| `replaceManagedBotToken` | Available methods | todo |
-| `getManagedBotAccessSettings` | Available methods | todo |
-| `setManagedBotAccessSettings` | Available methods | todo |
-| `setMySettings` | Available methods | todo |
-| `setMyCommands` | Available methods | todo |
-| `deleteMyCommands` | Available methods | todo |
-| `getMyCommands` | Available methods | todo |
-| `setMyName` | Available methods | todo |
-| `getMyName` | Available methods | todo |
-| `setMyDescription` | Available methods | todo |
-| `getMyDescription` | Available methods | todo |
-| `setMyShortDescription` | Available methods | todo |
-| `getMyShortDescription` | Available methods | todo |
-| `setMyProfilePhoto` | Available methods | todo |
-| `removeMyProfilePhoto` | Available methods | todo |
-| `setChatMenuButton` | Available methods | todo |
-| `getChatMenuButton` | Available methods | todo |
-| `setMyDefaultAdministratorRights` | Available methods | todo |
-| `getMyDefaultAdministratorRights` | Available methods | todo |
-| `getAvailableGifts` | Available methods | todo |
-| `sendGift` | Available methods | todo |
-| `giftPremiumSubscription` | Available methods | todo |
-| `verifyUser` | Available methods | todo |
-| `verifyChat` | Available methods | todo |
-| `removeUserVerification` | Available methods | todo |
-| `removeChatVerification` | Available methods | todo |
-| `readBusinessMessage` | Available methods | todo |
-| `deleteBusinessMessages` | Available methods | todo |
-| `setBusinessAccountName` | Available methods | todo |
-| `setBusinessAccountUsername` | Available methods | todo |
-| `setBusinessAccountBio` | Available methods | todo |
-| `setBusinessAccountProfilePhoto` | Available methods | todo |
-| `removeBusinessAccountProfilePhoto` | Available methods | todo |
-| `setBusinessAccountGiftSettings` | Available methods | todo |
-| `getBusinessAccountStarBalance` | Available methods | todo |
-| `transferBusinessAccountStars` | Available methods | todo |
-| `getBusinessAccountGifts` | Available methods | todo |
-| `getUserGifts` | Available methods | todo |
-| `getChatGifts` | Available methods | todo |
-| `getUniqueGift` | Available methods | todo |
-| `convertGiftToStars` | Available methods | todo |
-| `upgradeGift` | Available methods | todo |
-| `transferGift` | Available methods | todo |
-| `deleteBusinessAccountGift` | Available methods | todo |
-| `postStory` | Available methods | todo |
-| `repostStory` | Available methods | todo |
-| `editStory` | Available methods | todo |
-| `deleteStory` | Available methods | todo |
-| `answerWebAppQuery` | Available methods | todo |
-| `savePreparedInlineMessage` | Available methods | todo |
-| `savePreparedKeyboardButton` | Available methods | todo |
-| `editMessageText` | Updating messages | todo |
-| `editMessageCaption` | Updating messages | todo |
-| `editMessageMedia` | Updating messages | todo |
-| `editMessageLiveLocation` | Updating messages | todo |
-| `stopMessageLiveLocation` | Updating messages | todo |
-| `editMessageChecklist` | Updating messages | todo |
-| `editMessageWidgetData` | Updating messages | todo |
-| `editSharedWidgetData` | Updating messages | todo |
-| `editMessageReplyMarkup` | Updating messages | todo |
-| `stopPoll` | Updating messages | todo |
-| `editEphemeralMessageText` | Updating messages | todo |
-| `editEphemeralMessageMedia` | Updating messages | todo |
-| `editEphemeralMessageCaption` | Updating messages | todo |
-| `editEphemeralMessageReplyMarkup` | Updating messages | todo |
-| `approveSuggestedPost` | Updating messages | todo |
-| `declineSuggestedPost` | Updating messages | todo |
-| `deleteMessage` | Updating messages | todo |
-| `deleteMessages` | Updating messages | todo |
-| `deleteEphemeralMessage` | Updating messages | todo |
-| `deleteMessageReaction` | Updating messages | todo |
-| `deleteAllMessageReactions` | Updating messages | todo |
-| `sendSticker` | Stickers | todo |
-| `getStickerSet` | Stickers | todo |
-| `getCustomEmojiStickers` | Stickers | todo |
-| `uploadStickerFile` | Stickers | todo |
-| `createNewStickerSet` | Stickers | todo |
-| `addStickerToSet` | Stickers | todo |
-| `setStickerPositionInSet` | Stickers | todo |
-| `deleteStickerFromSet` | Stickers | todo |
-| `replaceStickerInSet` | Stickers | todo |
-| `setStickerEmojiList` | Stickers | todo |
-| `setStickerKeywords` | Stickers | todo |
-| `setStickerMaskPosition` | Stickers | todo |
-| `setStickerSetTitle` | Stickers | todo |
-| `setStickerSetThumbnail` | Stickers | todo |
-| `setCustomEmojiStickerSetThumbnail` | Stickers | todo |
-| `deleteStickerSet` | Stickers | todo |
-| `sendRichMessage` | Rich messages | todo |
-| `sendRichMessageDraft` | Rich messages | todo |
-| `answerInlineQuery` | Inline mode | todo |
-| `sendInvoice` | Payments | todo |
-| `createInvoiceLink` | Payments | todo |
-| `answerShippingQuery` | Payments | todo |
-| `answerPreCheckoutQuery` | Payments | todo |
-| `getMyStarBalance` | Payments | todo |
-| `getStarTransactions` | Payments | todo |
-| `refundStarPayment` | Payments | todo |
-| `editUserStarSubscription` | Payments | todo |
-| `setPassportDataErrors` | Telegram Passport | todo |
-| `sendGame` | Games | todo |
-| `setGameScore` | Games | todo |
-| `getGameHighScores` | Games | todo |
+| `getUpdates` | Getting updates | tested |
+| `setWebhook` | Getting updates | tested |
+| `deleteWebhook` | Getting updates | tested |
+| `getWebhookInfo` | Getting updates | tested |
+| `getMe` | Available methods | tested |
+| `logOut` | Available methods | tested |
+| `close` | Available methods | tested |
+| `sendMessage` | Available methods | tested |
+| `forwardMessage` | Available methods | tested |
+| `forwardMessages` | Available methods | tested |
+| `copyMessage` | Available methods | tested |
+| `copyMessages` | Available methods | tested |
+| `sendPhoto` | Available methods | tested |
+| `sendLivePhoto` | Available methods | tested |
+| `sendAudio` | Available methods | tested |
+| `sendDocument` | Available methods | tested |
+| `sendVideo` | Available methods | tested |
+| `sendAnimation` | Available methods | tested |
+| `sendVoice` | Available methods | tested |
+| `sendVideoNote` | Available methods | tested |
+| `sendWidget` | Available methods | tested |
+| `sendSharedWidget` | Available methods | tested |
+| `sendPaidMedia` | Available methods | tested |
+| `sendMediaGroup` | Available methods | tested |
+| `sendLocation` | Available methods | tested |
+| `sendVenue` | Available methods | tested |
+| `sendContact` | Available methods | tested |
+| `sendPoll` | Available methods | tested |
+| `sendChecklist` | Available methods | tested |
+| `sendDice` | Available methods | tested |
+| `sendMessageDraft` | Available methods | tested |
+| `sendChatAction` | Available methods | tested |
+| `setMessageReaction` | Available methods | tested |
+| `getUserProfilePhotos` | Available methods | tested |
+| `getUserProfileAudios` | Available methods | tested |
+| `setUserEmojiStatus` | Available methods | tested |
+| `getFile` | Available methods | tested |
+| `banChatMember` | Available methods | tested |
+| `unbanChatMember` | Available methods | tested |
+| `restrictChatMember` | Available methods | tested |
+| `promoteChatMember` | Available methods | tested |
+| `setChatAdministratorCustomTitle` | Available methods | tested |
+| `setChatMemberTag` | Available methods | tested |
+| `banChatSenderChat` | Available methods | tested |
+| `unbanChatSenderChat` | Available methods | tested |
+| `setChatPermissions` | Available methods | tested |
+| `exportChatInviteLink` | Available methods | tested |
+| `createChatInviteLink` | Available methods | tested |
+| `editChatInviteLink` | Available methods | tested |
+| `createChatSubscriptionInviteLink` | Available methods | tested |
+| `editChatSubscriptionInviteLink` | Available methods | tested |
+| `revokeChatInviteLink` | Available methods | tested |
+| `approveChatJoinRequest` | Available methods | tested |
+| `declineChatJoinRequest` | Available methods | tested |
+| `answerChatJoinRequestQuery` | Available methods | tested |
+| `sendChatJoinRequestWebApp` | Available methods | tested |
+| `setChatPhoto` | Available methods | tested |
+| `deleteChatPhoto` | Available methods | tested |
+| `setChatTitle` | Available methods | tested |
+| `setChatDescription` | Available methods | tested |
+| `pinChatMessage` | Available methods | tested |
+| `unpinChatMessage` | Available methods | tested |
+| `unpinAllChatMessages` | Available methods | tested |
+| `leaveChat` | Available methods | tested |
+| `getChat` | Available methods | tested |
+| `getChatAdministrators` | Available methods | tested |
+| `getChatMemberCount` | Available methods | tested |
+| `getChatMember` | Available methods | tested |
+| `getChatShareThemeBackdrops` | Available methods | tested |
+| `getUserPersonalChatMessages` | Available methods | tested |
+| `setChatStickerSet` | Available methods | tested |
+| `deleteChatStickerSet` | Available methods | tested |
+| `getForumTopicIconStickers` | Available methods | tested |
+| `createForumTopic` | Available methods | tested |
+| `editForumTopic` | Available methods | tested |
+| `closeForumTopic` | Available methods | tested |
+| `reopenForumTopic` | Available methods | tested |
+| `deleteForumTopic` | Available methods | tested |
+| `unpinAllForumTopicMessages` | Available methods | tested |
+| `editGeneralForumTopic` | Available methods | tested |
+| `closeGeneralForumTopic` | Available methods | tested |
+| `reopenGeneralForumTopic` | Available methods | tested |
+| `hideGeneralForumTopic` | Available methods | tested |
+| `unhideGeneralForumTopic` | Available methods | tested |
+| `unpinAllGeneralForumTopicMessages` | Available methods | tested |
+| `answerCallbackQuery` | Available methods | tested |
+| `answerWidgetQuery` | Available methods | tested |
+| `answerGuestQuery` | Available methods | tested |
+| `getUserChatBoosts` | Available methods | tested |
+| `getBusinessConnection` | Available methods | tested |
+| `getManagedBotToken` | Available methods | tested |
+| `replaceManagedBotToken` | Available methods | tested |
+| `getManagedBotAccessSettings` | Available methods | tested |
+| `setManagedBotAccessSettings` | Available methods | tested |
+| `setMySettings` | Available methods | tested |
+| `setMyCommands` | Available methods | tested |
+| `deleteMyCommands` | Available methods | tested |
+| `getMyCommands` | Available methods | tested |
+| `setMyName` | Available methods | tested |
+| `getMyName` | Available methods | tested |
+| `setMyDescription` | Available methods | tested |
+| `getMyDescription` | Available methods | tested |
+| `setMyShortDescription` | Available methods | tested |
+| `getMyShortDescription` | Available methods | tested |
+| `setMyProfilePhoto` | Available methods | tested |
+| `removeMyProfilePhoto` | Available methods | tested |
+| `setChatMenuButton` | Available methods | tested |
+| `getChatMenuButton` | Available methods | tested |
+| `setMyDefaultAdministratorRights` | Available methods | tested |
+| `getMyDefaultAdministratorRights` | Available methods | tested |
+| `getAvailableGifts` | Available methods | tested |
+| `sendGift` | Available methods | tested |
+| `giftPremiumSubscription` | Available methods | tested |
+| `verifyUser` | Available methods | tested |
+| `verifyChat` | Available methods | tested |
+| `removeUserVerification` | Available methods | tested |
+| `removeChatVerification` | Available methods | tested |
+| `readBusinessMessage` | Available methods | tested |
+| `deleteBusinessMessages` | Available methods | tested |
+| `setBusinessAccountName` | Available methods | tested |
+| `setBusinessAccountUsername` | Available methods | tested |
+| `setBusinessAccountBio` | Available methods | tested |
+| `setBusinessAccountProfilePhoto` | Available methods | tested |
+| `removeBusinessAccountProfilePhoto` | Available methods | tested |
+| `setBusinessAccountGiftSettings` | Available methods | tested |
+| `getBusinessAccountStarBalance` | Available methods | tested |
+| `transferBusinessAccountStars` | Available methods | tested |
+| `getBusinessAccountGifts` | Available methods | tested |
+| `getUserGifts` | Available methods | tested |
+| `getChatGifts` | Available methods | tested |
+| `getUniqueGift` | Available methods | tested |
+| `convertGiftToStars` | Available methods | tested |
+| `upgradeGift` | Available methods | tested |
+| `transferGift` | Available methods | tested |
+| `deleteBusinessAccountGift` | Available methods | tested |
+| `postStory` | Available methods | tested |
+| `repostStory` | Available methods | tested |
+| `editStory` | Available methods | tested |
+| `deleteStory` | Available methods | tested |
+| `answerWebAppQuery` | Available methods | tested |
+| `savePreparedInlineMessage` | Available methods | tested |
+| `savePreparedKeyboardButton` | Available methods | tested |
+| `editMessageText` | Updating messages | tested |
+| `editMessageCaption` | Updating messages | tested |
+| `editMessageMedia` | Updating messages | tested |
+| `editMessageLiveLocation` | Updating messages | tested |
+| `stopMessageLiveLocation` | Updating messages | tested |
+| `editMessageChecklist` | Updating messages | tested |
+| `editMessageWidgetData` | Updating messages | tested |
+| `editSharedWidgetData` | Updating messages | tested |
+| `editMessageReplyMarkup` | Updating messages | tested |
+| `stopPoll` | Updating messages | tested |
+| `editEphemeralMessageText` | Updating messages | tested |
+| `editEphemeralMessageMedia` | Updating messages | tested |
+| `editEphemeralMessageCaption` | Updating messages | tested |
+| `editEphemeralMessageReplyMarkup` | Updating messages | tested |
+| `approveSuggestedPost` | Updating messages | tested |
+| `declineSuggestedPost` | Updating messages | tested |
+| `deleteMessage` | Updating messages | tested |
+| `deleteMessages` | Updating messages | tested |
+| `deleteEphemeralMessage` | Updating messages | tested |
+| `deleteMessageReaction` | Updating messages | tested |
+| `deleteAllMessageReactions` | Updating messages | tested |
+| `sendSticker` | Stickers | tested |
+| `getStickerSet` | Stickers | tested |
+| `getCustomEmojiStickers` | Stickers | tested |
+| `uploadStickerFile` | Stickers | tested |
+| `createNewStickerSet` | Stickers | tested |
+| `addStickerToSet` | Stickers | tested |
+| `setStickerPositionInSet` | Stickers | tested |
+| `deleteStickerFromSet` | Stickers | tested |
+| `replaceStickerInSet` | Stickers | tested |
+| `setStickerEmojiList` | Stickers | tested |
+| `setStickerKeywords` | Stickers | tested |
+| `setStickerMaskPosition` | Stickers | tested |
+| `setStickerSetTitle` | Stickers | tested |
+| `setStickerSetThumbnail` | Stickers | tested |
+| `setCustomEmojiStickerSetThumbnail` | Stickers | tested |
+| `deleteStickerSet` | Stickers | tested |
+| `sendRichMessage` | Rich messages | tested |
+| `sendRichMessageDraft` | Rich messages | tested |
+| `answerInlineQuery` | Inline mode | tested |
+| `sendInvoice` | Payments | tested |
+| `createInvoiceLink` | Payments | tested |
+| `answerShippingQuery` | Payments | tested |
+| `answerPreCheckoutQuery` | Payments | tested |
+| `getMyStarBalance` | Payments | tested |
+| `getStarTransactions` | Payments | tested |
+| `refundStarPayment` | Payments | tested |
+| `editUserStarSubscription` | Payments | tested |
+| `setPassportDataErrors` | Telegram Passport | tested |
+| `sendGame` | Games | tested |
+| `setGameScore` | Games | tested |
+| `getGameHighScores` | Games | tested |
 
 ## Bot API types
 
 | Type | Section | Status |
 |---|---|---|
-| `Update` | Getting updates | todo |
-| `WebhookInfo` | Getting updates | todo |
-| `BotFullInfo` | Available types | todo |
-| `User` | Available types | todo |
-| `Chat` | Available types | todo |
-| `ChatFullInfo` | Available types | todo |
-| `Message` | Available types | todo |
-| `MessageId` | Available types | todo |
-| `InaccessibleMessage` | Available types | todo |
-| `MaybeInaccessibleMessage` | Available types | todo |
-| `MessageEntity` | Available types | todo |
-| `TextQuote` | Available types | todo |
-| `ExternalReplyInfo` | Available types | todo |
-| `ReplyParameters` | Available types | todo |
-| `EphemeralMessageParameters` | Available types | todo |
-| `MessageOrigin` | Available types | todo |
-| `MessageOriginUser` | Available types | todo |
-| `MessageOriginHiddenUser` | Available types | todo |
-| `MessageOriginChat` | Available types | todo |
-| `MessageOriginChannel` | Available types | todo |
-| `PhotoSize` | Available types | todo |
-| `Animation` | Available types | todo |
-| `Audio` | Available types | todo |
-| `Document` | Available types | todo |
-| `LivePhoto` | Available types | todo |
-| `Story` | Available types | todo |
-| `VideoQuality` | Available types | todo |
-| `Video` | Available types | todo |
-| `VideoNote` | Available types | todo |
-| `Voice` | Available types | todo |
-| `Widget` | Available types | todo |
-| `PaidMediaInfo` | Available types | todo |
-| `PaidMedia` | Available types | todo |
-| `PaidMediaLivePhoto` | Available types | todo |
-| `PaidMediaPhoto` | Available types | todo |
-| `PaidMediaPreview` | Available types | todo |
-| `PaidMediaVideo` | Available types | todo |
-| `Contact` | Available types | todo |
-| `Dice` | Available types | todo |
-| `Link` | Available types | todo |
-| `PollMedia` | Available types | todo |
-| `InputPollMedia` | Available types | todo |
-| `InputPollOptionMedia` | Available types | todo |
-| `PollOption` | Available types | todo |
-| `InputPollOption` | Available types | todo |
-| `PollAnswer` | Available types | todo |
-| `Poll` | Available types | todo |
-| `ChecklistTask` | Available types | todo |
-| `Checklist` | Available types | todo |
-| `InputChecklistTask` | Available types | todo |
-| `InputChecklist` | Available types | todo |
-| `Location` | Available types | todo |
-| `Venue` | Available types | todo |
-| `WebAppData` | Available types | todo |
-| `ProximityAlertTriggered` | Available types | todo |
-| `MessageAutoDeleteTimerChanged` | Available types | todo |
-| `ManagedBotCreated` | Available types | todo |
-| `ManagedBotUpdated` | Available types | todo |
-| `BotSubscriptionUpdated` | Available types | todo |
-| `MessageGenerationStopped` | Available types | todo |
-| `PollOptionAdded` | Available types | todo |
-| `PollOptionDeleted` | Available types | todo |
-| `ChatBoostAdded` | Available types | todo |
-| `BackgroundFill` | Available types | todo |
-| `BackgroundFillSolid` | Available types | todo |
-| `BackgroundFillGradient` | Available types | todo |
-| `BackgroundFillFreeformGradient` | Available types | todo |
-| `BackgroundType` | Available types | todo |
-| `BackgroundTypeFill` | Available types | todo |
-| `BackgroundTypeWallpaper` | Available types | todo |
-| `BackgroundTypePattern` | Available types | todo |
-| `BackgroundTypeChatTheme` | Available types | todo |
-| `ChatBackground` | Available types | todo |
-| `ChecklistTasksDone` | Available types | todo |
-| `ChecklistTasksAdded` | Available types | todo |
-| `CommunityChatAdded` | Available types | todo |
-| `CommunityChatJoined` | Available types | todo |
-| `CommunityChatRemoved` | Available types | todo |
-| `ForumTopicCreated` | Available types | todo |
-| `ForumTopicClosed` | Available types | todo |
-| `ForumTopicEdited` | Available types | todo |
-| `ForumTopicReopened` | Available types | todo |
-| `GeneralForumTopicHidden` | Available types | todo |
-| `GeneralForumTopicUnhidden` | Available types | todo |
-| `SharedUser` | Available types | todo |
-| `UsersShared` | Available types | todo |
-| `ChatShared` | Available types | todo |
-| `WriteAccessAllowed` | Available types | todo |
-| `VideoChatScheduled` | Available types | todo |
-| `VideoChatStarted` | Available types | todo |
-| `VideoChatEnded` | Available types | todo |
-| `VideoChatParticipantsInvited` | Available types | todo |
-| `PaidMessagePriceChanged` | Available types | todo |
-| `DirectMessagePriceChanged` | Available types | todo |
-| `SuggestedPostApproved` | Available types | todo |
-| `SuggestedPostApprovalFailed` | Available types | todo |
-| `SuggestedPostDeclined` | Available types | todo |
-| `SuggestedPostPaid` | Available types | todo |
-| `SuggestedPostRefunded` | Available types | todo |
-| `PaidMessagesWaived` | Available types | todo |
-| `TonWalletTransfer` | Available types | todo |
-| `GiveawayCreated` | Available types | todo |
-| `Giveaway` | Available types | todo |
-| `GiveawayWinners` | Available types | todo |
-| `GiveawayCompleted` | Available types | todo |
-| `LinkPreviewOptions` | Available types | todo |
-| `SuggestedPostPrice` | Available types | todo |
-| `SuggestedPostInfo` | Available types | todo |
-| `SuggestedPostParameters` | Available types | todo |
-| `DirectMessagesTopic` | Available types | todo |
-| `UserProfilePhotos` | Available types | todo |
-| `UserProfileAudios` | Available types | todo |
-| `File` | Available types | todo |
-| `WebAppInfo` | Available types | todo |
-| `ReplyKeyboardMarkup` | Available types | todo |
-| `KeyboardButton` | Available types | todo |
-| `KeyboardButtonRequestUsers` | Available types | todo |
-| `KeyboardButtonRequestChat` | Available types | todo |
-| `KeyboardButtonRequestManagedBot` | Available types | todo |
-| `KeyboardButtonPollType` | Available types | todo |
-| `ReplyKeyboardRemove` | Available types | todo |
-| `InlineKeyboardMarkup` | Available types | todo |
-| `InlineKeyboardButton` | Available types | todo |
-| `LoginUrl` | Available types | todo |
-| `SwitchInlineQueryChosenChat` | Available types | todo |
-| `CopyTextButton` | Available types | todo |
-| `DisabledButton` | Available types | todo |
-| `CallbackQuery` | Available types | todo |
-| `WidgetQueryType` | Available types | todo |
-| `WidgetQueryTypeData` | Available types | todo |
-| `WidgetQueryTypeSignData` | Available types | todo |
-| `WidgetQueryTypeSentTransaction` | Available types | todo |
-| `WidgetQueryWallet` | Available types | todo |
-| `WidgetQuery` | Available types | todo |
-| `SharedWidgetQuery` | Available types | todo |
-| `ForceReply` | Available types | todo |
-| `Community` | Available types | todo |
-| `ChatPhoto` | Available types | todo |
-| `ChatInviteLink` | Available types | todo |
-| `ChatAdministratorRights` | Available types | todo |
-| `ChatMemberUpdated` | Available types | todo |
-| `ChatMember` | Available types | todo |
-| `ChatMemberOwner` | Available types | todo |
-| `ChatMemberAdministrator` | Available types | todo |
-| `ChatMemberMember` | Available types | todo |
-| `ChatMemberRestricted` | Available types | todo |
-| `ChatMemberLeft` | Available types | todo |
-| `ChatMemberBanned` | Available types | todo |
-| `ChatJoinRequest` | Available types | todo |
-| `ChatPermissions` | Available types | todo |
-| `Birthdate` | Available types | todo |
-| `BusinessIntro` | Available types | todo |
-| `BusinessLocation` | Available types | todo |
-| `BusinessOpeningHoursInterval` | Available types | todo |
-| `BusinessOpeningHours` | Available types | todo |
-| `UserRating` | Available types | todo |
-| `AreaPosition` | Available types | todo |
-| `TonNft` | Available types | todo |
-| `TonNftAttribute` | Available types | todo |
-| `TonWalletCardSticker` | Available types | todo |
-| `TonWalletCard` | Available types | todo |
-| `EmojiType` | Available types | todo |
-| `EmojiTypeEmoji` | Available types | todo |
-| `EmojiTypeCustomEmoji` | Available types | todo |
-| `ChatShareTheme` | Available types | todo |
-| `ChatShareThemeEmoji` | Available types | todo |
-| `ChatShareThemeUniqueGift` | Available types | todo |
-| `ChatShareThemeBackdrops` | Available types | todo |
-| `ChatShareThemeBackdrop` | Available types | todo |
-| `LocationAddress` | Available types | todo |
-| `StoryAreaType` | Available types | todo |
-| `StoryAreaTypeLocation` | Available types | todo |
-| `StoryAreaTypeSuggestedReaction` | Available types | todo |
-| `StoryAreaTypeLink` | Available types | todo |
-| `StoryAreaTypeWeather` | Available types | todo |
-| `StoryAreaTypeUniqueGift` | Available types | todo |
-| `StoryArea` | Available types | todo |
-| `ChatLocation` | Available types | todo |
-| `ReactionType` | Available types | todo |
-| `ReactionTypeEmoji` | Available types | todo |
-| `ReactionTypeCustomEmoji` | Available types | todo |
-| `ReactionTypePaid` | Available types | todo |
-| `ReactionCount` | Available types | todo |
-| `MessageReactionUpdated` | Available types | todo |
-| `MessageReactionCountUpdated` | Available types | todo |
-| `ForumTopic` | Available types | todo |
-| `GiftBackground` | Available types | todo |
-| `Gift` | Available types | todo |
-| `Gifts` | Available types | todo |
-| `UniqueGiftModel` | Available types | todo |
-| `UniqueGiftSymbol` | Available types | todo |
-| `UniqueGiftBackdropColors` | Available types | todo |
-| `UniqueGiftBackdrop` | Available types | todo |
-| `UniqueGiftColors` | Available types | todo |
-| `UniqueGift` | Available types | todo |
-| `GiftInfo` | Available types | todo |
-| `UniqueGiftInfo` | Available types | todo |
-| `OwnedGift` | Available types | todo |
-| `OwnedGiftRegular` | Available types | todo |
-| `OwnedGiftUnique` | Available types | todo |
-| `OwnedGifts` | Available types | todo |
-| `BotAccessSettings` | Available types | todo |
-| `AcceptedGiftTypes` | Available types | todo |
-| `StarAmount` | Available types | todo |
-| `BotCommand` | Available types | todo |
-| `BotCommandScope` | Available types | todo |
-| `BotCommandScopeDefault` | Available types | todo |
-| `BotCommandScopeAllPrivateChats` | Available types | todo |
-| `BotCommandScopeAllGroupChats` | Available types | todo |
-| `BotCommandScopeAllChatAdministrators` | Available types | todo |
-| `BotCommandScopeChat` | Available types | todo |
-| `BotCommandScopeChatAdministrators` | Available types | todo |
-| `BotCommandScopeChatMember` | Available types | todo |
-| `BotName` | Available types | todo |
-| `BotDescription` | Available types | todo |
-| `BotShortDescription` | Available types | todo |
-| `MenuButton` | Available types | todo |
-| `MenuButtonCommands` | Available types | todo |
-| `MenuButtonWebApp` | Available types | todo |
-| `MenuButtonDefault` | Available types | todo |
-| `ChatBoostSource` | Available types | todo |
-| `ChatBoostSourcePremium` | Available types | todo |
-| `ChatBoostSourceGiftCode` | Available types | todo |
-| `ChatBoostSourceGiveaway` | Available types | todo |
-| `ChatBoost` | Available types | todo |
-| `ChatBoostUpdated` | Available types | todo |
-| `ChatBoostRemoved` | Available types | todo |
-| `ChatOwnerLeft` | Available types | todo |
-| `ChatOwnerChanged` | Available types | todo |
-| `UserChatBoosts` | Available types | todo |
-| `BusinessBotRights` | Available types | todo |
-| `BusinessConnection` | Available types | todo |
-| `BusinessMessagesDeleted` | Available types | todo |
-| `SentWebAppMessage` | Available types | todo |
-| `SentGuestMessage` | Available types | todo |
-| `PreparedInlineMessage` | Available types | todo |
-| `PreparedKeyboardButton` | Available types | todo |
-| `ResponseParameters` | Available types | todo |
-| `InputMedia` | Available types | todo |
-| `InputMediaAnimation` | Available types | todo |
-| `InputMediaAudio` | Available types | todo |
-| `InputMediaDocument` | Available types | todo |
-| `InputMediaLink` | Available types | todo |
-| `InputMediaLivePhoto` | Available types | todo |
-| `InputMediaLocation` | Available types | todo |
-| `InputMediaPhoto` | Available types | todo |
-| `InputMediaSticker` | Available types | todo |
-| `InputMediaVenue` | Available types | todo |
-| `InputMediaVideo` | Available types | todo |
-| `InputMediaVoiceNote` | Available types | todo |
-| `InputFile` | Available types | todo |
-| `InputPaidMedia` | Available types | todo |
-| `InputPaidMediaLivePhoto` | Available types | todo |
-| `InputPaidMediaPhoto` | Available types | todo |
-| `InputPaidMediaVideo` | Available types | todo |
-| `InputProfilePhoto` | Available types | todo |
-| `InputProfilePhotoStatic` | Available types | todo |
-| `InputProfilePhotoAnimated` | Available types | todo |
-| `InputStoryContent` | Available types | todo |
-| `InputStoryContentPhoto` | Available types | todo |
-| `InputStoryContentVideo` | Available types | todo |
-| `Sticker` | Stickers | todo |
-| `StickerSet` | Stickers | todo |
-| `MaskPosition` | Stickers | todo |
-| `InputSticker` | Stickers | todo |
-| `RichMessage` | Rich messages | todo |
-| `InputRichMessage` | Rich messages | todo |
-| `InputRichMessageMedia` | Rich messages | todo |
-| `RichMessageButton` | Rich messages | todo |
-| `RichText` | Rich messages | todo |
-| `RichTextBold` | Rich messages | todo |
-| `RichTextItalic` | Rich messages | todo |
-| `RichTextUnderline` | Rich messages | todo |
-| `RichTextStrikethrough` | Rich messages | todo |
-| `RichTextSpoiler` | Rich messages | todo |
-| `RichTextDateTime` | Rich messages | todo |
-| `RichTextTextMention` | Rich messages | todo |
-| `RichTextSubscript` | Rich messages | todo |
-| `RichTextSuperscript` | Rich messages | todo |
-| `RichTextMarked` | Rich messages | todo |
-| `RichTextCode` | Rich messages | todo |
-| `RichTextCustomEmoji` | Rich messages | todo |
-| `RichTextMathematicalExpression` | Rich messages | todo |
-| `RichTextUrl` | Rich messages | todo |
-| `RichTextEmailAddress` | Rich messages | todo |
-| `RichTextPhoneNumber` | Rich messages | todo |
-| `RichTextBankCardNumber` | Rich messages | todo |
-| `RichTextTonAddress` | Rich messages | todo |
-| `RichTextMention` | Rich messages | todo |
-| `RichTextHashtag` | Rich messages | todo |
-| `RichTextCashtag` | Rich messages | todo |
-| `RichTextBotCommand` | Rich messages | todo |
-| `RichTextButton` | Rich messages | todo |
-| `RichTextAnchor` | Rich messages | todo |
-| `RichTextAnchorLink` | Rich messages | todo |
-| `RichTextReference` | Rich messages | todo |
-| `RichTextReferenceLink` | Rich messages | todo |
-| `RichBlockCaption` | Rich messages | todo |
-| `RichBlockTableCell` | Rich messages | todo |
-| `RichBlockListItem` | Rich messages | todo |
-| `RichBlock` | Rich messages | todo |
-| `RichBlockParagraph` | Rich messages | todo |
-| `RichBlockSectionHeading` | Rich messages | todo |
-| `RichBlockPreformatted` | Rich messages | todo |
-| `RichBlockFooter` | Rich messages | todo |
-| `RichBlockDivider` | Rich messages | todo |
-| `RichBlockMathematicalExpression` | Rich messages | todo |
-| `RichBlockAnchor` | Rich messages | todo |
-| `RichBlockList` | Rich messages | todo |
-| `RichBlockBlockQuotation` | Rich messages | todo |
-| `RichBlockExpandableBlockQuotation` | Rich messages | todo |
-| `RichBlockPullQuotation` | Rich messages | todo |
-| `RichBlockCollage` | Rich messages | todo |
-| `RichBlockSlideshow` | Rich messages | todo |
-| `RichBlockTable` | Rich messages | todo |
-| `RichBlockDetails` | Rich messages | todo |
-| `RichBlockMap` | Rich messages | todo |
-| `RichBlockButtons` | Rich messages | todo |
-| `RichBlockAnimation` | Rich messages | todo |
-| `RichBlockAudio` | Rich messages | todo |
-| `RichBlockDocument` | Rich messages | todo |
-| `RichBlockPhoto` | Rich messages | todo |
-| `RichBlockVideo` | Rich messages | todo |
-| `RichBlockVoiceNote` | Rich messages | todo |
-| `RichBlockThinking` | Rich messages | todo |
-| `InputRichBlockListItem` | Rich messages | todo |
-| `InputRichBlock` | Rich messages | todo |
-| `InputRichBlockParagraph` | Rich messages | todo |
-| `InputRichBlockSectionHeading` | Rich messages | todo |
-| `InputRichBlockPreformatted` | Rich messages | todo |
-| `InputRichBlockFooter` | Rich messages | todo |
-| `InputRichBlockDivider` | Rich messages | todo |
-| `InputRichBlockMathematicalExpression` | Rich messages | todo |
-| `InputRichBlockAnchor` | Rich messages | todo |
-| `InputRichBlockList` | Rich messages | todo |
-| `InputRichBlockBlockQuotation` | Rich messages | todo |
-| `InputRichBlockExpandableBlockQuotation` | Rich messages | todo |
-| `InputRichBlockPullQuotation` | Rich messages | todo |
-| `InputRichBlockCollage` | Rich messages | todo |
-| `InputRichBlockSlideshow` | Rich messages | todo |
-| `InputRichBlockTable` | Rich messages | todo |
-| `InputRichBlockDetails` | Rich messages | todo |
-| `InputRichBlockMap` | Rich messages | todo |
-| `InputRichBlockButtons` | Rich messages | todo |
-| `InputRichBlockAnimation` | Rich messages | todo |
-| `InputRichBlockAudio` | Rich messages | todo |
-| `InputRichBlockDocument` | Rich messages | todo |
-| `InputRichBlockPhoto` | Rich messages | todo |
-| `InputRichBlockVideo` | Rich messages | todo |
-| `InputRichBlockVoiceNote` | Rich messages | todo |
-| `InputRichBlockThinking` | Rich messages | todo |
-| `InlineQuery` | Inline mode | todo |
-| `InlineQueryResultsButton` | Inline mode | todo |
-| `InlineQueryResult` | Inline mode | todo |
-| `InlineQueryResultArticle` | Inline mode | todo |
-| `InlineQueryResultPhoto` | Inline mode | todo |
-| `InlineQueryResultGif` | Inline mode | todo |
-| `InlineQueryResultMpeg4Gif` | Inline mode | todo |
-| `InlineQueryResultVideo` | Inline mode | todo |
-| `InlineQueryResultAudio` | Inline mode | todo |
-| `InlineQueryResultVoice` | Inline mode | todo |
-| `InlineQueryResultDocument` | Inline mode | todo |
-| `InlineQueryResultLocation` | Inline mode | todo |
-| `InlineQueryResultVenue` | Inline mode | todo |
-| `InlineQueryResultContact` | Inline mode | todo |
-| `InlineQueryResultGame` | Inline mode | todo |
-| `InlineQueryResultCachedPhoto` | Inline mode | todo |
-| `InlineQueryResultCachedGif` | Inline mode | todo |
-| `InlineQueryResultCachedMpeg4Gif` | Inline mode | todo |
-| `InlineQueryResultCachedSticker` | Inline mode | todo |
-| `InlineQueryResultCachedDocument` | Inline mode | todo |
-| `InlineQueryResultCachedVideo` | Inline mode | todo |
-| `InlineQueryResultCachedVoice` | Inline mode | todo |
-| `InlineQueryResultCachedAudio` | Inline mode | todo |
-| `InputMessageContent` | Inline mode | todo |
-| `InputTextMessageContent` | Inline mode | todo |
-| `InputRichMessageContent` | Inline mode | todo |
-| `InputLocationMessageContent` | Inline mode | todo |
-| `InputVenueMessageContent` | Inline mode | todo |
-| `InputContactMessageContent` | Inline mode | todo |
-| `InputInvoiceMessageContent` | Inline mode | todo |
-| `InputWidgetMessageContent` | Inline mode | todo |
-| `InputSharedWidgetMessageContent` | Inline mode | todo |
-| `ChosenInlineResult` | Inline mode | todo |
-| `LabeledPrice` | Payments | todo |
-| `Invoice` | Payments | todo |
-| `ShippingAddress` | Payments | todo |
-| `OrderInfo` | Payments | todo |
-| `ShippingOption` | Payments | todo |
-| `SuccessfulPayment` | Payments | todo |
-| `RefundedPayment` | Payments | todo |
-| `ShippingQuery` | Payments | todo |
-| `PreCheckoutQuery` | Payments | todo |
-| `PaidMediaPurchased` | Payments | todo |
-| `RevenueWithdrawalState` | Payments | todo |
-| `RevenueWithdrawalStatePending` | Payments | todo |
-| `RevenueWithdrawalStateSucceeded` | Payments | todo |
-| `RevenueWithdrawalStateFailed` | Payments | todo |
-| `AffiliateInfo` | Payments | todo |
-| `TransactionPartner` | Payments | todo |
-| `TransactionPartnerUser` | Payments | todo |
-| `TransactionPartnerChat` | Payments | todo |
-| `TransactionPartnerAffiliateProgram` | Payments | todo |
-| `TransactionPartnerFragment` | Payments | todo |
-| `TransactionPartnerTelegramAds` | Payments | todo |
-| `TransactionPartnerTelegramApi` | Payments | todo |
-| `TransactionPartnerOther` | Payments | todo |
-| `StarTransaction` | Payments | todo |
-| `StarTransactions` | Payments | todo |
-| `PassportData` | Telegram Passport | todo |
-| `PassportFile` | Telegram Passport | todo |
-| `EncryptedPassportElement` | Telegram Passport | todo |
-| `EncryptedCredentials` | Telegram Passport | todo |
-| `PassportElementError` | Telegram Passport | todo |
-| `PassportElementErrorDataField` | Telegram Passport | todo |
-| `PassportElementErrorFrontSide` | Telegram Passport | todo |
-| `PassportElementErrorReverseSide` | Telegram Passport | todo |
-| `PassportElementErrorSelfie` | Telegram Passport | todo |
-| `PassportElementErrorFile` | Telegram Passport | todo |
-| `PassportElementErrorFiles` | Telegram Passport | todo |
-| `PassportElementErrorTranslationFile` | Telegram Passport | todo |
-| `PassportElementErrorTranslationFiles` | Telegram Passport | todo |
-| `PassportElementErrorUnspecified` | Telegram Passport | todo |
-| `Game` | Games | todo |
-| `CallbackGame` | Games | todo |
-| `GameHighScore` | Games | todo |
+| `Update` | Getting updates | tested |
+| `WebhookInfo` | Getting updates | tested |
+| `BotFullInfo` | Available types | tested |
+| `User` | Available types | tested |
+| `Chat` | Available types | tested |
+| `ChatFullInfo` | Available types | tested |
+| `Message` | Available types | tested |
+| `MessageId` | Available types | tested |
+| `InaccessibleMessage` | Available types | tested |
+| `MaybeInaccessibleMessage` | Available types | tested |
+| `MessageEntity` | Available types | tested |
+| `TextQuote` | Available types | tested |
+| `ExternalReplyInfo` | Available types | tested |
+| `ReplyParameters` | Available types | tested |
+| `EphemeralMessageParameters` | Available types | tested |
+| `MessageOrigin` | Available types | tested |
+| `MessageOriginUser` | Available types | tested |
+| `MessageOriginHiddenUser` | Available types | tested |
+| `MessageOriginChat` | Available types | tested |
+| `MessageOriginChannel` | Available types | tested |
+| `PhotoSize` | Available types | tested |
+| `Animation` | Available types | tested |
+| `Audio` | Available types | tested |
+| `Document` | Available types | tested |
+| `LivePhoto` | Available types | tested |
+| `Story` | Available types | tested |
+| `VideoQuality` | Available types | tested |
+| `Video` | Available types | tested |
+| `VideoNote` | Available types | tested |
+| `Voice` | Available types | tested |
+| `Widget` | Available types | tested |
+| `PaidMediaInfo` | Available types | tested |
+| `PaidMedia` | Available types | tested |
+| `PaidMediaLivePhoto` | Available types | tested |
+| `PaidMediaPhoto` | Available types | tested |
+| `PaidMediaPreview` | Available types | tested |
+| `PaidMediaVideo` | Available types | tested |
+| `Contact` | Available types | tested |
+| `Dice` | Available types | tested |
+| `Link` | Available types | tested |
+| `PollMedia` | Available types | tested |
+| `InputPollMedia` | Available types | tested |
+| `InputPollOptionMedia` | Available types | tested |
+| `PollOption` | Available types | tested |
+| `InputPollOption` | Available types | tested |
+| `PollAnswer` | Available types | tested |
+| `Poll` | Available types | tested |
+| `ChecklistTask` | Available types | tested |
+| `Checklist` | Available types | tested |
+| `InputChecklistTask` | Available types | tested |
+| `InputChecklist` | Available types | tested |
+| `Location` | Available types | tested |
+| `Venue` | Available types | tested |
+| `WebAppData` | Available types | tested |
+| `ProximityAlertTriggered` | Available types | tested |
+| `MessageAutoDeleteTimerChanged` | Available types | tested |
+| `ManagedBotCreated` | Available types | tested |
+| `ManagedBotUpdated` | Available types | tested |
+| `BotSubscriptionUpdated` | Available types | tested |
+| `MessageGenerationStopped` | Available types | tested |
+| `PollOptionAdded` | Available types | tested |
+| `PollOptionDeleted` | Available types | tested |
+| `ChatBoostAdded` | Available types | tested |
+| `BackgroundFill` | Available types | tested |
+| `BackgroundFillSolid` | Available types | tested |
+| `BackgroundFillGradient` | Available types | tested |
+| `BackgroundFillFreeformGradient` | Available types | tested |
+| `BackgroundType` | Available types | tested |
+| `BackgroundTypeFill` | Available types | tested |
+| `BackgroundTypeWallpaper` | Available types | tested |
+| `BackgroundTypePattern` | Available types | tested |
+| `BackgroundTypeChatTheme` | Available types | tested |
+| `ChatBackground` | Available types | tested |
+| `ChecklistTasksDone` | Available types | tested |
+| `ChecklistTasksAdded` | Available types | tested |
+| `CommunityChatAdded` | Available types | tested |
+| `CommunityChatJoined` | Available types | tested |
+| `CommunityChatRemoved` | Available types | tested |
+| `ForumTopicCreated` | Available types | tested |
+| `ForumTopicClosed` | Available types | tested |
+| `ForumTopicEdited` | Available types | tested |
+| `ForumTopicReopened` | Available types | tested |
+| `GeneralForumTopicHidden` | Available types | tested |
+| `GeneralForumTopicUnhidden` | Available types | tested |
+| `SharedUser` | Available types | tested |
+| `UsersShared` | Available types | tested |
+| `ChatShared` | Available types | tested |
+| `WriteAccessAllowed` | Available types | tested |
+| `VideoChatScheduled` | Available types | tested |
+| `VideoChatStarted` | Available types | tested |
+| `VideoChatEnded` | Available types | tested |
+| `VideoChatParticipantsInvited` | Available types | tested |
+| `PaidMessagePriceChanged` | Available types | tested |
+| `DirectMessagePriceChanged` | Available types | tested |
+| `SuggestedPostApproved` | Available types | tested |
+| `SuggestedPostApprovalFailed` | Available types | tested |
+| `SuggestedPostDeclined` | Available types | tested |
+| `SuggestedPostPaid` | Available types | tested |
+| `SuggestedPostRefunded` | Available types | tested |
+| `PaidMessagesWaived` | Available types | tested |
+| `TonWalletTransfer` | Available types | tested |
+| `GiveawayCreated` | Available types | tested |
+| `Giveaway` | Available types | tested |
+| `GiveawayWinners` | Available types | tested |
+| `GiveawayCompleted` | Available types | tested |
+| `LinkPreviewOptions` | Available types | tested |
+| `SuggestedPostPrice` | Available types | tested |
+| `SuggestedPostInfo` | Available types | tested |
+| `SuggestedPostParameters` | Available types | tested |
+| `DirectMessagesTopic` | Available types | tested |
+| `UserProfilePhotos` | Available types | tested |
+| `UserProfileAudios` | Available types | tested |
+| `File` | Available types | tested |
+| `WebAppInfo` | Available types | tested |
+| `ReplyKeyboardMarkup` | Available types | tested |
+| `KeyboardButton` | Available types | tested |
+| `KeyboardButtonRequestUsers` | Available types | tested |
+| `KeyboardButtonRequestChat` | Available types | tested |
+| `KeyboardButtonRequestManagedBot` | Available types | tested |
+| `KeyboardButtonPollType` | Available types | tested |
+| `ReplyKeyboardRemove` | Available types | tested |
+| `InlineKeyboardMarkup` | Available types | tested |
+| `InlineKeyboardButton` | Available types | tested |
+| `LoginUrl` | Available types | tested |
+| `SwitchInlineQueryChosenChat` | Available types | tested |
+| `CopyTextButton` | Available types | tested |
+| `DisabledButton` | Available types | tested |
+| `CallbackQuery` | Available types | tested |
+| `WidgetQueryType` | Available types | tested |
+| `WidgetQueryTypeData` | Available types | tested |
+| `WidgetQueryTypeSignData` | Available types | tested |
+| `WidgetQueryTypeSentTransaction` | Available types | tested |
+| `WidgetQueryWallet` | Available types | tested |
+| `WidgetQuery` | Available types | tested |
+| `SharedWidgetQuery` | Available types | tested |
+| `ForceReply` | Available types | tested |
+| `Community` | Available types | tested |
+| `ChatPhoto` | Available types | tested |
+| `ChatInviteLink` | Available types | tested |
+| `ChatAdministratorRights` | Available types | tested |
+| `ChatMemberUpdated` | Available types | tested |
+| `ChatMember` | Available types | tested |
+| `ChatMemberOwner` | Available types | tested |
+| `ChatMemberAdministrator` | Available types | tested |
+| `ChatMemberMember` | Available types | tested |
+| `ChatMemberRestricted` | Available types | tested |
+| `ChatMemberLeft` | Available types | tested |
+| `ChatMemberBanned` | Available types | tested |
+| `ChatJoinRequest` | Available types | tested |
+| `ChatPermissions` | Available types | tested |
+| `Birthdate` | Available types | tested |
+| `BusinessIntro` | Available types | tested |
+| `BusinessLocation` | Available types | tested |
+| `BusinessOpeningHoursInterval` | Available types | tested |
+| `BusinessOpeningHours` | Available types | tested |
+| `UserRating` | Available types | tested |
+| `AreaPosition` | Available types | tested |
+| `TonNft` | Available types | tested |
+| `TonNftAttribute` | Available types | tested |
+| `TonWalletCardSticker` | Available types | tested |
+| `TonWalletCard` | Available types | tested |
+| `EmojiType` | Available types | tested |
+| `EmojiTypeEmoji` | Available types | tested |
+| `EmojiTypeCustomEmoji` | Available types | tested |
+| `ChatShareTheme` | Available types | tested |
+| `ChatShareThemeEmoji` | Available types | tested |
+| `ChatShareThemeUniqueGift` | Available types | tested |
+| `ChatShareThemeBackdrops` | Available types | tested |
+| `ChatShareThemeBackdrop` | Available types | tested |
+| `LocationAddress` | Available types | tested |
+| `StoryAreaType` | Available types | tested |
+| `StoryAreaTypeLocation` | Available types | tested |
+| `StoryAreaTypeSuggestedReaction` | Available types | tested |
+| `StoryAreaTypeLink` | Available types | tested |
+| `StoryAreaTypeWeather` | Available types | tested |
+| `StoryAreaTypeUniqueGift` | Available types | tested |
+| `StoryArea` | Available types | tested |
+| `ChatLocation` | Available types | tested |
+| `ReactionType` | Available types | tested |
+| `ReactionTypeEmoji` | Available types | tested |
+| `ReactionTypeCustomEmoji` | Available types | tested |
+| `ReactionTypePaid` | Available types | tested |
+| `ReactionCount` | Available types | tested |
+| `MessageReactionUpdated` | Available types | tested |
+| `MessageReactionCountUpdated` | Available types | tested |
+| `ForumTopic` | Available types | tested |
+| `GiftBackground` | Available types | tested |
+| `Gift` | Available types | tested |
+| `Gifts` | Available types | tested |
+| `UniqueGiftModel` | Available types | tested |
+| `UniqueGiftSymbol` | Available types | tested |
+| `UniqueGiftBackdropColors` | Available types | tested |
+| `UniqueGiftBackdrop` | Available types | tested |
+| `UniqueGiftColors` | Available types | tested |
+| `UniqueGift` | Available types | tested |
+| `GiftInfo` | Available types | tested |
+| `UniqueGiftInfo` | Available types | tested |
+| `OwnedGift` | Available types | tested |
+| `OwnedGiftRegular` | Available types | tested |
+| `OwnedGiftUnique` | Available types | tested |
+| `OwnedGifts` | Available types | tested |
+| `BotAccessSettings` | Available types | tested |
+| `AcceptedGiftTypes` | Available types | tested |
+| `StarAmount` | Available types | tested |
+| `BotCommand` | Available types | tested |
+| `BotCommandScope` | Available types | tested |
+| `BotCommandScopeDefault` | Available types | tested |
+| `BotCommandScopeAllPrivateChats` | Available types | tested |
+| `BotCommandScopeAllGroupChats` | Available types | tested |
+| `BotCommandScopeAllChatAdministrators` | Available types | tested |
+| `BotCommandScopeChat` | Available types | tested |
+| `BotCommandScopeChatAdministrators` | Available types | tested |
+| `BotCommandScopeChatMember` | Available types | tested |
+| `BotName` | Available types | tested |
+| `BotDescription` | Available types | tested |
+| `BotShortDescription` | Available types | tested |
+| `MenuButton` | Available types | tested |
+| `MenuButtonCommands` | Available types | tested |
+| `MenuButtonWebApp` | Available types | tested |
+| `MenuButtonDefault` | Available types | tested |
+| `ChatBoostSource` | Available types | tested |
+| `ChatBoostSourcePremium` | Available types | tested |
+| `ChatBoostSourceGiftCode` | Available types | tested |
+| `ChatBoostSourceGiveaway` | Available types | tested |
+| `ChatBoost` | Available types | tested |
+| `ChatBoostUpdated` | Available types | tested |
+| `ChatBoostRemoved` | Available types | tested |
+| `ChatOwnerLeft` | Available types | tested |
+| `ChatOwnerChanged` | Available types | tested |
+| `UserChatBoosts` | Available types | tested |
+| `BusinessBotRights` | Available types | tested |
+| `BusinessConnection` | Available types | tested |
+| `BusinessMessagesDeleted` | Available types | tested |
+| `SentWebAppMessage` | Available types | tested |
+| `SentGuestMessage` | Available types | tested |
+| `PreparedInlineMessage` | Available types | tested |
+| `PreparedKeyboardButton` | Available types | tested |
+| `ResponseParameters` | Available types | tested |
+| `InputMedia` | Available types | tested |
+| `InputMediaAnimation` | Available types | tested |
+| `InputMediaAudio` | Available types | tested |
+| `InputMediaDocument` | Available types | tested |
+| `InputMediaLink` | Available types | tested |
+| `InputMediaLivePhoto` | Available types | tested |
+| `InputMediaLocation` | Available types | tested |
+| `InputMediaPhoto` | Available types | tested |
+| `InputMediaSticker` | Available types | tested |
+| `InputMediaVenue` | Available types | tested |
+| `InputMediaVideo` | Available types | tested |
+| `InputMediaVoiceNote` | Available types | tested |
+| `InputFile` | Available types | tested |
+| `InputPaidMedia` | Available types | tested |
+| `InputPaidMediaLivePhoto` | Available types | tested |
+| `InputPaidMediaPhoto` | Available types | tested |
+| `InputPaidMediaVideo` | Available types | tested |
+| `InputProfilePhoto` | Available types | tested |
+| `InputProfilePhotoStatic` | Available types | tested |
+| `InputProfilePhotoAnimated` | Available types | tested |
+| `InputStoryContent` | Available types | tested |
+| `InputStoryContentPhoto` | Available types | tested |
+| `InputStoryContentVideo` | Available types | tested |
+| `Sticker` | Stickers | tested |
+| `StickerSet` | Stickers | tested |
+| `MaskPosition` | Stickers | tested |
+| `InputSticker` | Stickers | tested |
+| `RichMessage` | Rich messages | tested |
+| `InputRichMessage` | Rich messages | tested |
+| `InputRichMessageMedia` | Rich messages | tested |
+| `RichMessageButton` | Rich messages | tested |
+| `RichText` | Rich messages | tested |
+| `RichTextBold` | Rich messages | tested |
+| `RichTextItalic` | Rich messages | tested |
+| `RichTextUnderline` | Rich messages | tested |
+| `RichTextStrikethrough` | Rich messages | tested |
+| `RichTextSpoiler` | Rich messages | tested |
+| `RichTextDateTime` | Rich messages | tested |
+| `RichTextTextMention` | Rich messages | tested |
+| `RichTextSubscript` | Rich messages | tested |
+| `RichTextSuperscript` | Rich messages | tested |
+| `RichTextMarked` | Rich messages | tested |
+| `RichTextCode` | Rich messages | tested |
+| `RichTextCustomEmoji` | Rich messages | tested |
+| `RichTextMathematicalExpression` | Rich messages | tested |
+| `RichTextUrl` | Rich messages | tested |
+| `RichTextEmailAddress` | Rich messages | tested |
+| `RichTextPhoneNumber` | Rich messages | tested |
+| `RichTextBankCardNumber` | Rich messages | tested |
+| `RichTextTonAddress` | Rich messages | tested |
+| `RichTextMention` | Rich messages | tested |
+| `RichTextHashtag` | Rich messages | tested |
+| `RichTextCashtag` | Rich messages | tested |
+| `RichTextBotCommand` | Rich messages | tested |
+| `RichTextButton` | Rich messages | tested |
+| `RichTextAnchor` | Rich messages | tested |
+| `RichTextAnchorLink` | Rich messages | tested |
+| `RichTextReference` | Rich messages | tested |
+| `RichTextReferenceLink` | Rich messages | tested |
+| `RichBlockCaption` | Rich messages | tested |
+| `RichBlockTableCell` | Rich messages | tested |
+| `RichBlockListItem` | Rich messages | tested |
+| `RichBlock` | Rich messages | tested |
+| `RichBlockParagraph` | Rich messages | tested |
+| `RichBlockSectionHeading` | Rich messages | tested |
+| `RichBlockPreformatted` | Rich messages | tested |
+| `RichBlockFooter` | Rich messages | tested |
+| `RichBlockDivider` | Rich messages | tested |
+| `RichBlockMathematicalExpression` | Rich messages | tested |
+| `RichBlockAnchor` | Rich messages | tested |
+| `RichBlockList` | Rich messages | tested |
+| `RichBlockBlockQuotation` | Rich messages | tested |
+| `RichBlockExpandableBlockQuotation` | Rich messages | tested |
+| `RichBlockPullQuotation` | Rich messages | tested |
+| `RichBlockCollage` | Rich messages | tested |
+| `RichBlockSlideshow` | Rich messages | tested |
+| `RichBlockTable` | Rich messages | tested |
+| `RichBlockDetails` | Rich messages | tested |
+| `RichBlockMap` | Rich messages | tested |
+| `RichBlockButtons` | Rich messages | tested |
+| `RichBlockAnimation` | Rich messages | tested |
+| `RichBlockAudio` | Rich messages | tested |
+| `RichBlockDocument` | Rich messages | tested |
+| `RichBlockPhoto` | Rich messages | tested |
+| `RichBlockVideo` | Rich messages | tested |
+| `RichBlockVoiceNote` | Rich messages | tested |
+| `RichBlockThinking` | Rich messages | tested |
+| `InputRichBlockListItem` | Rich messages | tested |
+| `InputRichBlock` | Rich messages | tested |
+| `InputRichBlockParagraph` | Rich messages | tested |
+| `InputRichBlockSectionHeading` | Rich messages | tested |
+| `InputRichBlockPreformatted` | Rich messages | tested |
+| `InputRichBlockFooter` | Rich messages | tested |
+| `InputRichBlockDivider` | Rich messages | tested |
+| `InputRichBlockMathematicalExpression` | Rich messages | tested |
+| `InputRichBlockAnchor` | Rich messages | tested |
+| `InputRichBlockList` | Rich messages | tested |
+| `InputRichBlockBlockQuotation` | Rich messages | tested |
+| `InputRichBlockExpandableBlockQuotation` | Rich messages | tested |
+| `InputRichBlockPullQuotation` | Rich messages | tested |
+| `InputRichBlockCollage` | Rich messages | tested |
+| `InputRichBlockSlideshow` | Rich messages | tested |
+| `InputRichBlockTable` | Rich messages | tested |
+| `InputRichBlockDetails` | Rich messages | tested |
+| `InputRichBlockMap` | Rich messages | tested |
+| `InputRichBlockButtons` | Rich messages | tested |
+| `InputRichBlockAnimation` | Rich messages | tested |
+| `InputRichBlockAudio` | Rich messages | tested |
+| `InputRichBlockDocument` | Rich messages | tested |
+| `InputRichBlockPhoto` | Rich messages | tested |
+| `InputRichBlockVideo` | Rich messages | tested |
+| `InputRichBlockVoiceNote` | Rich messages | tested |
+| `InputRichBlockThinking` | Rich messages | tested |
+| `InlineQuery` | Inline mode | tested |
+| `InlineQueryResultsButton` | Inline mode | tested |
+| `InlineQueryResult` | Inline mode | tested |
+| `InlineQueryResultArticle` | Inline mode | tested |
+| `InlineQueryResultPhoto` | Inline mode | tested |
+| `InlineQueryResultGif` | Inline mode | tested |
+| `InlineQueryResultMpeg4Gif` | Inline mode | tested |
+| `InlineQueryResultVideo` | Inline mode | tested |
+| `InlineQueryResultAudio` | Inline mode | tested |
+| `InlineQueryResultVoice` | Inline mode | tested |
+| `InlineQueryResultDocument` | Inline mode | tested |
+| `InlineQueryResultLocation` | Inline mode | tested |
+| `InlineQueryResultVenue` | Inline mode | tested |
+| `InlineQueryResultContact` | Inline mode | tested |
+| `InlineQueryResultGame` | Inline mode | tested |
+| `InlineQueryResultCachedPhoto` | Inline mode | tested |
+| `InlineQueryResultCachedGif` | Inline mode | tested |
+| `InlineQueryResultCachedMpeg4Gif` | Inline mode | tested |
+| `InlineQueryResultCachedSticker` | Inline mode | tested |
+| `InlineQueryResultCachedDocument` | Inline mode | tested |
+| `InlineQueryResultCachedVideo` | Inline mode | tested |
+| `InlineQueryResultCachedVoice` | Inline mode | tested |
+| `InlineQueryResultCachedAudio` | Inline mode | tested |
+| `InputMessageContent` | Inline mode | tested |
+| `InputTextMessageContent` | Inline mode | tested |
+| `InputRichMessageContent` | Inline mode | tested |
+| `InputLocationMessageContent` | Inline mode | tested |
+| `InputVenueMessageContent` | Inline mode | tested |
+| `InputContactMessageContent` | Inline mode | tested |
+| `InputInvoiceMessageContent` | Inline mode | tested |
+| `InputWidgetMessageContent` | Inline mode | tested |
+| `InputSharedWidgetMessageContent` | Inline mode | tested |
+| `ChosenInlineResult` | Inline mode | tested |
+| `LabeledPrice` | Payments | tested |
+| `Invoice` | Payments | tested |
+| `ShippingAddress` | Payments | tested |
+| `OrderInfo` | Payments | tested |
+| `ShippingOption` | Payments | tested |
+| `SuccessfulPayment` | Payments | tested |
+| `RefundedPayment` | Payments | tested |
+| `ShippingQuery` | Payments | tested |
+| `PreCheckoutQuery` | Payments | tested |
+| `PaidMediaPurchased` | Payments | tested |
+| `RevenueWithdrawalState` | Payments | tested |
+| `RevenueWithdrawalStatePending` | Payments | tested |
+| `RevenueWithdrawalStateSucceeded` | Payments | tested |
+| `RevenueWithdrawalStateFailed` | Payments | tested |
+| `AffiliateInfo` | Payments | tested |
+| `TransactionPartner` | Payments | tested |
+| `TransactionPartnerUser` | Payments | tested |
+| `TransactionPartnerChat` | Payments | tested |
+| `TransactionPartnerAffiliateProgram` | Payments | tested |
+| `TransactionPartnerFragment` | Payments | tested |
+| `TransactionPartnerTelegramAds` | Payments | tested |
+| `TransactionPartnerTelegramApi` | Payments | tested |
+| `TransactionPartnerOther` | Payments | tested |
+| `StarTransaction` | Payments | tested |
+| `StarTransactions` | Payments | tested |
+| `PassportData` | Telegram Passport | tested |
+| `PassportFile` | Telegram Passport | tested |
+| `EncryptedPassportElement` | Telegram Passport | tested |
+| `EncryptedCredentials` | Telegram Passport | tested |
+| `PassportElementError` | Telegram Passport | tested |
+| `PassportElementErrorDataField` | Telegram Passport | tested |
+| `PassportElementErrorFrontSide` | Telegram Passport | tested |
+| `PassportElementErrorReverseSide` | Telegram Passport | tested |
+| `PassportElementErrorSelfie` | Telegram Passport | tested |
+| `PassportElementErrorFile` | Telegram Passport | tested |
+| `PassportElementErrorFiles` | Telegram Passport | tested |
+| `PassportElementErrorTranslationFile` | Telegram Passport | tested |
+| `PassportElementErrorTranslationFiles` | Telegram Passport | tested |
+| `PassportElementErrorUnspecified` | Telegram Passport | tested |
+| `Game` | Games | tested |
+| `CallbackGame` | Games | tested |
+| `GameHighScore` | Games | tested |
 
 ## TL groups (layer 238)
 
@@ -687,28 +687,37 @@ All constructors and functions are generated, so status is tracked per group.
 
 | Feature | aiogram location | Phase | Status |
 |---|---|---|---|
-| Bot client, default properties, custom API server (local Bot API) | `client/` | 2 | todo |
-| HTTP session and request middlewares | `client/session/` | 2 | todo |
-| File upload (path, bytes, URL, file_id) and download | `types/input_file, client/bot` | 2 | todo |
-| Typed errors, including retry-after and chat migration | `exceptions.py` | 2 | todo |
-| Enums: `bot_command_scope_type`, `bot_subscription_updated_state`, `button_style`, `chat_action`, `chat_boost_source_type`, `chat_member_status`, `chat_type`, `content_type`, `currency`, `dice_emoji`, `encrypted_passport_element`, `inline_query_result_type`, `input_media_type`, `input_paid_media_type`, `input_profile_photo_type`, `input_rich_block_type`, `input_story_content_type`, `keyboard_button_poll_type_type`, `mask_position_point`, `menu_button_type`, `message_entity_type`, `message_origin_type`, `owned_gift_type`, `paid_media_type`, `parse_mode`, `passport_element_error_type`, `poll_type`, `reaction_type_type`, `revenue_withdrawal_state_type`, `rich_block_type`, `rich_text_type`, `sticker_format`, `sticker_type`, `story_area_type_type`, `topic_icon_color`, `transaction_partner_type`, `transaction_partner_user_transaction_type_enum`, `update_type` | `enums/` | 2 | todo |
-| Router tree with nested routers | `dispatcher/router.py` | 3 | todo |
-| Dispatcher, long polling, several bots in one process | `dispatcher/dispatcher.py` | 3 | todo |
-| Allowed-updates resolution from registered handlers | `utils, dispatcher` | 3 | todo |
-| Outer and inner middlewares: `base`, `data`, `error`, `manager`, `user_context` | `dispatcher/middlewares/` | 3 | todo |
-| Handler data injection and flags | `dispatcher/event, flags.py` | 3 | todo |
-| Filters: `base`, `callback_data`, `chat_member_updated`, `command`, `exception`, `logic`, `magic_data`, `state` | `filters/` | 3 | todo |
-| Magic filter `F` | `utils/magic_filter.py` | 3 | todo |
-| Class-based handlers: `base`, `callback_query`, `chat_member`, `chosen_inline_result`, `error`, `inline_query`, `message`, `poll`, `pre_checkout_query`, `shipping_query` | `handlers/` | 3 | todo |
-| Error handlers and exception filters | `filters/exception.py` | 3 | todo |
-| FSM context, states, strategies | `fsm/` | 3 | todo |
-| Scenes and wizards | `fsm/scene.py` | 3 | todo |
-| FSM storage: `base`, `memory`, `mongo`, `pymongo`, `redis` (plus SQLite and PostgreSQL) | `fsm/storage/` | 3 | todo |
-| Event isolation (per-chat locking) | `fsm/storage/` | 3 | todo |
-| Webhook server, secret token, IP allow-list | `webhook/` | 3 | todo |
-| Utilities: `auth_widget`, `backoff`, `callback_answer`, `chat_action`, `chat_member`, `class_attrs_resolver`, `deep_linking`, `formatting`, `keyboard`, `link`, `magic_filter`, `markdown`, `media_group`, `mixins`, `payload`, `serialization`, `text_decorations`, `token`, `warnings`, `web_app`, `web_app_signature` | `utils/` | 3 | todo |
-| i18n | `utils/i18n/` | 3 | todo |
-| Test toolkit (mock bot and update feeder): `actors`, `blueprint`, `calls`, `defaults`, `environment`, `errors`, `flood`, `markup`, `modeling`, `mounting`, `overrides`, `plugin`, `rejections`, `rich`, `routing`, `session`, `synthesis`, `waiting`, `world` | `test/` | 3 | todo |
+| Bot client, default properties, custom API server (local Bot API) | `client/` | 2 | tested |
+| HTTP session and request middlewares | `client/session/` | 2 | tested |
+| File upload (path, bytes, URL, file_id) and download | `types/input_file, client/bot` | 2 | done |
+| Typed errors, including retry-after and chat migration | `exceptions.py` | 2 | tested |
+| Enums: `bot_command_scope_type`, `bot_subscription_updated_state`, `button_style`, `chat_action`, `chat_boost_source_type`, `chat_member_status`, `chat_type`, `content_type`, `currency`, `dice_emoji`, `encrypted_passport_element`, `inline_query_result_type`, `input_media_type`, `input_paid_media_type`, `input_profile_photo_type`, `input_rich_block_type`, `input_story_content_type`, `keyboard_button_poll_type_type`, `mask_position_point`, `menu_button_type`, `message_entity_type`, `message_origin_type`, `owned_gift_type`, `paid_media_type`, `parse_mode`, `passport_element_error_type`, `poll_type`, `reaction_type_type`, `revenue_withdrawal_state_type`, `rich_block_type`, `rich_text_type`, `sticker_format`, `sticker_type`, `story_area_type_type`, `topic_icon_color`, `transaction_partner_type`, `transaction_partner_user_transaction_type_enum`, `update_type` | `enums/` | 2 | done |
+| Router tree with nested routers | `dispatcher/router.py` | 3 | tested |
+| Dispatcher, long polling, several bots in one process | `dispatcher/dispatcher.py` | 3 | done |
+| Allowed-updates resolution from registered handlers | `utils, dispatcher` | 3 | tested |
+| Outer and inner middlewares: `base`, `data`, `error`, `manager`, `user_context` | `dispatcher/middlewares/` | 3 | tested |
+| Handler data injection and flags | `dispatcher/event, flags.py` | 3 | tested |
+| Filters: `base`, `callback_data`, `chat_member_updated`, `command`, `exception`, `logic`, `magic_data`, `state` | `filters/` | 3 | tested |
+| Magic filter `F` | `utils/magic_filter.py` | 3 | tested |
+| Class-based handlers: `base`, `callback_query`, `chat_member`, `chosen_inline_result`, `error`, `inline_query`, `message`, `poll`, `pre_checkout_query`, `shipping_query` | `handlers/` | 3 | skip |
+| Error handlers and exception filters | `filters/exception.py` | 3 | tested |
+| FSM context, states, strategies | `fsm/` | 3 | tested |
+| Scenes and wizards | `fsm/scene.py` | 3 | tested |
+| FSM storage: `base`, `memory`, `mongo`, `pymongo`, `redis` (plus SQLite and PostgreSQL) | `fsm/storage/` | 3 | wip |
+| Event isolation (per-chat locking) | `fsm/storage/` | 3 | tested |
+| Webhook server, secret token, IP allow-list | `webhook/` | 3 | tested |
+| Utilities: `auth_widget`, `backoff`, `callback_answer`, `chat_action`, `chat_member`, `class_attrs_resolver`, `deep_linking`, `formatting`, `keyboard`, `link`, `magic_filter`, `markdown`, `media_group`, `mixins`, `payload`, `serialization`, `text_decorations`, `token`, `warnings`, `web_app`, `web_app_signature` | `utils/` | 3 | tested |
+| i18n | `utils/i18n/` | 3 | tested |
+| Test toolkit (mock bot and update feeder): `actors`, `blueprint`, `calls`, `defaults`, `environment`, `errors`, `flood`, `markup`, `modeling`, `mounting`, `overrides`, `plugin`, `rejections`, `rich`, `routing`, `session`, `synthesis`, `waiting`, `world` | `test/` | 3 | wip |
+
+Differences from aiogram, on purpose:
+
+- Class-based handlers are skipped: Blood has no classes, and routes with one `handle` function take their place.
+- Middlewares are the `Hooks` service around updates and wrapping layers (`Bot.Defaults`, `Bot.Retry`, `Bot.Throttle`) around requests.
+- Routers are lists of routes; `guard` adds a shared filter to a list.
+- Several bots in one process each run in their own `provide`; there is no example or test of that yet.
+- FSM storage has memory and files so far; SQLite, Redis and PostgreSQL are to come as separate packages.
+- The test toolkit has `Bot.Mock` and `Dispatcher.feed`; helpers that build updates are to come.
 
 ## Kurigram 2.2.28 features
 
