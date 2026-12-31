@@ -31,13 +31,29 @@ pub struct LoginError { pub detail: str }
 /// Ends a running client from a handler or another task.
 pub shareable service ClientSwitch {
     fn stop();
+    /// Stops the client, stores the session, and begins again.
+    fn restart();
     fn stopped() -> bool;
+    /// Whether to begin again after stopping. Asking puts the switch back.
+    fn again() -> bool;
 }
 
+@derive(Copy, std.Eq)
+priv enum Switch { On, Off, Again }
+
 pub layer ClientSwitch.Local: ClientSwitch {
-    let off: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
-    fn stop() { std.sync.Shared.with_mutex(off, { mut o => o = true }) }
-    fn stopped() -> bool { std.sync.Shared.with_mutex(off, { o => o }) }
+    let now: std.sync.Shared<std.sync.Mutex<Switch>> = std.sync.Shared.new_mutex<Switch>(.On)
+    fn stop() { std.sync.Shared.with_mutex(now, { mut n => n = .Off }) }
+    fn restart() { std.sync.Shared.with_mutex(now, { mut n => if n == .On { n = .Again } }) }
+    fn stopped() -> bool { std.sync.Shared.with_mutex(now, { n => n != .On }) }
+
+    fn again() -> bool {
+        std.sync.Shared.with_mutex(now, { mut n =>
+            let yes = n == .Again
+            if yes { n = .On }
+            yes
+        })
+    }
 }
 
 priv const MAX_WRONG: u64 = 3
@@ -66,6 +82,17 @@ pub fn log_in(app: AppKeys, bot_token: Option<str>) -> bloodgram.tl.User needs {
     }
 }
 
+/// Logs in if needed and stores the new login. For programs that only call methods and handle no
+/// updates; the others use `serve_client`, which does this itself. Call `stop_client` at the end.
+pub fn start_client(cfg: ClientConfig, mut session: Session) needs { bloodgram.mtproto.Network, Centers, bloodgram.tl.Api, Client, SessionStore, Ask, std.sys.Random } fails { bloodgram.tl.ApiError, PasswordError, LoginError, SessionError } {
+    if session.me != 0 { return }
+    if log_in(cfg.app, cfg.bot_token)? is .User(u) { Client.became(u.id, u.bot) }
+    store(cfg.name, mut session)?
+}
+
+/// Stores the session with everyone met since the start.
+pub fn stop_client(cfg: ClientConfig, mut session: Session) needs { bloodgram.mtproto.Network, Centers, Client, SessionStore } fails { SessionError } { store(cfg.name, mut session)? }
+
 /// Runs a client until `ClientSwitch.stop` is called or the login is lost. `session` moves on with
 /// the updates and is stored every few seconds and at the end. The services around it begin from
 /// the same session, so the handlers can use `Client` and `bloodgram.tl.Api` too:
@@ -82,16 +109,22 @@ pub fn serve_client_with_signals(cfg: ClientConfig, mut session: Session, signal
 
 priv fn serve_until(cfg: ClientConfig, mut session: Session, asked: () -> bool) needs { bloodgram.mtproto.Network, Centers, bloodgram.tl.Api, Client, ClientApp, ClientHooks, ClientSwitch, SessionStore, Ask, std.sys.Clock, std.sys.Random } fails { bloodgram.tl.ApiError, PasswordError, LoginError, SessionError, bloodgram.AppError } {
     let d = ClientDispatcher.new()?
-    if session.me == 0 {
-        if log_in(cfg.app, cfg.bot_token)? is .User(u) { Client.became(u.id, u.bot) }
+    loop {
+        start_client(cfg, mut session)?
+        if session.updates.pts == 0 { session.updates = UpdateState.start()? } else { d.catch_up(mut session.updates) }
+        ClientHooks.started()
+        let end = try follow(d, cfg.name, mut session, asked)
+        ClientHooks.stopping()
+        if end is .Err(LoginError { detail }) {
+            // Without this the next start would try the dead login again instead of asking for a new one.
+            Client.became(0, false)
+            session.updates = UpdateState {}
+            store(cfg.name, mut session)?
+            fail LoginError { detail: detail.clone() }
+        }
         store(cfg.name, mut session)?
+        if asked() || !ClientSwitch.again() { return }
     }
-    if session.updates.pts == 0 { session.updates = UpdateState.start()? } else { d.catch_up(mut session.updates) }
-    ClientHooks.started()
-    let end = try follow(d, cfg.name, mut session, asked)
-    ClientHooks.stopping()
-    store(cfg.name, mut session)?
-    if end is .Err(LoginError { detail }) { fail LoginError { detail: detail.clone() } }
 }
 
 priv const EVENT_WAIT_MS: u64 = 500
@@ -136,7 +169,11 @@ priv fn follow(d: ClientDispatcher, name: str, mut session: Session, asked: () -
     }
 }
 
-priv fn take_keys(mut session: Session) needs { bloodgram.mtproto.Network } { for k in bloodgram.mtproto.Network.keys() { session.set_key(k.dc, k.auth_key) } }
+priv fn take_keys(mut session: Session) needs { bloodgram.mtproto.Network } {
+    // Refused keys are not among them, so they leave the session here.
+    session.keys = []
+    for k in bloodgram.mtproto.Network.keys() { session.set_key(k.dc, k.auth_key) }
+}
 
 priv fn store(name: str, mut session: Session) needs { bloodgram.mtproto.Network, Centers, Client, SessionStore } fails { SessionError } {
     take_keys(mut session)

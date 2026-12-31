@@ -138,3 +138,50 @@ test "without a session, a token or a person there is no login" {
         assert Session.load("x")? is .None
     } }
 }
+
+/// Telegram after the user ended this login on another device.
+priv layer EndedNetwork: bloodgram.mtproto.Network {
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { bloodgram.mtproto.CallError } { fail .Lost { detail: "refused" } }
+    fn events(wait_ms: u64) -> Vec<bloodgram.mtproto.NetworkEvent> { [.KeyRefused { dc: 2 }] }
+    fn keys() -> Vec<bloodgram.mtproto.DcKey> { [] }
+    fn close() {}
+}
+
+test "a login that Telegram ended is not tried again" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, EndedNetwork, Centers.Local(2), Online(app_keys(), Device {}), Client.Local(77, false, []), StopApp, NoteFailures } {
+        let s = Session { me: 77, updates: UpdateState { pts: 5 } }
+        s.set_key(2, Vec.filled(256, 1u8))
+        let ended = try { serve_client(ClientConfig { name: "u", app: app_keys() }, mut s)?; false } catch { LoginError { .. } => true, _ => false }
+        assert ended
+        let .Some(kept) = Session.load("u")? else { fail bloodgram.AppError { detail: "nothing was stored" } }
+        assert kept.me == 0
+        assert kept.key(2) is .None
+        assert kept.updates.pts == 0
+    } }
+}
+
+test "a restart keeps the switch on, a stop does not" {
+    provide { ClientSwitch.Local } {
+        assert !ClientSwitch.stopped()
+        ClientSwitch.restart()
+        assert ClientSwitch.stopped()
+        assert ClientSwitch.again()
+        assert !ClientSwitch.stopped()
+        ClientSwitch.stop()
+        ClientSwitch.restart()
+        assert ClientSwitch.stopped() && !ClientSwitch.again()
+    }
+}
+
+test "starting without updates logs in once and stores the login" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, SessionStore.Memory, Ask.Nobody, BotNetwork, Centers.Local(2), Online(app_keys(), Device {}), Client.Local(0, false, []) } {
+        let cfg = ClientConfig { name: "once", app: app_keys(), bot_token: .Some("t") }
+        let s = Session.open("once")?
+        start_client(cfg, mut s)?
+        assert Client.me() == 77 && Session.open("once")?.me == 77
+        // Now there is a login, so nobody is asked again.
+        start_client(ClientConfig { name: "once", app: app_keys() }, mut s)?
+        stop_client(cfg, mut s)?
+        assert Session.open("once")?.key(4) is .Some(_)
+    } }
+}
