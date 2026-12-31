@@ -1,0 +1,364 @@
+namespace bloodgram.mtproto
+
+fn hs_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+/// Helper: wraps a server unencrypted message (odd msg_id).
+fn hs_server_envelope(msg_id: u64, body: [u8]) -> Vec<u8> {
+    encode_unencrypted_message(msg_id | 1u64, body)
+}
+
+/// Helper: builds an AES-IGE encrypted `server_DH_params_ok` packet from a `ServerDhInnerData`.
+fn hs_make_server_dh_ok(
+    nonce: [u8; 16],
+    server_nonce: [u8; 16],
+    new_nonce: [u8; 32],
+    inner: ServerDhInnerData,
+    msg_id: u64,
+) -> Vec<u8> fails { WireError, KdfError, AesError } {
+    let data = inner.encode()?
+    let sha = std.crypto.sha1(data)
+    let raw_len = 20 + data.len()
+    let rem = raw_len % 16
+    let pad_len = if rem == 0 { 0 } else { 16 - rem }
+    let plain: Vec<u8> = Vec.with_capacity(raw_len + pad_len)
+    plain.push_bytes(sha)
+    plain.push_bytes(data)
+    for i in 0..pad_len { plain.push((0x50 + i).to_u8()) }
+
+    let ki = tmp_aes_key_iv(new_nonce, server_nonce)?
+    let enc = ige_encrypt(ki.key, ki.iv, plain)?
+    let ok = ServerDhParams.Ok { nonce, server_nonce, encrypted_answer: enc }.encode()?
+    hs_server_envelope(msg_id, ok)
+}
+
+test "handshake official sample req_pq_multi, resPQ, and req_DH_params" {
+    // Official sample from mtproto_samples-auth_key.html
+    let sample_nonce = hs_hx("51a1143fc7a3666be4be54d6890a02dc")?
+    let sample_res_pq = hs_hx(
+        "000000000000000001f4ccc26170466a500000006324160551a1143fc7a3666be4be54d6890a02dc63248f6748214eab8a2f4cc876e11974082e9cdb98c80cda4b00000015c4b51c0300000085fd64de851d9dd0a5b7f709355fc30b216be86c022bb4c3"
+    )?
+
+    let cfg = HandshakeConfig {
+        dc_id: 2i32,
+        kind: AuthKeyKind.Permanent,
+        rsa_keys: telegram_prod_rsa_keys()?,
+        max_retries: DEFAULT_MAX_DH_RETRIES,
+    }
+    let hs = AuthKeyHandshake.new(cfg)
+    assert hs.state() == HandshakeState.Init
+
+    let req1 = hs.start(sample_nonce, 1700000000i64)?
+    assert hs.state() == HandshakeState.WaitResPq
+    assert req1.len() == 40
+    assert std.bytes.load_u64_le(req1, 0) == 0u64
+    assert (std.bytes.load_u64_le(req1, 8) & 3u64) == 0u64
+    assert std.bytes.load_u32_le(req1, 16) == 20u32
+    assert std.bytes.load_u32_le(req1, 20) == TL_REQ_PQ_MULTI
+    assert req1.view_of()[24..40] == sample_nonce.view_of()
+
+    // Feed official resPQ; rsa_pad with e=65537 is fast (24-bit exponent).
+    let new_nonce: Vec<u8> = Vec.filled(32, 0x42u8)
+    let rsa_rand: Vec<u8> = Vec.filled(256, 0x13u8)
+    let req2 = hs.handle_res_pq(sample_res_pq, new_nonce, rsa_rand, 1700000001i64)?
+    assert hs.state() == HandshakeState.WaitServerDhParams
+
+    // Verify req_DH_params fields
+    let rdh_body = req2.view_of()[20..req2.len()]
+    let rdh = ReqDhParams.decode(rdh_body)?
+    assert rdh.public_key_fingerprint == TELEGRAM_PROD_RSA_FINGERPRINT
+    assert rdh.encrypted_data.len() == 256
+    assert rdh.p.len() == 4 && rdh.q.len() == 4
+    // p * q == 0x2e9cdb98c80cda4b
+    let p_u64 = std.bytes.load_u32_be(rdh.p, 0).to_u64()
+    let q_u64 = std.bytes.load_u32_be(rdh.q, 0).to_u64()
+    assert p_u64 < q_u64
+    assert p_u64 * q_u64 == 0x2e9c_db98_c80c_da4bu64
+}
+
+test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
+    let nonce_bytes = hs_hx("0102030405060708090a0b0c0d0e0f10")?
+    let nonce: [u8; 16] = [0u8; 16]
+    for i in 0..16 { nonce[i] = nonce_bytes[i] }
+    let srv_nonce: [u8; 16] = [0xaau8; 16]
+    let new_nonce: [u8; 32] = [0xbbu8; 32]
+    let rsa_rand: Vec<u8> = Vec.filled(256, 0x22u8)
+
+    // 1. Envelope validation rejects non-zero auth_key_id and even msg_id
+    let bad_ak = encode_unencrypted_message(1u64, [1u8, 2u8, 3u8, 4u8])
+    bad_ak[0] = 1u8
+    let r_ak = try { let _ = decode_unencrypted_message(bad_ak)?; false } catch { HandshakeError.InvalidEnvelope => true, _ => false }
+    assert r_ak
+
+    let bad_mid = encode_unencrypted_message(2u64, [1u8, 2u8, 3u8, 4u8])
+    let r_mid = try { let _ = decode_unencrypted_message(bad_mid)?; false } catch { HandshakeError.InvalidEnvelope => true, _ => false }
+    assert r_mid
+
+    let cfg = HandshakeConfig {
+        dc_id: 10002i32,
+        kind: AuthKeyKind.Temporary { expires_in: 86400i32 },
+        rsa_keys: telegram_test_rsa_keys()?,
+        max_retries: 2u32,
+    }
+
+    // 2. Wrong nonce in resPQ rejected
+    let hs1 = AuthKeyHandshake.new(HandshakeConfig {
+        dc_id: cfg.dc_id,
+        kind: cfg.kind,
+        rsa_keys: telegram_test_rsa_keys()?,
+        max_retries: cfg.max_retries,
+    })
+    let _ = hs1.start(nonce, 1700000000i64)?
+    let wrong_nonce: [u8; 16] = [0xffu8; 16]
+    let bad_res_pq = hs_server_envelope(
+        1u64,
+        ResPq {
+            nonce: wrong_nonce,
+            server_nonce: srv_nonce,
+            pq: [0x00u8, 0x0fu8].to_vec(),
+            server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
+        }.encode()?,
+    )
+    let r_n = try { let _ = hs1.handle_res_pq(bad_res_pq, new_nonce, rsa_rand, 1700000001i64)?; false } catch { HandshakeError.NonceMismatch => true, _ => false }
+    assert r_n
+
+    // 3. Unknown RSA fingerprint rejected
+    let bad_fp_pkt = hs_server_envelope(
+        1u64,
+        ResPq {
+            nonce,
+            server_nonce: srv_nonce,
+            pq: [0x00u8, 0x0fu8].to_vec(),
+            server_public_key_fingerprints: [TELEGRAM_PROD_RSA_FINGERPRINT].to_vec(),
+        }.encode()?,
+    )
+    let r_fp = try { let _ = hs1.handle_res_pq(bad_fp_pkt, new_nonce, rsa_rand, 1700000001i64)?; false } catch { HandshakeError.UnknownRsaFingerprint => true, _ => false }
+    assert r_fp
+
+    // 4. Prime (unfactorable) pq rejected
+    let prime_pq_pkt = hs_server_envelope(
+        1u64,
+        ResPq {
+            nonce,
+            server_nonce: srv_nonce,
+            pq: [17u8].to_vec(),
+            server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
+        }.encode()?,
+    )
+    let r_pq = try { let _ = hs1.handle_res_pq(prime_pq_pkt, new_nonce, rsa_rand, 1700000001i64)?; false } catch { HandshakeError.InvalidPq => true, _ => false }
+    assert r_pq
+
+    // Advance hs1 to WaitServerDhParams with valid pq = 15 = 3 * 5
+    let good_res_pq = hs_server_envelope(
+        1u64,
+        ResPq {
+            nonce,
+            server_nonce: srv_nonce,
+            pq: [15u8].to_vec(),
+            server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
+        }.encode()?,
+    )
+    let _ = hs1.handle_res_pq(good_res_pq, new_nonce, rsa_rand, 1700000001i64)?
+    assert hs1.state() == HandshakeState.WaitServerDhParams
+
+    let p = hs_hx(KNOWN_DH_PRIME_HEX)?
+    let good_ga = hs_hx("8539db1e497692ee8bd112463f5f26699039792151be8b575aa56d8914edbaa242c2a8096ffab06211b36291fc4994cb0fdfd37389df8886f2c6b634c0d01b1c8ebd3e9be1f49b4a8bd33c3952ef1cec5e9425cd9c2136ca482a521f9acc86bea7d8e224f3d6d78a7f734961eed863ea52ec399c58ae94b733e4cb0afc728926fb2f457d4ab89576d8067489e323df8702dec6efa2eaf1d85548748d2dfa62925920563076f143d8ae852bcae61553371beda580febd952ac7c7c1afbb3f15934ce815716c6c362f9382be91dc6f964e97c1a308d63fc1e4dfb2b8395a3e7b9a996c2dd3086488eb281301beec1ecedd00296d76ac7ef7b786ea82f0fa7896db")?
+    let dh_b: Vec<u8> = Vec.filled(256, 0x33u8)
+    let aes_pad: Vec<u8> = Vec.filled(16, 0x77u8)
+
+    // 5. Tampered encrypted_answer (SHA-1 mismatch) rejected
+    let ok_pkt = hs_make_server_dh_ok(
+        nonce,
+        srv_nonce,
+        new_nonce,
+        ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 3i32, dh_prime: p.clone(), g_a: good_ga.clone(), server_time: 1700000010i32 },
+        3u64,
+    )?
+    let bad_sha_pkt = ok_pkt.clone()
+    bad_sha_pkt[bad_sha_pkt.len() - 5] = bad_sha_pkt[bad_sha_pkt.len() - 5] ^ 0xffu8
+    let r_sha = try { let _ = hs1.handle_server_dh_params(bad_sha_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.ServerDhHashMismatch => true, _ => false }
+    assert r_sha
+
+    // 6. Bad generator g = 2 for KNOWN_DH_PRIME rejected
+    let bad_g_pkt = hs_make_server_dh_ok(
+        nonce,
+        srv_nonce,
+        new_nonce,
+        ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 2i32, dh_prime: p.clone(), g_a: good_ga.clone(), server_time: 1700000010i32 },
+        3u64,
+    )?
+    let r_g = try { let _ = hs1.handle_server_dh_params(bad_g_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.Dh(DhError.InvalidGenerator { .. }) => true, _ => false }
+    assert r_g
+
+    // 7. Out-of-range g_a = 1 rejected
+    let bad_ga_pkt = hs_make_server_dh_ok(
+        nonce,
+        srv_nonce,
+        new_nonce,
+        ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 3i32, dh_prime: p, g_a: [1u8].to_vec(), server_time: 1700000010i32 },
+        3u64,
+    )?
+    let r_ga = try { let _ = hs1.handle_server_dh_params(bad_ga_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.Dh(DhError.PublicValueOutOfRange) => true, _ => false }
+    assert r_ga
+
+    // 8. server_DH_params_fail fails cleanly
+    let fail_pkt = hs_server_envelope(
+        3u64,
+        ServerDhParams.Fail { nonce, server_nonce: srv_nonce, new_nonce_hash: [0u8; 16] }.encode()?,
+    )
+    let r_fail = try { let _ = hs1.handle_server_dh_params(fail_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.ServerDhParamsFail => true, _ => false }
+    assert r_fail
+    assert hs1.state() == HandshakeState.Failed
+}
+
+test "handshake auth.bindTempAuthKey MTProto 1.0 encryption round-trip" {
+    let perm_key: Vec<u8> = []
+    for i in 0..256 { perm_key.push(((i * 19 + 7) & 0xff).to_u8()) }
+    let perm_id = auth_key_id_u64(perm_key)?
+    let temp_id: u64 = 0x1122_3344_5566_7788u64
+    let temp_sid: u64 = 0x99aa_bbcc_ddee_ff00u64
+    let nonce: u64 = 0x0102_0304_0506_0708u64
+    let expires_at: i32 = 1700086400i32
+    let inner_salt: u64 = 0xaaaa_bbbb_cccc_ddddu64
+    let inner_sid: u64 = 0x1234_5678_9abc_def0u64
+    let inner_mid: u64 = 0x6500_0000_0000_0004u64
+    let inner_pad: [u8; 8] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8]
+
+    let req = build_bind_temp_auth_key(
+        perm_key,
+        temp_id,
+        temp_sid,
+        nonce,
+        expires_at,
+        inner_salt,
+        inner_sid,
+        inner_mid,
+        inner_pad,
+    )?
+
+    let r = TlReader.new(req)
+    assert r.read_u32()? == TL_AUTH_BIND_TEMP_AUTH_KEY
+    assert r.read_u64()? == perm_id
+    assert r.read_u64()? == nonce
+    assert r.read_i32()? == expires_at
+    let enc_msg = r.read_bytes()?
+    r.expect_eof()?
+    assert enc_msg.len() == 104
+
+    // Decrypt MTProto 1.0 inner message with perm_key and verify BindAuthKeyInner
+    let dec = decrypt_message_v1(perm_key, Direction.ClientToServer, enc_msg)?
+    assert dec.salt == inner_salt
+    assert dec.session_id == inner_sid
+    assert dec.msg_id == inner_mid
+    assert dec.seq_no == 0u32
+    let inner = BindAuthKeyInner.decode(dec.data)?
+    assert inner.nonce == nonce
+    assert inner.temp_auth_key_id == temp_id
+    assert inner.perm_auth_key_id == perm_id
+    assert inner.temp_session_id == temp_sid
+    assert inner.expires_at == expires_at
+
+    // Tampering with encrypted_message fails msg_key verification
+    let tampered = enc_msg.clone()
+    tampered[tampered.len() - 1] = tampered[tampered.len() - 1] ^ 1u8
+    let r_tamp = try { let _ = decrypt_message_v1(perm_key, Direction.ClientToServer, tampered)?; false } catch { KdfError.MsgKeyMismatch => true, _ => false }
+    assert r_tamp
+}
+
+@tag("slow")
+test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
+    let p = hs_hx(KNOWN_DH_PRIME_HEX)?
+    let g_be: [u8; 4] = [0u8, 0u8, 0u8, 3u8]
+    // Fake server secret a (256 bytes) -> g_a = 3^a mod p
+    let srv_a: Vec<u8> = Vec.filled(256, 0x25u8)
+    let g_a = modexp(g_be, srv_a, p)?
+    check_dh_public(g_a, p)?
+
+    let nonce: [u8; 16] = [0x11u8; 16]
+    let srv_nonce: [u8; 16] = [0x22u8; 16]
+    let new_nonce: [u8; 32] = [0x33u8; 32]
+    let rsa_rand: Vec<u8> = Vec.filled(256, 0x44u8)
+    let dh_b1: Vec<u8> = Vec.filled(256, 0x55u8)
+    let dh_b2: Vec<u8> = Vec.filled(256, 0x66u8)
+    let aes_pad: Vec<u8> = Vec.filled(16, 0x77u8)
+
+    let hs = AuthKeyHandshake.new(HandshakeConfig {
+        dc_id: 10002i32,
+        kind: AuthKeyKind.Temporary { expires_in: 3600i32 },
+        rsa_keys: telegram_test_rsa_keys()?,
+        max_retries: 2u32,
+    })
+    let _ = hs.start(nonce, 1700000000i64)?
+    let res_pq = hs_server_envelope(
+        1u64,
+        ResPq {
+            nonce,
+            server_nonce: srv_nonce,
+            pq: [0x00u8, 0x0fu8].to_vec(),
+            server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
+        }.encode()?,
+    )
+    let _ = hs.handle_res_pq(res_pq, new_nonce, rsa_rand, 1700000001i64)?
+
+    let sdh = hs_make_server_dh_ok(
+        nonce,
+        srv_nonce,
+        new_nonce,
+        ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 3i32, dh_prime: p.clone(), g_a: g_a.clone(), server_time: 1700000050i32 },
+        3u64,
+    )?
+    let set_pkt1 = hs.handle_server_dh_params(sdh, dh_b1, aes_pad, [], 1700000002i64)?
+    assert hs.state() == HandshakeState.WaitDhGenAnswer
+
+    // Fake server decrypts set_client_DH_params #1, computes auth_key1, responds dh_gen_retry
+    let ki = tmp_aes_key_iv(new_nonce, srv_nonce)?
+    let scd1 = SetClientDhParams.decode(set_pkt1.view_of()[20..set_pkt1.len()])?
+    let dec1 = ige_decrypt(ki.key, ki.iv, scd1.encrypted_data)?
+    let (cdi1, _) = ClientDhInnerData.decode_prefix(dec1.view_of()[20..dec1.len()])?
+    assert cdi1.retry_id == 0u64
+    let srv_ak1 = modexp(cdi1.g_b, srv_a, p)?
+    let aux1 = auth_key_aux_hash(srv_ak1)?
+    let h2 = new_nonce_hash(new_nonce, 2u8, aux1)?
+
+    // Wrong new_nonce_hash2 rejected first
+    let bad_h2 = h2
+    bad_h2[0] = bad_h2[0] ^ 1u8
+    let bad_retry_pkt = hs_server_envelope(
+        5u64,
+        SetClientDhParamsAnswer.Retry { nonce, server_nonce: srv_nonce, new_nonce_hash2: bad_h2 }.encode(),
+    )
+    let r_bad_h2 = try { let _ = hs.handle_dh_gen_answer(bad_retry_pkt, dh_b2, aes_pad, 1700000003i64)?; false } catch { HandshakeError.NewNonceHashMismatch => true, _ => false }
+    assert r_bad_h2
+
+    // Valid dh_gen_retry -> returns new set_client_DH_params with retry_id == aux1
+    let retry_pkt = hs_server_envelope(
+        5u64,
+        SetClientDhParamsAnswer.Retry { nonce, server_nonce: srv_nonce, new_nonce_hash2: h2 }.encode(),
+    )
+    let set_pkt2: Vec<u8> = match hs.handle_dh_gen_answer(retry_pkt, dh_b2, aes_pad, 1700000003i64)? {
+        HandshakeStep.Send(pkt) => pkt,
+        HandshakeStep.Done(_) => { assert false; Vec.new() },
+    }
+    let scd2 = SetClientDhParams.decode(set_pkt2.view_of()[20..set_pkt2.len()])?
+    let dec2 = ige_decrypt(ki.key, ki.iv, scd2.encrypted_data)?
+    let (cdi2, _) = ClientDhInnerData.decode_prefix(dec2.view_of()[20..dec2.len()])?
+    assert cdi2.retry_id == std.bytes.load_u64_le(aux1, 0)
+
+    // Fake server computes auth_key2, responds dh_gen_ok
+    let srv_ak2 = modexp(cdi2.g_b, srv_a, p)?
+    let aux2 = auth_key_aux_hash(srv_ak2)?
+    let h1 = new_nonce_hash(new_nonce, 1u8, aux2)?
+    let ok_pkt = hs_server_envelope(
+        7u64,
+        SetClientDhParamsAnswer.Ok { nonce, server_nonce: srv_nonce, new_nonce_hash1: h1 }.encode(),
+    )
+    let res = match hs.handle_dh_gen_answer(ok_pkt, [], [], 1700000004i64)? {
+        HandshakeStep.Done(r) => r,
+        HandshakeStep.Send(_) => { assert false; AuthKeyResult { auth_key: [], auth_key_id: 0u64, initial_salt: 0u64, time_offset: 0i64, expires_at: .None } },
+    }
+    assert hs.state() == HandshakeState.Done
+    assert res.auth_key == srv_ak2
+    assert res.auth_key_id == auth_key_id_u64(srv_ak2)?
+    assert res.initial_salt == initial_server_salt(new_nonce, srv_nonce)?
+    assert res.time_offset == 48i64
+    assert res.expires_at == .Some(1700003650i64)
+}

@@ -1,0 +1,593 @@
+namespace bloodgram.mtproto
+
+/// TL constructor ID for `auth.bindTempAuthKey#cdd42a05` (`api_pfs.html`).
+pub const TL_AUTH_BIND_TEMP_AUTH_KEY: u32 = 0xcdd4_2a05u32
+
+/// Default maximum `dh_gen_retry` attempts before failing the handshake.
+pub const DEFAULT_MAX_DH_RETRIES: u32 = 5u32
+
+/// Whether to create a permanent auth key or a temporary PFS auth key.
+@derive(Copy, Eq, Show)
+pub enum AuthKeyKind {
+    Permanent,
+    Temporary { expires_in: i32 },
+}
+
+/// Configuration for an MTProto auth-key handshake (`AuthKeyHandshake`).
+@derive(Eq, Show)
+pub struct HandshakeConfig {
+    /// Target DC ID (add `10000` for test DCs; negate for media DCs per `mtproto_auth_key.html`).
+    pub dc_id: i32
+    /// Permanent or temporary PFS key.
+    pub kind: AuthKeyKind
+    /// Trusted server RSA public keys.
+    pub rsa_keys: Vec<RsaPublicKey>
+    /// Maximum number of `dh_gen_retry` rounds allowed (default 5).
+    pub max_retries: u32
+}
+
+/// Completed authorization key material produced by `AuthKeyHandshake`.
+@derive(Eq)
+pub struct AuthKeyResult {
+    /// 256-byte (2048-bit) authorization key.
+    pub auth_key: Vec<u8>
+    /// 64-bit `auth_key_id` (lower 64 bits of `SHA1(auth_key)`).
+    pub auth_key_id: u64
+    /// Initial 64-bit server salt (`new_nonce[0..8] XOR server_nonce[0..8]`).
+    pub initial_salt: u64
+    /// `server_time - local_time` in seconds.
+    pub time_offset: i64
+    /// Expiration Unix timestamp for temporary keys (`.None` for permanent keys).
+    pub expires_at: Option<i64>
+}
+
+/// Current phase of `AuthKeyHandshake`.
+@derive(Copy, Eq, Show)
+pub enum HandshakeState {
+    Init,
+    WaitResPq,
+    WaitServerDhParams,
+    WaitDhGenAnswer,
+    Done,
+    Failed,
+}
+
+/// Result of feeding a server response into `AuthKeyHandshake`.
+@derive(Eq)
+pub enum HandshakeStep {
+    /// Send this unencrypted MTProto packet to the server and wait for the next reply.
+    Send(Vec<u8>),
+    /// Handshake succeeded; use this auth key, initial salt, and time offset.
+    Done(AuthKeyResult),
+}
+
+/// Errors returned by `AuthKeyHandshake` and unencrypted envelope helpers.
+@derive(Copy, Eq, Show)
+pub enum HandshakeError {
+    /// Method called in the wrong handshake state.
+    InvalidState,
+    /// Unencrypted envelope is malformed, has non-zero `auth_key_id`, wrong `msg_id` parity, or bad length.
+    InvalidEnvelope,
+    /// Server `nonce` or `server_nonce` did not match the active handshake.
+    NonceMismatch,
+    /// Server `pq` is empty, > 8 bytes, or cannot be factored into two primes `p < q`.
+    InvalidPq,
+    /// None of the server's advertised RSA key fingerprints matched our trusted `rsa_keys`.
+    UnknownRsaFingerprint,
+    /// Server returned `server_DH_params_fail`.
+    ServerDhParamsFail,
+    /// Decrypted `server_DH_params_ok` answer is too short, unaligned, or failed SHA-1 verification.
+    ServerDhHashMismatch,
+    /// Server `new_nonce_hash1/2/3` did not match expected value.
+    NewNonceHashMismatch,
+    /// Server returned `dh_gen_fail`.
+    DhGenFail,
+    /// Exceeded `max_retries` on `dh_gen_retry`.
+    TooManyRetries,
+    /// Caller-supplied random slice has the wrong length.
+    InvalidRandomLength { got: u64, expected: u64 },
+    /// Underlying wire error.
+    Wire(WireError),
+    /// Underlying RSA error.
+    Rsa(RsaError),
+    /// Underlying AES error.
+    Aes(AesError),
+    /// Underlying KDF error.
+    Kdf(KdfError),
+    /// Underlying DH validation error.
+    Dh(DhError),
+    /// Underlying bignum error.
+    Bignum(BignumError),
+}
+
+/// Wraps a TL body in an unencrypted MTProto message envelope (`auth_key_id = 0`, `msg_id`, `len`, `body`).
+pub fn encode_unencrypted_message(msg_id: u64, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(20 + body.len())
+    out.push_u64_le(0u64)
+    out.push_u64_le(msg_id)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+    out
+}
+
+/// Unwraps and validates a server unencrypted MTProto message envelope:
+/// requires `auth_key_id == 0`, odd `msg_id`, `len > 0`, `len % 4 == 0`, and `20 + len == packet.len()`.
+pub fn decode_unencrypted_message(packet: [u8]) -> (u64, Vec<u8>) fails { HandshakeError } {
+    if packet.len() < 24 { fail HandshakeError.InvalidEnvelope }
+    let ak_id = std.bytes.load_u64_le(packet, 0)
+    if ak_id != 0u64 { fail HandshakeError.InvalidEnvelope }
+    let msg_id = std.bytes.load_u64_le(packet, 8)
+    if (msg_id & 1u64) == 0u64 { fail HandshakeError.InvalidEnvelope }
+    let body_len = std.bytes.load_u32_le(packet, 16)
+    if body_len == 0u32 || body_len >= 0x8000_0000u32 || (body_len % 4u32) != 0u32 {
+        fail HandshakeError.InvalidEnvelope
+    }
+    if 20u64 + body_len.to_u64() != packet.len() {
+        fail HandshakeError.InvalidEnvelope
+    }
+    (msg_id, packet[20..packet.len()].to_vec())
+}
+
+priv fn u64_to_minimal_be(v: u64) -> Vec<u8> {
+    let tmp: [u8; 8] = [0u8; 8]
+    std.bytes.store_u64_be_slice(mut tmp, 0, v)
+    let i: u64 = 0
+    while i < 7 && tmp[i] == 0u8 { i += 1 }
+    tmp[i..8].to_vec()
+}
+
+priv fn be_bytes_to_u64(b: [u8]) -> u64 fails { HandshakeError } {
+    if b.len() == 0 || b.len() > 8 { fail HandshakeError.InvalidPq }
+    let v: u64 = 0u64
+    for x in b {
+        v = (v << 8) | x.to_u64()
+    }
+    v
+}
+
+priv fn make_client_msg_id(now_unix_secs: i64, last_msg_id: u64) -> u64 {
+    let base = (if now_unix_secs > 0 { now_unix_secs.to_u64() } else { 1u64 }) << 32
+    let aligned = base & ~3u64
+    if aligned > last_msg_id { aligned } else { last_msg_id + 4u64 }
+}
+
+priv fn eq16(a: [u8; 16], b: [u8; 16]) -> bool {
+    std.crypto.ct_eq_fixed(a, b)
+}
+
+/// Pure state machine for MTProto 2.0 authorization key creation (`mtproto_auth_key.html` and
+/// `mtproto_security_guidelines.html`), supporting both permanent and temporary PFS keys.
+pub struct AuthKeyHandshake {
+    priv cfg: HandshakeConfig
+    priv state: HandshakeState
+    priv last_msg_id: u64
+    priv nonce: [u8; 16]
+    priv server_nonce: [u8; 16]
+    priv new_nonce: [u8; 32]
+    priv tmp_aes: AesKeyIv
+    priv dh_g: u32
+    priv dh_prime: Vec<u8>
+    priv dh_ga: Vec<u8>
+    priv server_time: i64
+    priv time_offset: i64
+    priv retry_count: u32
+    priv auth_key: Vec<u8>
+    priv auth_key_aux_hash: [u8; 8]
+}
+
+/// Creates a new `AuthKeyHandshake` in `HandshakeState.Init`.
+pub fn AuthKeyHandshake.new(cfg: HandshakeConfig) -> AuthKeyHandshake {
+    let keys_copy: Vec<RsaPublicKey> = Vec.with_capacity(cfg.rsa_keys.len())
+    for k in cfg.rsa_keys {
+        keys_copy.push(RsaPublicKey { n: k.n.clone(), e: k.e.clone() })
+    }
+    let cfg_copy = HandshakeConfig {
+        dc_id: cfg.dc_id,
+        kind: cfg.kind,
+        rsa_keys: keys_copy,
+        max_retries: cfg.max_retries,
+    }
+    let zero16: [u8; 16] = [0u8; 16]
+    let zero32: [u8; 32] = [0u8; 32]
+    AuthKeyHandshake {
+        cfg: cfg_copy,
+        state: HandshakeState.Init,
+        last_msg_id: 0u64,
+        nonce: zero16,
+        server_nonce: zero16,
+        new_nonce: zero32,
+        tmp_aes: AesKeyIv { key: zero32, iv: zero32 },
+        dh_g: 0u32,
+        dh_prime: [],
+        dh_ga: [],
+        server_time: 0i64,
+        time_offset: 0i64,
+        retry_count: 0u32,
+        auth_key: [],
+        auth_key_aux_hash: [0u8; 8],
+    }
+}
+
+/// Returns the current handshake state.
+pub fn AuthKeyHandshake.state(h: AuthKeyHandshake) -> HandshakeState {
+    h.state
+}
+
+/// Step 1: starts the handshake by generating an unencrypted `req_pq_multi` packet.
+/// Caller supplies 16 random bytes in `nonce` and current Unix timestamp `now_unix_secs`.
+pub fn AuthKeyHandshake.start(
+    mut h: AuthKeyHandshake,
+    nonce: [u8],
+    now_unix_secs: i64,
+) -> Vec<u8> fails { HandshakeError } {
+    if h.state != HandshakeState.Init { fail HandshakeError.InvalidState }
+    if nonce.len() != 16 { fail HandshakeError.InvalidRandomLength { got: nonce.len(), expected: 16 } }
+    for i in 0..16 { h.nonce[i] = nonce[i] }
+    let msg_id = make_client_msg_id(now_unix_secs, h.last_msg_id)
+    h.last_msg_id = msg_id
+    h.state = HandshakeState.WaitResPq
+    let body = ReqPqMulti { nonce: h.nonce }.encode()
+    encode_unencrypted_message(msg_id, body)
+}
+
+/// Step 2..5: processes the server's unencrypted `resPQ` packet, factors `pq`, builds
+/// `p_q_inner_data_dc` or `p_q_inner_data_temp_dc`, applies `RSA_PAD` (retrying `temp_key`
+/// automatically from `rsa_random` if `key_aes_encrypted >= modulus`), and returns `req_DH_params`.
+///
+/// Random byte requirements:
+/// - `new_nonce`: 32 random bytes
+/// - `rsa_random`: at least `224` bytes (192 for `random_padding` + 32 for `temp_key`, plus optional
+///   extra 32-byte blocks if `RSA_PAD` needs to retry `temp_key`; e.g., 512 bytes gives 10 attempts).
+pub fn AuthKeyHandshake.handle_res_pq(
+    mut h: AuthKeyHandshake,
+    packet: [u8],
+    new_nonce: [u8],
+    rsa_random: [u8],
+    now_unix_secs: i64,
+) -> Vec<u8> fails { HandshakeError } {
+    if h.state != HandshakeState.WaitResPq { fail HandshakeError.InvalidState }
+    if new_nonce.len() != 32 {
+        fail HandshakeError.InvalidRandomLength { got: new_nonce.len(), expected: 32 }
+    }
+    if rsa_random.len() < 224 {
+        fail HandshakeError.InvalidRandomLength { got: rsa_random.len(), expected: 224 }
+    }
+
+    let (_, body) = decode_unencrypted_message(packet)?
+    let resp = try { ResPq.decode(body)? } catch { e => fail HandshakeError.Wire(e) }
+    if !eq16(resp.nonce, h.nonce) { fail HandshakeError.NonceMismatch }
+
+    let key = match find_rsa_key(h.cfg.rsa_keys, resp.server_public_key_fingerprints) {
+        .Some(k) => k,
+        .None => fail HandshakeError.UnknownRsaFingerprint,
+    }
+    let fp = key.fingerprint()
+
+    let pq_u64 = be_bytes_to_u64(resp.pq)?
+    let (p_u64, q_u64) = try { factor_pq(pq_u64)? } catch { _ => fail HandshakeError.InvalidPq }
+    if p_u64 >= q_u64 { fail HandshakeError.InvalidPq }
+    let p_bytes = u64_to_minimal_be(p_u64)
+    let q_bytes = u64_to_minimal_be(q_u64)
+
+    for i in 0..16 { h.server_nonce[i] = resp.server_nonce[i] }
+    for i in 0..32 { h.new_nonce[i] = new_nonce[i] }
+    h.tmp_aes = try { tmp_aes_key_iv(h.new_nonce, h.server_nonce)? } catch { e => fail HandshakeError.Kdf(e) }
+
+    let inner = match h.cfg.kind {
+        AuthKeyKind.Permanent => PqInnerData.Dc {
+            pq: resp.pq.clone(),
+            p: p_bytes.clone(),
+            q: q_bytes.clone(),
+            nonce: h.nonce,
+            server_nonce: h.server_nonce,
+            new_nonce: h.new_nonce,
+            dc: h.cfg.dc_id,
+        },
+        AuthKeyKind.Temporary { expires_in } => PqInnerData.TempDc {
+            pq: resp.pq.clone(),
+            p: p_bytes.clone(),
+            q: q_bytes.clone(),
+            nonce: h.nonce,
+            server_nonce: h.server_nonce,
+            new_nonce: h.new_nonce,
+            dc: h.cfg.dc_id,
+            expires_in,
+        },
+    }
+    let inner_bytes = try { inner.encode()? } catch { e => fail HandshakeError.Wire(e) }
+    let pad_len = 192 - inner_bytes.len()
+    let rand_pad = rsa_random[0..pad_len]
+
+    // Try candidate 32-byte temp_keys from rsa_random[192..], falling back to SHA-256 chaining
+    // if the first key hits RetryTempKey.
+    let tk: [u8; 32] = [0u8; 32]
+    for i in 0..32 { tk[i] = rsa_random[192 + i] }
+    let enc_data: Vec<u8> = []
+    let ok = false
+    for attempt in 0..16 {
+        let res: Option<Vec<u8>> = try {
+            .Some(rsa_pad(inner_bytes, rand_pad, tk, key)?)
+        } catch {
+            RsaError.RetryTempKey => .None,
+            e => fail HandshakeError.Rsa(e),
+        }
+        if res is .Some(ct) {
+            enc_data = ct
+            ok = true
+            break
+        }
+        let next_off = 192 + (attempt + 1) * 32
+        if next_off + 32 <= rsa_random.len() {
+            for i in 0..32 { tk[i] = rsa_random[next_off + i] }
+        } else {
+            let hc = std.crypto.Sha256.new()
+            hc.update(tk)
+            hc.update([attempt.to_u8()])
+            tk = hc.finish()
+        }
+    }
+    if !ok { fail HandshakeError.Rsa(RsaError.RetryTempKey) }
+
+    let msg_id = make_client_msg_id(now_unix_secs, h.last_msg_id)
+    h.last_msg_id = msg_id
+    h.state = HandshakeState.WaitServerDhParams
+
+    let req = ReqDhParams {
+        nonce: h.nonce,
+        server_nonce: h.server_nonce,
+        p: p_bytes,
+        q: q_bytes,
+        public_key_fingerprint: fp,
+        encrypted_data: enc_data,
+    }
+    let req_bytes = try { req.encode()? } catch { e => fail HandshakeError.Wire(e) }
+    encode_unencrypted_message(msg_id, req_bytes)
+}
+
+priv fn build_set_client_dh_params(
+    mut h: AuthKeyHandshake,
+    retry_id: u64,
+    dh_b: [u8],
+    aes_pad: [u8],
+    now_unix_secs: i64,
+) -> Vec<u8> fails { HandshakeError } {
+    if dh_b.len() != 256 {
+        fail HandshakeError.InvalidRandomLength { got: dh_b.len(), expected: 256 }
+    }
+    if aes_pad.len() < 15 {
+        fail HandshakeError.InvalidRandomLength { got: aes_pad.len(), expected: 15 }
+    }
+
+    let g_be: [u8; 4] = [0u8; 4]
+    std.bytes.store_u32_be_slice(mut g_be, 0, h.dh_g)
+    let g_b = try { modexp(g_be, dh_b, h.dh_prime)? } catch { e => fail HandshakeError.Bignum(e) }
+    try { check_dh_public(g_b, h.dh_prime)? } catch { e => fail HandshakeError.Dh(e) }
+
+    let auth_key = try { modexp(h.dh_ga, dh_b, h.dh_prime)? } catch { e => fail HandshakeError.Bignum(e) }
+    let aux_hash = try { auth_key_aux_hash(auth_key)? } catch { e => fail HandshakeError.Kdf(e) }
+    h.auth_key = auth_key
+    h.auth_key_aux_hash = aux_hash
+
+    let client_inner = ClientDhInnerData {
+        nonce: h.nonce,
+        server_nonce: h.server_nonce,
+        retry_id,
+        g_b,
+    }
+    let data = try { client_inner.encode()? } catch { e => fail HandshakeError.Wire(e) }
+    let sha = std.crypto.sha1(data)
+    let raw_len = 20 + data.len()
+    let rem = raw_len % 16
+    let pad_len = if rem == 0 { 0 } else { 16 - rem }
+
+    let to_enc: Vec<u8> = Vec.with_capacity(raw_len + pad_len)
+    to_enc.push_bytes(sha)
+    to_enc.push_bytes(data)
+    to_enc.push_bytes(aes_pad[0..pad_len])
+
+    let enc = try { ige_encrypt(h.tmp_aes.key, h.tmp_aes.iv, to_enc)? } catch { e => fail HandshakeError.Aes(e) }
+    let msg_id = make_client_msg_id(now_unix_secs, h.last_msg_id)
+    h.last_msg_id = msg_id
+    h.state = HandshakeState.WaitDhGenAnswer
+
+    let req = SetClientDhParams {
+        nonce: h.nonce,
+        server_nonce: h.server_nonce,
+        encrypted_data: enc,
+    }
+    let req_bytes = try { req.encode()? } catch { e => fail HandshakeError.Wire(e) }
+    encode_unencrypted_message(msg_id, req_bytes)
+}
+
+/// Step 6..8: processes `server_DH_params_ok`, decrypts and verifies SHA-1 of `server_DH_inner_data`,
+/// validates `(dh_prime, g)` and `g_a` per `mtproto_security_guidelines.html`, computes `g_b` and
+/// `auth_key = g_a^b mod p`, and returns the `set_client_DH_params` packet.
+///
+/// Random byte requirements:
+/// - `dh_b`: 256 random bytes (2048-bit secret exponent `b`)
+/// - `aes_pad`: at least 15 random bytes for AES-IGE block padding
+/// - `dh_mr_random`: random bytes for Miller-Rabin (`>= 160` bytes if server sends an unknown prime;
+///   may be empty when server uses Telegram's known prime `KNOWN_DH_PRIME_HEX`).
+pub fn AuthKeyHandshake.handle_server_dh_params(
+    mut h: AuthKeyHandshake,
+    packet: [u8],
+    dh_b: [u8],
+    aes_pad: [u8],
+    dh_mr_random: [u8],
+    now_unix_secs: i64,
+) -> Vec<u8> fails { HandshakeError } {
+    if h.state != HandshakeState.WaitServerDhParams { fail HandshakeError.InvalidState }
+
+    let (_, body) = decode_unencrypted_message(packet)?
+    let params = try { ServerDhParams.decode(body)? } catch { e => fail HandshakeError.Wire(e) }
+    let enc_answer: Vec<u8> = match params {
+        ServerDhParams.Ok { nonce, server_nonce, encrypted_answer } => {
+            if !eq16(nonce, h.nonce) || !eq16(server_nonce, h.server_nonce) {
+                fail HandshakeError.NonceMismatch
+            }
+            encrypted_answer
+        },
+        ServerDhParams.Fail { nonce, server_nonce, .. } => {
+            if !eq16(nonce, h.nonce) || !eq16(server_nonce, h.server_nonce) {
+                fail HandshakeError.NonceMismatch
+            }
+            h.state = HandshakeState.Failed
+            fail HandshakeError.ServerDhParamsFail
+        },
+    }
+
+    if enc_answer.len() < 32 || enc_answer.len() % 16 != 0 {
+        fail HandshakeError.ServerDhHashMismatch
+    }
+    let dec = try { ige_decrypt(h.tmp_aes.key, h.tmp_aes.iv, enc_answer)? } catch { e => fail HandshakeError.Aes(e) }
+    let got_sha = dec.view_of()[0..20]
+    let inner_slice = dec.view_of()[20..dec.len()]
+    let (inner, consumed) = try { ServerDhInnerData.decode_prefix(inner_slice)? } catch { _ => fail HandshakeError.ServerDhHashMismatch }
+
+    // Trailing AES padding must be 0..=15 bytes.
+    if inner_slice.len() - consumed > 15 {
+        fail HandshakeError.ServerDhHashMismatch
+    }
+    let want_sha = std.crypto.sha1(inner_slice[0..consumed])
+    if !std.crypto.ct_eq_fixed(got_sha, want_sha) {
+        fail HandshakeError.ServerDhHashMismatch
+    }
+
+    if !eq16(inner.nonce, h.nonce) || !eq16(inner.server_nonce, h.server_nonce) {
+        fail HandshakeError.NonceMismatch
+    }
+    if inner.g <= 0 {
+        fail HandshakeError.Dh(DhError.UnsupportedGenerator { g: 0u32 })
+    }
+    let g_u32 = inner.g.to_u32()
+    try { validate_dh_params(inner.dh_prime, g_u32, dh_mr_random)? } catch { e => fail HandshakeError.Dh(e) }
+    try { check_dh_public(inner.g_a, inner.dh_prime)? } catch { e => fail HandshakeError.Dh(e) }
+
+    h.dh_g = g_u32
+    h.dh_prime = inner.dh_prime
+    h.dh_ga = inner.g_a
+    h.server_time = inner.server_time.to_i64()
+    h.time_offset = h.server_time - now_unix_secs
+    h.retry_count = 0u32
+
+    build_set_client_dh_params(mut h, 0u64, dh_b, aes_pad, now_unix_secs)?
+}
+
+/// Step 9: processes `dh_gen_ok`, `dh_gen_retry`, or `dh_gen_fail`.
+/// - On `dh_gen_ok`, verifies `new_nonce_hash1` and returns `HandshakeStep.Done(AuthKeyResult)`.
+/// - On `dh_gen_retry`, verifies `new_nonce_hash2`, increments retry counter (bounded by `max_retries`),
+///   generates a new `set_client_DH_params` with `retry_id = auth_key_aux_hash` using fresh `retry_dh_b`
+///   and `retry_aes_pad`, and returns `HandshakeStep.Send(packet)`.
+/// - On `dh_gen_fail`, verifies `new_nonce_hash3` and fails with `HandshakeError.DhGenFail`.
+pub fn AuthKeyHandshake.handle_dh_gen_answer(
+    mut h: AuthKeyHandshake,
+    packet: [u8],
+    retry_dh_b: [u8],
+    retry_aes_pad: [u8],
+    now_unix_secs: i64,
+) -> HandshakeStep fails { HandshakeError } {
+    if h.state != HandshakeState.WaitDhGenAnswer { fail HandshakeError.InvalidState }
+    let (_, body) = decode_unencrypted_message(packet)?
+    let ans = try { SetClientDhParamsAnswer.decode(body)? } catch { e => fail HandshakeError.Wire(e) }
+
+    match ans {
+        SetClientDhParamsAnswer.Ok { nonce, server_nonce, new_nonce_hash1 } => {
+            if !eq16(nonce, h.nonce) || !eq16(server_nonce, h.server_nonce) {
+                fail HandshakeError.NonceMismatch
+            }
+            let want = try { new_nonce_hash(h.new_nonce, 1u8, h.auth_key_aux_hash)? } catch { e => fail HandshakeError.Kdf(e) }
+            if !eq16(new_nonce_hash1, want) {
+                fail HandshakeError.NewNonceHashMismatch
+            }
+            let ak_id = try { auth_key_id_u64(h.auth_key)? } catch { e => fail HandshakeError.Kdf(e) }
+            let salt = try { initial_server_salt(h.new_nonce, h.server_nonce)? } catch { e => fail HandshakeError.Kdf(e) }
+            let expires_at: Option<i64> = match h.cfg.kind {
+                AuthKeyKind.Permanent => .None,
+                AuthKeyKind.Temporary { expires_in } => .Some(h.server_time + expires_in.to_i64()),
+            }
+            h.state = HandshakeState.Done
+            HandshakeStep.Done(AuthKeyResult {
+                auth_key: h.auth_key.clone(),
+                auth_key_id: ak_id,
+                initial_salt: salt,
+                time_offset: h.time_offset,
+                expires_at,
+            })
+        },
+        SetClientDhParamsAnswer.Retry { nonce, server_nonce, new_nonce_hash2 } => {
+            if !eq16(nonce, h.nonce) || !eq16(server_nonce, h.server_nonce) {
+                fail HandshakeError.NonceMismatch
+            }
+            let want = try { new_nonce_hash(h.new_nonce, 2u8, h.auth_key_aux_hash)? } catch { e => fail HandshakeError.Kdf(e) }
+            if !eq16(new_nonce_hash2, want) {
+                fail HandshakeError.NewNonceHashMismatch
+            }
+            if h.retry_count >= h.cfg.max_retries {
+                h.state = HandshakeState.Failed
+                fail HandshakeError.TooManyRetries
+            }
+            h.retry_count += 1u32
+            let retry_id = std.bytes.load_u64_le(h.auth_key_aux_hash, 0)
+            let pkt = build_set_client_dh_params(mut h, retry_id, retry_dh_b, retry_aes_pad, now_unix_secs)?
+            HandshakeStep.Send(pkt)
+        },
+        SetClientDhParamsAnswer.Fail { nonce, server_nonce, new_nonce_hash3 } => {
+            if !eq16(nonce, h.nonce) || !eq16(server_nonce, h.server_nonce) {
+                fail HandshakeError.NonceMismatch
+            }
+            let want = try { new_nonce_hash(h.new_nonce, 3u8, h.auth_key_aux_hash)? } catch { e => fail HandshakeError.Kdf(e) }
+            if !eq16(new_nonce_hash3, want) {
+                fail HandshakeError.NewNonceHashMismatch
+            }
+            h.state = HandshakeState.Failed
+            fail HandshakeError.DhGenFail
+        },
+    }
+}
+
+/// Builds the serialized `auth.bindTempAuthKey#cdd42a05` TL request per `api_pfs.html`.
+/// The inner `bind_auth_key_inner#75a3f765` (40 bytes) is encrypted with `perm_auth_key` using
+/// MTProto 1.0 rules (`encrypt_message_v1`) with `inner_padding` (8 random bytes).
+pub fn build_bind_temp_auth_key(
+    perm_auth_key: [u8],
+    temp_auth_key_id: u64,
+    temp_session_id: u64,
+    nonce: u64,
+    expires_at: i32,
+    inner_salt: u64,
+    inner_session_id: u64,
+    inner_msg_id: u64,
+    inner_padding: [u8],
+) -> Vec<u8> fails { HandshakeError } {
+    if inner_padding.len() != 8 {
+        fail HandshakeError.InvalidRandomLength { got: inner_padding.len(), expected: 8 }
+    }
+    let perm_id = try { auth_key_id_u64(perm_auth_key)? } catch { e => fail HandshakeError.Kdf(e) }
+    let inner = BindAuthKeyInner {
+        nonce,
+        temp_auth_key_id,
+        perm_auth_key_id: perm_id,
+        temp_session_id,
+        expires_at,
+    }.encode()
+    let enc_msg = try {
+        encrypt_message_v1(
+            perm_auth_key,
+            Direction.ClientToServer,
+            inner_salt,
+            inner_session_id,
+            inner_msg_id,
+            0u32,
+            inner,
+            inner_padding,
+        )?
+    } catch { e => fail HandshakeError.Kdf(e) }
+
+    let w = TlWriter.new()
+    w.write_u32(TL_AUTH_BIND_TEMP_AUTH_KEY)
+    w.write_u64(perm_id)
+    w.write_u64(nonce)
+    w.write_i32(expires_at)
+    try { w.write_bytes(enc_msg)? } catch { e => fail HandshakeError.Wire(e) }
+    w.into_bytes()
+}
