@@ -1,0 +1,139 @@
+/// What the client knows about users and chats. Telegram accepts a user or channel in a query only
+/// together with its access hash, which arrives with other answers and has to be remembered.
+namespace bloodgram.client
+
+/// A user, group or channel, as queries need it. Chats have no access hash.
+@derive(std.Json, std.Eq, std.Show)
+pub struct KnownPeer {
+    /// The ID as in the Bot API: users are positive, groups negative, channels start with `-100`.
+    pub id: i64
+    pub access_hash: i64 = 0
+    @std.Json(omit_empty: true) pub usernames: Vec<str> = []
+    @std.Json(omit_empty: true) pub phone: str = ""
+}
+
+priv const CHANNEL_BASE: i64 = 1000000000000
+
+pub fn user_id(id: i64) -> i64 { id }
+
+pub fn group_id(id: i64) -> i64 { 0 - id }
+
+pub fn channel_id(id: i64) -> i64 { 0 - CHANNEL_BASE - id }
+
+/// The Bot API's ID of a TL peer.
+pub fn peer_id(p: bloodgram.tl.Peer) -> i64 {
+    match p {
+        .User { user_id } => user_id,
+        .Chat { chat_id } => 0 - chat_id,
+        .Channel { channel_id } => 0 - CHANNEL_BASE - channel_id,
+    }
+}
+
+pub fn KnownPeer.is_user(p: KnownPeer) -> bool { p.id > 0 }
+
+pub fn KnownPeer.is_channel(p: KnownPeer) -> bool { p.id <= 0 - CHANNEL_BASE }
+
+pub fn KnownPeer.input_peer(p: KnownPeer) -> bloodgram.tl.InputPeer {
+    if p.is_user() { return .User { user_id: p.id, access_hash: p.access_hash } }
+    if p.is_channel() { return .Channel { channel_id: 0 - CHANNEL_BASE - p.id, access_hash: p.access_hash } }
+    .Chat { chat_id: 0 - p.id }
+}
+
+/// `.None` if the peer is not a user.
+pub fn KnownPeer.input_user(p: KnownPeer) -> Option<bloodgram.tl.InputUser> {
+    if p.is_user() { .Some(.InputUser { user_id: p.id, access_hash: p.access_hash }) } else { .None }
+}
+
+/// `.None` if the peer is not a channel or supergroup.
+pub fn KnownPeer.input_channel(p: KnownPeer) -> Option<bloodgram.tl.InputChannel> {
+    if p.is_channel() { .Some(.InputChannel { channel_id: 0 - CHANNEL_BASE - p.id, access_hash: p.access_hash }) } else { .None }
+}
+
+/// All peers met so far.
+pub struct PeerBook { peers: Map<i64, KnownPeer>, names: Map<str, i64>, phones: Map<str, i64> }
+
+pub fn PeerBook.new() -> PeerBook { PeerBook { peers: Map.new(), names: Map.new(), phones: Map.new() } }
+
+pub fn PeerBook.add(mut b: PeerBook, p: KnownPeer) {
+    if b.peers.lookup(p.id) is .Some(old) {
+        for n in old.usernames { if b.names.lookup(n) == .Some(p.id) { let _ = b.names.remove(n) } }
+        if !old.phone.is_empty() && b.phones.lookup(old.phone) == .Some(p.id) { let _ = b.phones.remove(old.phone) }
+    }
+    for n in p.usernames { b.names.insert(n.clone(), p.id) }
+    if !p.phone.is_empty() { b.phones.insert(p.phone.clone(), p.id) }
+    b.peers.insert(p.id, p.clone())
+}
+
+pub fn PeerBook.get(b: PeerBook, id: i64) -> Option<KnownPeer> { b.peers.lookup(id) }
+
+/// Finds a peer by `name`, `@name` or `https://t.me/name`, in any case of letters.
+pub fn PeerBook.by_username(b: PeerBook, name: str) -> Option<KnownPeer> {
+    let id = b.names.lookup(clean_username(name)) ?? return .None
+    b.peers.lookup(id)
+}
+
+pub fn PeerBook.by_phone(b: PeerBook, phone: str) -> Option<KnownPeer> {
+    let id = b.phones.lookup(phone_digits(phone)) ?? return .None
+    b.peers.lookup(id)
+}
+
+pub fn PeerBook.all_peers(b: PeerBook) -> Vec<KnownPeer> {
+    let out: Vec<KnownPeer> = []
+    for p in b.peers.values_view() { out.push(p.clone()) }
+    out
+}
+
+/// The username inside `@Name` or a `t.me` link, in small letters.
+pub fn clean_username(name: str) -> str {
+    let s = std.text.ascii_lower_str(name.trim().clone())
+    for start in ["https://", "http://", "t.me/", "telegram.me/", "@"] { if s.starts_with(start) { s = s[start.len()..s.len()].clone() } }
+    s
+}
+
+/// A phone number without spaces, `+` and other signs.
+pub fn phone_digits(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() { if s.byte(i) >= '0' && s.byte(i) <= '9' { out.push(s[i..i + 1]) } }
+    out
+}
+
+/// Remembers the users of an answer and returns those that were stored. A `min` user is a
+/// shortened one whose access hash only works in some places, so it never replaces a full one.
+pub fn PeerBook.learn_users(mut b: PeerBook, users: Vec<bloodgram.tl.User>) -> Vec<KnownPeer> {
+    let out: Vec<KnownPeer> = []
+    for u in users {
+        let .User(d) = u else { continue }
+        let .Some(hash) = d.access_hash else { continue }
+        if d.min { continue }
+        let p = KnownPeer { id: d.id, access_hash: hash, usernames: names_of(d.username, d.usernames), phone: (d.phone ?? "").clone() }
+        b.add(p)
+        out.push(p.clone())
+    }
+    out
+}
+
+/// Remembers the groups and channels of an answer and returns those that were stored.
+pub fn PeerBook.learn_chats(mut b: PeerBook, chats: Vec<bloodgram.tl.Chat>) -> Vec<KnownPeer> {
+    let out: Vec<KnownPeer> = []
+    for c in chats {
+        let found: Option<KnownPeer> = match c {
+            .Chat(d) => .Some(KnownPeer { id: group_id(d.id) }),
+            .Forbidden { id, .. } => .Some(KnownPeer { id: group_id(id) }),
+            .Channel(d) => if d.min { .None } else if d.access_hash is .Some(h) { .Some(KnownPeer { id: channel_id(d.id), access_hash: h, usernames: names_of(d.username, d.usernames) }) } else { .None },
+            .ChannelForbidden(d) => .Some(KnownPeer { id: channel_id(d.id), access_hash: d.access_hash }),
+            _ => .None,
+        }
+        if found is .Some(p) {
+            b.add(p)
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+priv fn names_of(one: Option<str>, more: Option<Vec<bloodgram.tl.Username>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if one is .Some(n) { out.push(std.text.ascii_lower_str(n)) }
+    if more is .Some(list) { for n in list { if n.active { out.push(std.text.ascii_lower_str(n.username)) } } }
+    out
+}

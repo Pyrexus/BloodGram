@@ -1,0 +1,14 @@
+namespace bloodgram.client
+
+test "peers are found by ID, name and phone" {
+    let b = PeerBook.new()
+    let stored = b.learn_users([.User(bloodgram.tl.UserData { id: 5, access_hash: .Some(99), username: .Some("Ada"), phone: .Some("15550001") }), .User(bloodgram.tl.UserData { id: 6, access_hash: .Some(1), min: true }), .Empty { id: 7 }])
+    assert stored.len() == 1
+    assert b.by_username("https://t.me/ADA") == b.get(5) && b.by_phone("+1 555 00 01") == b.get(5)
+    assert b.get(6) is .None
+    b.add(KnownPeer { id: 5, access_hash: 99, usernames: ["eve"] })
+    assert b.by_username("@ada") is .None && b.by_username("eve") == b.get(5)
+    let c = KnownPeer { id: channel_id(12), access_hash: 3 }
+    assert c.id == -1000000000012 && c.input_channel() is .Some(_) && c.input_user() is .None
+    assert peer_id(.Channel { channel_id: 12 }) == c.id && peer_id(.Chat { chat_id: 4 }) == group_id(4)
+}

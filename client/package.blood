@@ -1,0 +1,9 @@
+Package {
+    name: "bloodgram.client"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "bloodgram.tl", caps: [] }
+    ]
+}
