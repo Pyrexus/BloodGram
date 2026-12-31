@@ -1,0 +1,14 @@
+namespace examples.parts
+
+test "notes are kept, and only the owner gets a pong" {
+    provide { bloodgram.Bot.Mock, bloodgram.Storage.Memory, std.sys.Stdio.Null, bloodgram.Hooks.None, Parts(7) } {
+        bloodgram.MockBot.on("sendMessage", .Result(r#"{"message_id":2,"date":1,"chat":{"id":5,"type":"private"}}"#))
+        let d = bloodgram.Dispatcher.new("my_bot", bloodgram.DispatchOptions {})?
+        let ada = bloodgram.Actor {}
+        assert d.feed(ada.writes("/add buy milk"))
+        assert bloodgram.Storage.load("notes:5")? == .Some("- buy milk\n")
+        assert !d.feed(ada.writes("/ping"))
+        assert d.feed(bloodgram.Actor { id: 7 }.writes("/ping"))
+        assert bloodgram.MockBot.calls().len() == 2
+    }
+}

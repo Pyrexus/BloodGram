@@ -1,0 +1,50 @@
+/// A bot in parts: each part has its routes and its handler, and one layer joins them.
+///
+/// BOT_TOKEN=.. blood run examples.parts.main
+namespace examples.parts
+
+fn notes_routes() -> Vec<bloodgram.Route> {
+    [bloodgram.Route.message("notes.add", bloodgram.Filter.command("add")), bloodgram.Route.message("notes.list", bloodgram.Filter.command("list"))]
+}
+
+fn notes_handle(ctx: bloodgram.Context) needs { bloodgram.Bot, bloodgram.Storage } fails { bloodgram.BotError, bloodgram.StorageError } {
+    let .Some(m) = ctx.message() else { return }
+    let key = "notes:${m.chat.id}"
+    let notes = bloodgram.Storage.load(key)? ?? ""
+    if ctx.route == "notes.list" {
+        let _ = m.answer(if notes.is_empty() { "No notes yet." } else { notes })?
+        return
+    }
+    bloodgram.Storage.save(key, .Some("$notes- ${ctx.args()}\n"))?
+    let _ = m.answer("Noted.")?
+}
+
+/// The part for the bot's owner. `guard` keeps everyone else out of all its routes.
+fn owner_routes(owner: i64) -> Vec<bloodgram.Route> {
+    bloodgram.guard(bloodgram.Filter.user(owner), [bloodgram.Route.message("owner.ping", bloodgram.Filter.command("ping"))])
+}
+
+fn owner_handle(ctx: bloodgram.Context) needs { bloodgram.Bot } fails { bloodgram.BotError } {
+    let .Some(m) = ctx.message() else { return }
+    let _ = m.answer("pong")?
+}
+
+layer Parts(owner: i64): bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
+    fn routes() -> Vec<bloodgram.Route> {
+        let all = notes_routes()
+        all.append_move(owner_routes(owner))
+        all
+    }
+
+    fn handle(mut ctx: bloodgram.Context) fails { bloodgram.BotError, bloodgram.StorageError, bloodgram.AppError, bloodgram.Skip } {
+        if ctx.route.starts_with("notes.") { notes_handle(ctx)? } else { owner_handle(ctx)? }
+    }
+}
+
+pub fn main() fails { bloodgram.BotError, bloodgram.AppError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let config = bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")
+        let owner = std.num.parse_i64(std.sys.Env.var("OWNER_ID") ?? "") ?? 0
+        provide { bloodgram.Bot.Live(config), bloodgram.Storage.Memory, bloodgram.Hooks.None, Parts(owner) } { bloodgram.run_polling()? }
+    }
+}
