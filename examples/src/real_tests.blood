@@ -1,0 +1,39 @@
+/// Against the real Telegram, with a bot made for testing. Started by hand: the workflow
+/// `real.yml` takes BOT_TOKEN, API_ID and API_HASH from the repository's secrets.
+namespace examples
+
+@tag("real")
+test "real: a bot introduces itself over HTTPS" {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let token = std.sys.Env.var("BOT_TOKEN") ?? ""
+        provide { bloodgram.Bot.Live(bloodgram.BotConfig.new(token)) } {
+            let me = bloodgram.Bot.get_me(.{})?
+            assert me.is_bot
+            assert std.text.split(token, ":")[0] == "${me.id}"
+        }
+    }
+}
+
+@tag("real")
+test "real: the same bot logs in over MTProto, reads its profile, and logs out" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, bloodgram.client.SessionStore.Memory } {
+        let token = std.sys.Env.var("BOT_TOKEN") ?? ""
+        let keys = bloodgram.client.AppKeys { api_id: std.num.parse_i32(std.sys.Env.var("API_ID") ?? "") ?? 0, api_hash: std.sys.Env.var("API_HASH") ?? "" }
+        let cfg = bloodgram.client.ClientConfig { name: "real", app: keys, bot_token: .Some(token.clone()) }
+        let session = bloodgram.client.Session.open(cfg.name)?
+        provide {
+            bloodgram.mtproto.Network.Tcp(bloodgram.mtproto.start_network(session.network_config(), session.network_keys())?),
+            bloodgram.client.Centers.Local(session.dc), bloodgram.client.Online(cfg.app, cfg.device), bloodgram.client.WaitFloods(60),
+            bloodgram.client.Client.Local(session.me, session.bot, session.peers.clone()), bloodgram.client.Ask.Nobody,
+        } {
+            bloodgram.client.start_client(cfg, mut session)?
+            assert std.text.split(token, ":")[0] == "${bloodgram.client.Client.me()}"
+            let users = bloodgram.tl.Api.users_get_users(bloodgram.tl.UsersGetUsers { id: [.Me] })?
+            assert users.len() == 1
+            bloodgram.client.stop_client(cfg, mut session)?
+            assert bloodgram.client.Session.load("real")? is .Some(_)
+            // Leaves no login behind.
+            bloodgram.client.log_out()?
+        }
+    }
+}

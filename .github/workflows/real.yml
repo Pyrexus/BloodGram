@@ -1,0 +1,36 @@
+# Against the real Telegram, started by hand. Needs the repository secrets BOT_TOKEN (of a bot made
+# for testing), API_ID and API_HASH. Never runs for pull requests, so forks cannot reach them.
+name: real Telegram
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: 0.0.28
+      BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  blood-$BLOOD_VERSION-linux-x86_64.tar.gz" | sha256sum -c
+          tar xzf *.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: blood test against the real Telegram
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          for name in BOT_TOKEN API_ID API_HASH; do
+            if [ -z "${!name}" ]; then echo "the secret $name is not set"; exit 1; fi
+          done
+          blood test --tag real examples/src/real_tests.blood

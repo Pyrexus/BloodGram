@@ -52,7 +52,7 @@ jobs:
           if git grep -lE '^test "' -- '*.blood' | grep -v '_tests\.blood$'; then echo "tests belong in *_tests.blood"; exit 1; fi
           task=${{ matrix.task }}
           files=$(git ls-files '*_tests.blood' | awk -v n="${task#test-}" 'NR % 5 == n % 5')
-          if [ -n "$files" ]; then echo "$files"; blood test --skip-tag live --skip-tag database $files; fi
+          if [ -n "$files" ]; then echo "$files"; blood test --skip-tag live --skip-tag database --skip-tag real $files; fi
       - name: blood test against Telegram's test servers
         if: matrix.task == 'live'
         run: |
