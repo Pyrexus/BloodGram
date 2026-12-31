@@ -1,0 +1,363 @@
+/// Schema-level query and answer tests for message sending, forwarding, copying, and reactions.
+namespace bloodgram.client
+
+priv fn send_media_decoded() -> bloodgram.tl.MessagesSendMedia needs { Asked } fails { bloodgram.tl.TlError } {
+    let sent = Asked.queries()
+    Asked.forget()
+    assert sent.len() == 1
+    let q = bloodgram.tl.decode<bloodgram.tl.MessagesSendMedia>(sent[0].clone())?
+    q.random_id = 0
+    q
+}
+
+test "queries: send_photo, send_document, send_video, send_video_note, send_animation, send_audio, send_voice, send_sticker" {
+    let u5: Who = .Id(5)
+    let up: bloodgram.tl.InputFile = .InputFile { id: 10, parts: 1, name: "f.bin", md5_checksum: "" }
+    let p_in: bloodgram.tl.InputPhoto = .InputPhoto { id: 11, access_hash: 22, file_reference: bloodgram.tl.Blob { data: [3] } }
+    let info = FileInfo { spoiler: true, width: 640, height: 480, duration: 12, title: .Some("Song"), performer: .Some("Band"), ttl: .Some(30) }
+    let opts = Send { silent: true, protect: true, text_first: true, at: .Some(5000), effect: .Some(77), pay_stars: .Some(9) }
+
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<bloodgram.tl.Message> = try Client.send_photo(u5, .Photo(p_in.clone()), "cap", info.clone(), opts.clone())
+        let q1 = send_media_decoded()?
+        assert bloodgram.tl.encode(q1) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            silent: true, noforwards: true, invert_media: true, peer: ada(),
+            media: .Photo { spoiler: true, id: p_in, ttl_seconds: .Some(30) },
+            message: "cap", random_id: 0, schedule_date: .Some(5000), effect: .Some(77), allow_paid_stars: .Some(9),
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_document(u5, .Uploaded { name: "doc.pdf", file: up.clone() }, "d")
+        let q2 = send_media_decoded()?
+        assert bloodgram.tl.encode(q2) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                force_file: true, file: up.clone(), mime_type: "application/pdf",
+                attributes: [.Filename { file_name: "doc.pdf" }],
+            }),
+            message: "d", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_video(u5, .Uploaded { name: "v.mp4", file: up.clone() }, "", info.clone())
+        let q3 = send_media_decoded()?
+        assert bloodgram.tl.encode(q3) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                spoiler: true, file: up.clone(), mime_type: "video/mp4", ttl_seconds: .Some(30),
+                attributes: [
+                    .Filename { file_name: "v.mp4" },
+                    .Video(bloodgram.tl.DocumentAttributeVideoData { supports_streaming: true, duration: 12.0, w: 640, h: 480 }),
+                ],
+            }),
+            message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_video_note(u5, .Uploaded { name: "r.mp4", file: up.clone() }, "", info.clone())
+        let q4 = send_media_decoded()?
+        assert bloodgram.tl.encode(q4) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                spoiler: true, file: up.clone(), mime_type: "video/mp4", ttl_seconds: .Some(30),
+                attributes: [
+                    .Filename { file_name: "r.mp4" },
+                    .Video(bloodgram.tl.DocumentAttributeVideoData { round_message: true, supports_streaming: true, duration: 12.0, w: 640, h: 480 }),
+                ],
+            }),
+            message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_animation(u5, .Uploaded { name: "a.mp4", file: up.clone() }, "", info.clone())
+        let q5 = send_media_decoded()?
+        assert bloodgram.tl.encode(q5) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                spoiler: true, file: up.clone(), mime_type: "video/mp4", ttl_seconds: .Some(30),
+                attributes: [
+                    .Filename { file_name: "a.mp4" },
+                    .Video(bloodgram.tl.DocumentAttributeVideoData { supports_streaming: true, nosound: true, duration: 12.0, w: 640, h: 480 }),
+                    .Animated,
+                ],
+            }),
+            message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_audio(u5, .Uploaded { name: "s.mp3", file: up.clone() }, "", info.clone())
+        let q6 = send_media_decoded()?
+        assert bloodgram.tl.encode(q6) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                spoiler: true, file: up.clone(), mime_type: "audio/mpeg", ttl_seconds: .Some(30),
+                attributes: [
+                    .Filename { file_name: "s.mp3" },
+                    .Audio { voice: false, duration: 12, title: .Some("Song"), performer: .Some("Band") },
+                ],
+            }),
+            message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_voice(u5, .Uploaded { name: "v.ogg", file: up.clone() }, "", info.clone())
+        let q7 = send_media_decoded()?
+        assert bloodgram.tl.encode(q7) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                spoiler: true, file: up.clone(), mime_type: "audio/ogg", ttl_seconds: .Some(30),
+                attributes: [
+                    .Filename { file_name: "v.ogg" },
+                    .Audio { voice: true, duration: 12, title: .Some("Song"), performer: .Some("Band") },
+                ],
+            }),
+            message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_sticker(u5, .Uploaded { name: "st.webp", file: up })
+        let q8 = send_media_decoded()?
+        assert bloodgram.tl.encode(q8) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData {
+                file: .InputFile { id: 10, parts: 1, name: "f.bin", md5_checksum: "" }, mime_type: "image/webp",
+                attributes: [
+                    .Filename { file_name: "st.webp" },
+                    .Sticker { alt: "", stickerset: .Empty },
+                ],
+            }),
+            message: "", random_id: 0,
+        })
+    }
+}
+
+test "queries: send_location, send_venue, send_contact, send_dice, send_web_page, send_checklist, send_poll" {
+    let u5: Who = .Id(5)
+    let quiz_opts = PollOptions { public_voters: true, several_answers: false, correct: [1], explanation: .Some("because"), open_seconds: .Some(45) }
+
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<bloodgram.tl.Message> = try Client.send_location(u5, 51.5, -0.12)
+        let q1 = send_media_decoded()?
+        assert bloodgram.tl.encode(q1) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .GeoPoint { geo_point: .InputGeoPoint { lat: 51.5, long: -0.12 } }, message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_venue(u5, 48.85, 2.35, "Tower", "Paris")
+        let q2 = send_media_decoded()?
+        assert bloodgram.tl.encode(q2) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .Venue { geo_point: .InputGeoPoint { lat: 48.85, long: 2.35 }, title: "Tower", address: "Paris", provider: "", venue_id: "", venue_type: "" }, message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_contact(u5, "+10000000009", "Ada", "L")
+        let q3 = send_media_decoded()?
+        assert bloodgram.tl.encode(q3) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .Contact { phone_number: "+10000000009", first_name: "Ada", last_name: "L", vcard: "" }, message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_dice(u5, "🎯")
+        let q4 = send_media_decoded()?
+        assert bloodgram.tl.encode(q4) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .Dice { emoticon: "🎯" }, message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_web_page(u5, "https://example.com", "look", true)
+        let q5 = send_media_decoded()?
+        assert bloodgram.tl.encode(q5) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .WebPage { force_large_media: true, url: "https://example.com" }, message: "look", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_checklist(u5, "Tasks", ["one", "two"], true, true)
+        let q6 = send_media_decoded()?
+        assert bloodgram.tl.encode(q6) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .Todo { todo: bloodgram.tl.TodoList {
+                others_can_append: true, others_can_complete: true,
+                title: bloodgram.tl.TextWithEntities { text: "Tasks", entities: [] },
+                list: [
+                    bloodgram.tl.TodoItem { id: 1, title: bloodgram.tl.TextWithEntities { text: "one", entities: [] } },
+                    bloodgram.tl.TodoItem { id: 2, title: bloodgram.tl.TextWithEntities { text: "two", entities: [] } },
+                ],
+            } },
+            message: "", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_poll(u5, "2+2?", ["3", "4"], quiz_opts)
+        let q7 = send_media_decoded()?
+        assert bloodgram.tl.encode(q7) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .Poll {
+                poll: bloodgram.tl.Poll {
+                    id: 0, public_voters: true, multiple_choice: false, quiz: true,
+                    question: bloodgram.tl.TextWithEntities { text: "2+2?", entities: [] },
+                    answers: [
+                        .InputPollAnswer { text: bloodgram.tl.TextWithEntities { text: "3", entities: [] } },
+                        .InputPollAnswer { text: bloodgram.tl.TextWithEntities { text: "4", entities: [] } },
+                    ],
+                    close_period: .Some(45), hash: 0,
+                },
+                correct_answers: .Some([1]),
+                solution: .Some("because"),
+                solution_entities: .Some([]),
+            },
+            message: "", random_id: 0,
+        })
+    }
+}
+
+test "queries: send_paid_media, send_rich_message, drafts, widgets, actions, reactions, screenshot" {
+    let ch: Who = .Id(channel_id(7))
+    let u5: Who = .Id(5)
+    let p_in: bloodgram.tl.InputPhoto = .InputPhoto { id: 11, access_hash: 22, file_reference: bloodgram.tl.Blob { data: [3] } }
+    let w_data = bloodgram.tl.InputMediaWidgetData { allow_queries: true, width: 300, height: 200, html: "<p>hi</p>", public_data: .Some("pub"), chat_data: .Some("chat") }
+    let draft_opts = Send { markup: .Html, no_preview: true, text_first: true, reply_to: .Some(8), effect: .Some(55) }
+
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<bloodgram.tl.Message> = try Client.send_paid_media(u5, 25, [AlbumItem { kind: .Photo, file: .Photo(p_in.clone()) }], "pay")
+        let q1 = send_media_decoded()?
+        assert bloodgram.tl.encode(q1) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(),
+            media: .PaidMedia { stars_amount: 25, extended_media: [.Photo { id: p_in.clone() }] },
+            message: "pay", random_id: 0,
+        })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_rich_message(u5, "<h1>Hi</h1>", Send { silent: true, protect: true })
+        let rm_qs = Asked.queries()
+        Asked.forget()
+        assert rm_qs.len() == 1
+        let rm = bloodgram.tl.decode<bloodgram.tl.MessagesSendMessage>(rm_qs[0].clone())?
+        rm.random_id = 0
+        assert bloodgram.tl.encode(rm) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMessage {
+            silent: true, noforwards: true, peer: ada(), message: "", random_id: 0, rich_message: .Some(.HTML { html: "<h1>Hi</h1>" }),
+        })
+
+        let _: Option<()> = try Client.send_rich_message_draft(u5, "<h1>Draft</h1>")
+        assert only_asked(bloodgram.tl.MessagesSaveDraft { peer: ada(), message: "", rich_message: .Some(.HTML { html: "<h1>Draft</h1>" }) })
+
+        let _: Option<()> = try Client.send_message_draft(u5, "<b>draft</b>", draft_opts)
+        assert only_asked(bloodgram.tl.MessagesSaveDraft {
+            no_webpage: true, invert_media: true,
+            reply_to: .Some(.Message(bloodgram.tl.InputReplyToMessageData { reply_to_msg_id: 8 })),
+            peer: ada(), message: "draft", entities: .Some([.Bold { offset: 0, length: 5 }]), effect: .Some(55),
+        })
+
+        let _: Option<()> = try Client.send_screenshot_notification(u5, 19)
+        let ss_qs = Asked.queries()
+        Asked.forget()
+        assert ss_qs.len() == 1
+        let ss = bloodgram.tl.decode<bloodgram.tl.MessagesSendScreenshotNotification>(ss_qs[0].clone())?
+        ss.random_id = 0
+        assert bloodgram.tl.encode(ss) == bloodgram.tl.encode(bloodgram.tl.MessagesSendScreenshotNotification {
+            peer: ada(), reply_to: .Message(bloodgram.tl.InputReplyToMessageData { reply_to_msg_id: 19 }), random_id: 0,
+        })
+
+        let _: Option<()> = try Client.send_paid_reaction(ch, 33, 5, .Some(.Anonymous))
+        let pr_qs = Asked.queries()
+        Asked.forget()
+        assert pr_qs.len() == 1
+        let pr = bloodgram.tl.decode<bloodgram.tl.MessagesSendPaidReaction>(pr_qs[0].clone())?
+        assert (pr.random_id >> 32) > 0
+        pr.random_id = 0
+        assert bloodgram.tl.encode(pr) == bloodgram.tl.encode(bloodgram.tl.MessagesSendPaidReaction {
+            peer: channel(), msg_id: 33, count: 5, random_id: 0, private: .Some(.Anonymous),
+        })
+
+        let _: Option<()> = try Client.send_chat_action(ch, .UploadPhoto { progress: 42 }, .Some(9))
+        assert only_asked(bloodgram.tl.MessagesSetTyping { peer: channel(), top_msg_id: .Some(9), action: .UploadPhoto { progress: 42 } })
+
+        let _: Option<()> = try Client.send_reaction(u5, 14, [.Emoji { emoticon: "👍" }], true)
+        assert only_asked(bloodgram.tl.MessagesSendReaction { big: true, add_to_recent: true, peer: ada(), msg_id: 14, reaction: .Some([.Emoji { emoticon: "👍" }]) })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_widget(u5, w_data.clone(), "w")
+        let qw = send_media_decoded()?
+        assert bloodgram.tl.encode(qw) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia { peer: ada(), media: .Widget(w_data), message: "w", random_id: 0 })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_shared_widget(u5, 909, .Some("c"))
+        let qsw = send_media_decoded()?
+        assert bloodgram.tl.encode(qsw) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia { peer: ada(), media: .WidgetId { widget_id: 909, chat_data: .Some("c") }, message: "", random_id: 0 })
+    }
+}
+
+test "answers: send_media_group, send_live_photo, send_cached_media, forward_messages, copy_message, album forward/copy" {
+    let ch: Who = .Id(channel_id(7))
+    let u5: Who = .Id(5)
+    let p_in: bloodgram.tl.InputPhoto = .InputPhoto { id: 11, access_hash: 22, file_reference: bloodgram.tl.Blob { data: [3] } }
+    let d_in: bloodgram.tl.InputDocument = .InputDocument { id: 33, access_hash: 44, file_reference: bloodgram.tl.Blob { data: [5] } }
+    let stored_doc: bloodgram.tl.MessageMedia = .Document(bloodgram.tl.MessageMediaDocumentData {
+        document: .Some(.Document(bloodgram.tl.DocumentData {
+            id: 33, access_hash: 44, file_reference: bloodgram.tl.Blob { data: [5] },
+            date: 1, mime_type: "video/mp4", size: 10, dc_id: 2, attributes: [],
+        })),
+    })
+    let near = bloodgram.tl.MessagesMessages.Messages {
+        messages: [album_part(1, .Some(8)), album_part(2, .Some(8)), album_part(3, .None)],
+        topics: [], chats: [], users: [],
+    }
+    let up: bloodgram.tl.InputFile = .InputFile { id: 9, parts: 1, name: "clip.mp4", md5_checksum: "" }
+
+    let answers: Vec<Vec<u8>> = [
+        nothing(),
+        bloodgram.tl.encode(stored_doc.clone()),
+        nothing(),
+        nothing(),
+        nothing(),
+        nothing(),
+        bloodgram.tl.encode(near.clone()),
+        nothing(),
+        bloodgram.tl.encode(near),
+        nothing(),
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.send_media_group(u5, [
+            AlbumItem { kind: .Photo, file: .Photo(p_in.clone()), caption: "p1" },
+            AlbumItem { kind: .Video, file: .Document(d_in.clone()), caption: "v2" },
+        ])?
+        let mg_qs = Asked.queries()
+        Asked.forget()
+        assert mg_qs.len() == 1
+        let mg = bloodgram.tl.decode<bloodgram.tl.MessagesSendMultiMedia>(mg_qs[0].clone())?
+        assert mg.multi_media.len() == 2
+        assert mg.multi_media[0].message == "p1"
+        assert mg.multi_media[1].message == "v2"
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_live_photo(u5, .Uploaded { name: "clip.mp4", file: up }, .Photo(p_in.clone()), "live")
+        let lp_qs = Asked.queries()
+        Asked.forget()
+        assert lp_qs.len() == 2
+        let lp_send = bloodgram.tl.decode<bloodgram.tl.MessagesSendMedia>(lp_qs[1].clone())?
+        assert lp_send.media is .Photo { live_photo: true, video: .Some(_), .. }
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_cached_media(u5, stored_doc, "cached")
+        let cm = send_media_decoded()?
+        assert bloodgram.tl.encode(cm) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia { peer: ada(), media: .Document { id: d_in }, message: "cached", random_id: 0 })
+
+        let empty_rejected = try { let _ = Client.send_cached_media(u5, .Empty)?; false } catch { bloodgram.tl.ApiError.Rpc { message: "MEDIA_EMPTY", .. } => true, _ => false }
+        assert empty_rejected
+
+        let _ = Client.forward_messages(ch, u5, [10, 11], false, true, Send { silent: true })?
+        let fw_qs = Asked.queries()
+        Asked.forget()
+        assert fw_qs.len() == 1
+        let fw = bloodgram.tl.decode<bloodgram.tl.MessagesForwardMessages>(fw_qs[0].clone())?
+        assert fw.drop_author
+        assert fw.drop_media_captions
+        assert fw.id == [10, 11]
+
+        let _: Option<bloodgram.tl.Message> = try Client.copy_message(ch, u5, 12)
+        let cp_qs = Asked.queries()
+        Asked.forget()
+        assert cp_qs.len() == 1
+        let cp = bloodgram.tl.decode<bloodgram.tl.MessagesForwardMessages>(cp_qs[0].clone())?
+        assert cp.drop_author
+        assert !cp.drop_media_captions
+        assert cp.id == [12]
+
+        let _ = Client.forward_media_group(ch, u5, 2)?
+        let fmg_qs = Asked.queries()
+        Asked.forget()
+        assert fmg_qs.len() == 2
+        let fmg = bloodgram.tl.decode<bloodgram.tl.MessagesForwardMessages>(fmg_qs[1].clone())?
+        assert !fmg.drop_author
+        assert fmg.id == [1, 2]
+
+        let _ = Client.copy_media_group(ch, u5, 2)?
+        let cmg_qs = Asked.queries()
+        Asked.forget()
+        assert cmg_qs.len() == 2
+        let cmg = bloodgram.tl.decode<bloodgram.tl.MessagesForwardMessages>(cmg_qs[1].clone())?
+        assert cmg.drop_author
+        assert cmg.id == [1, 2]
+    }
+}
