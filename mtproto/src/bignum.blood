@@ -1,0 +1,527 @@
+namespace bloodgram.mtproto
+
+/// Errors returned by big-endian unsigned bignum and factoring operations.
+@derive(Copy, Eq, Show)
+pub enum BignumError {
+    /// Modulus slice is empty.
+    EmptyModulus,
+    /// Modulus is zero.
+    ZeroModulus,
+    /// Montgomery modular arithmetic requires an odd modulus.
+    EvenModulus,
+    /// Unsigned subtraction `a - b` would underflow (`a < b`).
+    Underflow,
+    /// `factor_pq` was given a number `< 4` or a prime.
+    NotComposite { n: u64 },
+}
+
+/// Returns `true` if big-endian unsigned integer `a` equals zero (including empty slice).
+pub fn is_zero_be(a: [u8]) -> bool {
+    for b in a {
+        if b != 0u8 { return false }
+    }
+    true
+}
+
+/// Returns the bit length of big-endian unsigned integer `a` (0 for zero).
+pub fn bit_len_be(a: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < a.len() && a[i] == 0u8 { i += 1 }
+    if i == a.len() { return 0 }
+    let top = a[i]
+    let bits: u64 = 0
+    let v = top
+    while v > 0u8 {
+        bits += 1
+        v = v >> 1u8
+    }
+    (a.len() - 1 - i) * 8 + bits
+}
+
+/// Counts trailing zero bits of big-endian unsigned integer `a` (returns 0 if `a == 0`).
+pub fn ctz_be(a: [u8]) -> u64 {
+    let i: u64 = a.len()
+    let zeros: u64 = 0
+    while i > 0 {
+        i -= 1
+        let b = a[i]
+        if b == 0u8 {
+            zeros += 8
+        } else {
+            let v = b
+            while (v & 1u8) == 0u8 {
+                zeros += 1
+                v = v >> 1u8
+            }
+            return zeros
+        }
+    }
+    0
+}
+
+/// Compares two unsigned big-endian byte slices, ignoring leading zero bytes.
+pub fn cmp_be(a: [u8], b: [u8]) -> std.Ordering {
+    let ia: u64 = 0
+    while ia < a.len() && a[ia] == 0u8 { ia += 1 }
+    let ib: u64 = 0
+    while ib < b.len() && b[ib] == 0u8 { ib += 1 }
+    let la = a.len() - ia
+    let lb = b.len() - ib
+    if la < lb { return std.Ordering.Less }
+    if la > lb { return std.Ordering.Greater }
+    for j in 0..la {
+        let ba = a[ia + j]
+        let bb = b[ib + j]
+        if ba < bb { return std.Ordering.Less }
+        if ba > bb { return std.Ordering.Greater }
+    }
+    std.Ordering.Equal
+}
+
+/// Computes unsigned big-endian `a - b`, padded to `max(a.len(), b.len())` bytes.
+/// Fails with `BignumError.Underflow` if `a < b`.
+pub fn sub_be(a: [u8], b: [u8]) -> Vec<u8> fails { BignumError } {
+    if cmp_be(a, b) == std.Ordering.Less { fail BignumError.Underflow }
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    let borrow: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let av: u64 = if i < a.len() { a[a.len() - 1 - i].to_u64() } else { 0 }
+        let bv: u64 = if i < b.len() { b[b.len() - 1 - i].to_u64() } else { 0 }
+        let sub = bv + borrow
+        if av >= sub {
+            out[n - 1 - i] = (av - sub).to_u8()
+            borrow = 0
+        } else {
+            out[n - 1 - i] = (256 + av - sub).to_u8()
+            borrow = 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// Computes unsigned big-endian `a + b`.
+pub fn add_be(a: [u8], b: [u8]) -> Vec<u8> {
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let tmp: Vec<u8> = Vec.filled(n, 0u8)
+    let carry: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let av: u64 = if i < a.len() { a[a.len() - 1 - i].to_u64() } else { 0 }
+        let bv: u64 = if i < b.len() { b[b.len() - 1 - i].to_u64() } else { 0 }
+        let sum = av + bv + carry
+        tmp[n - 1 - i] = (sum & 0xff).to_u8()
+        carry = sum >> 8
+        i += 1
+    }
+    if carry > 0 {
+        let out: Vec<u8> = Vec.with_capacity(n + 1)
+        out.push(carry.to_u8())
+        out.push_bytes(tmp)
+        out
+    } else {
+        tmp
+    }
+}
+
+/// Computes unsigned big-endian `a * b`.
+pub fn mul_be(a: [u8], b: [u8]) -> Vec<u8> {
+    if is_zero_be(a) || is_zero_be(b) {
+        let z: Vec<u8> = Vec.filled(1, 0u8)
+        return z
+    }
+    let la = a.len()
+    let lb = b.len()
+    let out: Vec<u8> = Vec.filled(la + lb, 0u8)
+    let i: u64 = la
+    while i > 0 {
+        i -= 1
+        let av = a[i].to_u64()
+        let carry: u64 = 0
+        let j: u64 = lb
+        while j > 0 {
+            j -= 1
+            let pos = i + j + 1
+            let prod = av * b[j].to_u64() + out[pos].to_u64() + carry
+            out[pos] = (prod & 0xff).to_u8()
+            carry = prod >> 8
+        }
+        let p = i
+        let c = carry
+        while c > 0 {
+            let s = out[p].to_u64() + c
+            out[p] = (s & 0xff).to_u8()
+            c = s >> 8
+            if p == 0 { break }
+            p -= 1
+        }
+    }
+    out
+}
+
+/// Shifts unsigned big-endian integer `a` right by 1 bit, preserving length.
+pub fn shr1_be(a: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(a.len(), 0u8)
+    let carry: u8 = 0u8
+    for i in 0..a.len() {
+        let b = a[i]
+        out[i] = (b >> 1u8) | (carry << 7u8)
+        carry = b & 1u8
+    }
+    out
+}
+
+/// Computes `a mod m` for big-endian `a` and non-zero `m`.
+pub fn mod_u64_be(a: [u8], m: u64) -> u64 fails { BignumError } {
+    if m == 0 { fail BignumError.ZeroModulus }
+    if m == 1 { return 0 }
+    let rem: u64 = 0
+    for b in a {
+        let w = rem.mul_wide(256u64)
+        let (lo, c) = std.u64.carrying_add(w.lo, b.to_u64(), false)
+        let (hi, _) = std.u64.carrying_add(w.hi, 0u64, c)
+        let wide = std.u64.Wide { lo, hi }
+        rem = try { std.u64.div_rem_wide(wide, m)?.1 } catch { _ => 0u64 }
+    }
+    rem
+}
+
+@inline
+priv fn bn_select_u64(bit: u64, a: u64, b: u64) -> u64 {
+    let m: u64 = 0u64.wrapping_sub(bit.black_box()).black_box()
+    (a & m) | (b & ~m)
+}
+
+/// Loads big-endian bytes into `k` little-endian `u64` limbs.
+priv fn load_limbs(b: [u8], k: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(k, 0u64)
+    let n = b.len()
+    let max_bytes = k * 8
+    let take = if n < max_bytes { n } else { max_bytes }
+    for i in 0..take {
+        let pos = n - 1 - i
+        out[i / 8] = out[i / 8] | (b[pos].to_u64() << ((i % 8) * 8))
+    }
+    out
+}
+
+/// Stores `k` little-endian `u64` limbs into `out_len` big-endian bytes (zero-padded on the left).
+priv fn store_limbs(x: [u64], out_len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(out_len, 0u8)
+    let total = x.len() * 8
+    let take = if out_len < total { out_len } else { total }
+    for i in 0..take {
+        out[out_len - 1 - i] = ((x[i / 8] >> ((i % 8) * 8)) & 255u64).to_u8()
+    }
+    out
+}
+
+/// Computes `-n0^(-1) mod 2^64` for odd `n0`.
+priv fn n0inv(n0: u64) -> u64 {
+    let x: u64 = n0
+    for _ in 0..5 {
+        x = x.wrapping_mul(2u64.wrapping_sub(n0.wrapping_mul(x)))
+    }
+    0u64.wrapping_sub(x)
+}
+
+/// `t += a * m`, returning the carry limb.
+@overflow(wrap)
+priv fn addmul_limbs(mut t: [u64], a: [u64], m: u64, k: u64) -> u64 {
+    let carry: u64 = 0
+    for j in 0..k {
+        let p = a[j].mul_wide(m)
+        let (s, c1) = std.u64.carrying_add(p.lo, t[j], false)
+        let (r, c2) = std.u64.carrying_add(s, carry, false)
+        t[j] = r
+        let (h, _) = std.u64.carrying_add(p.hi, 0u64, c1)
+        let (h2, _) = std.u64.carrying_add(h, 0u64, c2)
+        carry = h2
+    }
+    carry
+}
+
+/// Constant-time Montgomery multiplication: `out = a * b * R^(-1) mod n`.
+/// `t` is scratch of `2 * k + 1` limbs.
+@overflow(wrap)
+priv fn mont_mul(mut out: [u64], a: [u64], b: [u64], n: [u64], k: u64, inv: u64, mut t: [u64]) {
+    for i in 0..2 * k + 1 { t[i] = 0u64 }
+    for i in 0..k {
+        let c = addmul_limbs(mut t[i..i + k], a, b[i], k)
+        let (s, o) = std.u64.carrying_add(t[i + k], c, false)
+        t[i + k] = s
+        if o { t[i + k + 1] = t[i + k + 1] + 1u64 }
+        let q = t[i] * inv
+        let c2 = addmul_limbs(mut t[i..i + k], n, q, k)
+        let (s2, o2) = std.u64.carrying_add(t[i + k], c2, false)
+        t[i + k] = s2
+        if o2 { t[i + k + 1] = t[i + k + 1] + 1u64 }
+    }
+    let borrow = false
+    for i in 0..k {
+        let (d, b2) = std.u64.borrowing_sub(t[k + i], n[i], borrow)
+        out[i] = d
+        borrow = b2
+    }
+    let (_, underflow) = std.u64.borrowing_sub(t[2 * k], 0u64, borrow)
+    let keep_t: u64 = if underflow { 1u64 } else { 0u64 }
+    for i in 0..k {
+        out[i] = bn_select_u64(keep_t, t[k + i], out[i])
+    }
+}
+
+/// Doubles `x` modulo `n` (`x < n`).
+priv fn double_mod_limbs(mut x: [u64], n: [u64], k: u64) {
+    let top = x[k - 1] >> 63
+    let carry: u64 = 0
+    for i in 0..k {
+        let v = x[i]
+        x[i] = (v << 1) | carry
+        carry = v >> 63
+    }
+    sub_if_ge_limbs(mut x, n, k, top)
+}
+
+/// Subtracts `n` from `x` (with extra high bit `top`) if `(top || x >= n)`.
+priv fn sub_if_ge_limbs(mut x: [u64], n: [u64], k: u64, top: u64) {
+    let ge = top != 0u64
+    if !ge {
+        ge = true
+        for j in 0..k {
+            let i = k - 1 - j
+            if x[i] != n[i] {
+                ge = x[i] > n[i]
+                break
+            }
+        }
+    }
+    if ge {
+        let borrow = false
+        for i in 0..k {
+            let (d, b) = std.u64.borrowing_sub(x[i], n[i], borrow)
+            x[i] = d
+            borrow = b
+        }
+    }
+}
+
+/// Reduces arbitrary-length big-endian `x` modulo `modulus` into `k` limbs.
+priv fn reduce_be_to_limbs(x: [u8], modulus: [u8], n: [u64], k: u64) -> Vec<u64> {
+    if cmp_be(x, modulus) == std.Ordering.Less {
+        return load_limbs(x, k)
+    }
+    let rem: Vec<u64> = Vec.filled(k, 0u64)
+    let start: u64 = 0
+    while start < x.len() && x[start] == 0u8 { start += 1 }
+    for idx in start..x.len() {
+        let b = x[idx]
+        for bit in 0..8 {
+            let top = rem[k - 1] >> 63
+            let carry: u64 = ((b >> (7 - bit).to_u8()) & 1u8).to_u64()
+            for i in 0..k {
+                let v = rem[i]
+                rem[i] = (v << 1) | carry
+                carry = v >> 63
+            }
+            sub_if_ge_limbs(mut rem, n, k, top)
+        }
+    }
+    rem
+}
+
+/// Reduces big-endian `x` modulo `modulus`, returning `modulus.len()` big-endian bytes.
+pub fn mod_be(x: [u8], modulus: [u8]) -> Vec<u8> fails { BignumError } {
+    if modulus.len() == 0 { fail BignumError.EmptyModulus }
+    if is_zero_be(modulus) { fail BignumError.ZeroModulus }
+    let eff = (bit_len_be(modulus) + 63) / 64
+    let k = if eff == 0 { 1u64 } else { eff }
+    let n = load_limbs(modulus, k)
+    let rem = reduce_be_to_limbs(x, modulus, n, k)
+    store_limbs(rem, modulus.len())
+}
+
+/// Computes `(a + b) mod modulus` in big-endian bytes of length `modulus.len()`.
+pub fn add_mod_be(a: [u8], b: [u8], modulus: [u8]) -> Vec<u8> fails { BignumError } {
+    let s = add_be(a, b)
+    mod_be(s, modulus)?
+}
+
+/// Computes `(a - b) mod modulus` in big-endian bytes of length `modulus.len()`.
+pub fn sub_mod_be(a: [u8], b: [u8], modulus: [u8]) -> Vec<u8> fails { BignumError } {
+    let am = mod_be(a, modulus)?
+    let bm = mod_be(b, modulus)?
+    if cmp_be(am, bm) != std.Ordering.Less {
+        sub_be(am, bm)?
+    } else {
+        let sum = add_be(am, modulus)
+        let d = sub_be(sum, bm)?
+        mod_be(d, modulus)?
+    }
+}
+
+/// Computes `(a * b) mod modulus` in big-endian bytes of length `modulus.len()`.
+pub fn mul_mod_be(a: [u8], b: [u8], modulus: [u8]) -> Vec<u8> fails { BignumError } {
+    let p = mul_be(a, b)
+    mod_be(p, modulus)?
+}
+
+/// Computes `base^exp mod modulus` (big-endian) using Montgomery multiplication and a
+/// constant-time Montgomery ladder (always-multiply, no secret-dependent branches on `exp` bits).
+/// Returns `modulus.len()` big-endian bytes (zero-padded on the left).
+pub fn modexp(base: [u8], exp: [u8], modulus: [u8]) -> Vec<u8> fails { BignumError } {
+    if modulus.len() == 0 { fail BignumError.EmptyModulus }
+    if is_zero_be(modulus) { fail BignumError.ZeroModulus }
+    if (modulus[modulus.len() - 1] & 1u8) == 0u8 { fail BignumError.EvenModulus }
+    if bit_len_be(modulus) == 1 {
+        return Vec.filled(modulus.len(), 0u8)
+    }
+
+    let k = (bit_len_be(modulus) + 63) / 64
+    let n = load_limbs(modulus, k)
+    let inv = n0inv(n[0])
+    let t: Vec<u64> = Vec.filled(2 * k + 1, 0u64)
+
+    // Compute R^2 mod n by doubling 1 for 128 * k steps.
+    let r2: Vec<u64> = Vec.filled(k, 0u64)
+    r2[0] = 1u64
+    for _ in 0..128 * k {
+        double_mod_limbs(mut r2, n, k)
+    }
+
+    let b_limbs = reduce_be_to_limbs(base, modulus, n, k)
+    let one: Vec<u64> = Vec.filled(k, 0u64)
+    one[0] = 1u64
+
+    // Montgomery ladder state: r0 = mont(1), r1 = mont(base mod n)
+    let r0: Vec<u64> = Vec.filled(k, 0u64)
+    let r1: Vec<u64> = Vec.filled(k, 0u64)
+    mont_mul(mut r0, one, r2, n, k, inv, mut t)
+    mont_mul(mut r1, b_limbs, r2, n, k, inv, mut t)
+
+    let prod: Vec<u64> = Vec.filled(k, 0u64)
+    let sq_in: Vec<u64> = Vec.filled(k, 0u64)
+    let sq: Vec<u64> = Vec.filled(k, 0u64)
+
+    for i in 0..exp.len() {
+        let eb = exp[i]
+        for bit_idx in 0..8 {
+            let bit: u64 = ((eb >> (7 - bit_idx).to_u8()) & 1u8).to_u64()
+            mont_mul(mut prod, r0, r1, n, k, inv, mut t)
+            for l in 0..k {
+                sq_in[l] = bn_select_u64(bit, r1[l], r0[l])
+            }
+            mont_mul(mut sq, sq_in, sq_in, n, k, inv, mut t)
+            for l in 0..k {
+                r0[l] = bn_select_u64(bit, prod[l], sq[l])
+                r1[l] = bn_select_u64(bit, sq[l], prod[l])
+            }
+        }
+    }
+
+    let res: Vec<u64> = Vec.filled(k, 0u64)
+    mont_mul(mut res, r0, one, n, k, inv, mut t)
+    store_limbs(res, modulus.len())
+}
+
+priv fn addmod_u64(a: u64, b: u64, n: u64) -> u64 {
+    let a0 = a % n
+    let b0 = b % n
+    if a0 >= n - b0 { a0 - (n - b0) } else { a0 + b0 }
+}
+
+priv fn mulmod_u64(a: u64, b: u64, n: u64) -> u64 {
+    let w = (a % n).mul_wide(b % n)
+    try { std.u64.div_rem_wide(w, n)?.1 } catch { _ => 0u64 }
+}
+
+priv fn powmod_u64(base: u64, exp: u64, n: u64) -> u64 {
+    let r: u64 = 1u64 % n
+    let b: u64 = base % n
+    let e: u64 = exp
+    while e > 0u64 {
+        if (e & 1u64) == 1u64 { r = mulmod_u64(r, b, n) }
+        b = mulmod_u64(b, b, n)
+        e = e >> 1u64
+    }
+    r
+}
+
+priv fn gcd_u64(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0u64 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Deterministic Miller-Rabin primality test for all `u64` values.
+priv fn is_prime_u64(n: u64) -> bool {
+    if n < 2u64 { return false }
+    let small: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+    for p in small {
+        if n == p { return true }
+        if n % p == 0u64 { return false }
+    }
+    let d: u64 = n - 1u64
+    let s: u64 = 0u64
+    while (d & 1u64) == 0u64 {
+        d = d >> 1u64
+        s += 1u64
+    }
+    let bases: [u64; 7] = [2, 325, 9375, 28178, 450775, 9780504, 1795265022]
+    for a in bases {
+        if a % n == 0u64 { continue }
+        let x = powmod_u64(a, d, n)
+        if x == 1u64 || x == n - 1u64 { continue }
+        let composite = true
+        for _ in 1..s {
+            x = mulmod_u64(x, x, n)
+            if x == n - 1u64 {
+                composite = false
+                break
+            }
+        }
+        if composite { return false }
+    }
+    true
+}
+
+/// Factors a composite `u64` `n` (such as Telegram's 63-bit `pq`) into `(p, q)` with `p <= q`
+/// and `p * q == n`. Fails with `BignumError.NotComposite` if `n < 4` or `n` is prime.
+pub fn factor_pq(n: u64) -> (u64, u64) fails { BignumError } {
+    if n < 4u64 { fail BignumError.NotComposite { n } }
+    if n % 2u64 == 0u64 { return (2u64, n / 2u64) }
+    let small: [u64; 11] = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+    for p in small {
+        if n == p { fail BignumError.NotComposite { n } }
+        if n % p == 0u64 {
+            let q = n / p
+            return if p <= q { (p, q) } else { (q, p) }
+        }
+    }
+    if is_prime_u64(n) { fail BignumError.NotComposite { n } }
+    let c: u64 = 1u64
+    while true {
+        let x: u64 = 2u64
+        let y: u64 = 2u64
+        let d: u64 = 1u64
+        while d == 1u64 {
+            x = addmod_u64(mulmod_u64(x, x, n), c, n)
+            y = addmod_u64(mulmod_u64(y, y, n), c, n)
+            y = addmod_u64(mulmod_u64(y, y, n), c, n)
+            let diff = if x > y { x - y } else { y - x }
+            d = gcd_u64(diff, n)
+        }
+        if d != n {
+            let e = n / d
+            return if d <= e { (d, e) } else { (e, d) }
+        }
+        c += 1u64
+    }
+    fail BignumError.NotComposite { n }
+}

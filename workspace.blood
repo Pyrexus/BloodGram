@@ -1,5 +1,5 @@
 Workspace {
-    members: [".", "examples", "tl", "client"]
+    members: [".", "examples", "tl", "client", "mtproto"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

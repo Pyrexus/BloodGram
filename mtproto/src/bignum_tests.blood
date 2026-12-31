@@ -1,0 +1,99 @@
+namespace bloodgram.mtproto
+
+fn bn_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "bignum cmp, add, sub, mul, bit_len, shr1, ctz, mod_u64" {
+    assert cmp_be([0u8, 0u8, 5u8], [5u8]) == std.Ordering.Equal
+    assert cmp_be([1u8, 0u8], [0xffu8]) == std.Ordering.Greater
+    assert cmp_be([0x12u8, 0x34u8], [0x12u8, 0x35u8]) == std.Ordering.Less
+    assert is_zero_be([])
+    assert is_zero_be([0u8, 0u8])
+    assert !is_zero_be([0u8, 1u8])
+    assert bit_len_be([0u8, 0x80u8, 0x00u8]) == 16
+    assert bit_len_be([0u8, 0x01u8]) == 1
+    assert bit_len_be([0u8]) == 0
+    assert ctz_be([0x10u8, 0x00u8]) == 12
+    assert ctz_be([0x01u8]) == 0
+
+    let d = sub_be([0x01u8, 0x00u8], [0x01u8])?
+    assert std.enc.hex_str(d) == "00ff"
+
+    let s = add_be([0xffu8, 0xffu8], [0x01u8])
+    assert std.enc.hex_str(s) == "010000"
+
+    let p = mul_be([0x12u8, 0x34u8], [0x56u8, 0x78u8])
+    // 0x1234 * 0x5678 = 0x06260060
+    assert std.enc.hex_str(p) == "06260060"
+
+    let sh = shr1_be([0x01u8, 0x03u8])
+    assert std.enc.hex_str(sh) == "0081"
+
+    assert mod_u64_be(bn_hx("010000000000000000")?, 97u64)? == 61u64
+}
+
+test "bignum sub_be rejects underflow" {
+    let ok = try { let _ = sub_be([0x01u8], [0x02u8])?; false } catch { BignumError.Underflow => true, _ => false }
+    assert ok
+}
+
+test "bignum modexp small and 256-bit vectors" {
+    // 2^10 mod 1009 = 1024 mod 1009 = 15
+    let r1 = modexp([0x02u8], [0x0au8], [0x03u8, 0xf1u8])?
+    assert std.enc.hex_str(r1) == "000f"
+
+    // base > modulus reduction: (1009 + 2)^10 mod 1009 = 15
+    let r2 = modexp([0x03u8, 0xf3u8], [0x0au8], [0x03u8, 0xf1u8])?
+    assert std.enc.hex_str(r2) == "000f"
+
+    // exp == 0 -> 1
+    let r3 = modexp([0x05u8], [0x00u8], [0x03u8, 0xf1u8])?
+    assert std.enc.hex_str(r3) == "0001"
+
+    // 256-bit modulus vector from exp/mt
+    let r4 = modexp(
+        bn_hx("123456789abcdef0fedcba98765432100f1e2d3c4b5a69788796a5b4c3d2e1f0")?,
+        bn_hx("0000000000010001")?,
+        bn_hx("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff43")?,
+    )?
+    assert std.enc.hex_str(r4) == "35ca1415096dc4072701f8e7474485e553c63be64bbe026f6423031cfac0cbc1"
+}
+
+@tag("slow")
+test "bignum modexp 2048-bit vector" {
+    let prime = bn_hx("c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b")?
+    let base = bn_hx("b8244d028981d693af7b456af8efa4cad63d282e19ff14942c246e50d9351d22704a802a71c3580b6370de4ceb293c324a8423342557d4e5c38438f0e36910ee7b54b66836c1fbdd13d2441d9e1434dc62ca677fb68f5fe66a464baadecdbd00576f8d6b5ac3bcc80844b7d50b1cc6603444bbe7cfcf8fc0aa1ee3c636d9e339fab848c9b657a853ee37c09cbfdd149d0b3807b191dde9b623ccd95281dd18705b48c89b1503903845bba5753945351fe6b454852760f73529cf01ca8f69dccae45bf5817ddf94aa2f7a407071f0eedc6beb98f768b4cd33d1176d44d1563a45a5d7212290eb7670c6786b13591aedac86478993895e8b24e612014abaa6ba04")?
+    let exp = bn_hx("1ae65d3a7389cfd297f54b03ff9987f42b4853bda3b5ffa932aca46802af3cb531ba949ffeb9acc5a61030c51865eb803e4912e582df5b8cf1db248e5b4d7b2b23e863d686e749a2706fb11a487f42536c381ddb7fe1e93e3b13f6c7709a51482ccbf479ff09d202b9bdcf23a9adc9cdf586e56fb1660391cf74a18990178b532036ee4560e4cfc94e7af60adfa44a5f0801d9f490909e272976c880474ebe23e6b7e9a6f0e9c8e44c442c120ada444c0d516400423ab4f556ea6518ac4e0b6cd19cee56efda46973ac41faf3e327bd051b64319d4d679b3d79068c4519811a869fa9dc7eacc0465a7e81a96a9566289bb02cebc5c0fdfcf48219e830724745a")?
+    let want = bn_hx("5eb25cc78b48bb719a8e252ce418429f8eeaf83daae0fce9568f585f8101b9534d8a04720bd49d49f0448570c02e6cbfe7f8e57954987bbe946858d77acf9b0a9dd4f20ee72ce694762a204c2185a8d2ef4c4d2ddbfd9f97a67daa6a26c06ff7af16a93d85bf8de4c57f73ce09388d13b73162992800c3977087e31f5dc01d090ac1763457b581f3ab53713a50e35568e40ff10d427422853d902159eef2c9ce7a80f657b815353849379d4715b913914193577f0ebad159909547169165510d23d089fd47a9a25a5fe4f6b7f806cfa3c7e731ae942e02802395d13c815682053fd04f650d9e245c207ae8681e6ccfa4c63159ee95166f323cdfdbd199e1bff8")?
+    assert modexp(base, exp, prime)? == want
+}
+
+test "bignum modexp rejects invalid moduli" {
+    let r_empty = try { let _ = modexp([2u8], [3u8], [])?; false } catch { BignumError.EmptyModulus => true, _ => false }
+    assert r_empty
+
+    let r_zero = try { let _ = modexp([2u8], [3u8], [0u8, 0u8])?; false } catch { BignumError.ZeroModulus => true, _ => false }
+    assert r_zero
+
+    let r_even = try { let _ = modexp([2u8], [3u8], [0x04u8])?; false } catch { BignumError.EvenModulus => true, _ => false }
+    assert r_even
+}
+
+test "bignum add_mod, sub_mod, mul_mod" {
+    let m = [0x03u8, 0xf1u8] // 1009
+    assert std.enc.hex_str(add_mod_be([0x03u8, 0xe8u8], [0x14u8], m)?) == "000b" // (1000 + 20) % 1009 = 11
+    assert std.enc.hex_str(sub_mod_be([0x05u8], [0x0au8], m)?) == "03ec" // (5 - 10) % 1009 = 1004
+    assert std.enc.hex_str(mul_mod_be([0x64u8], [0x64u8], m)?) == "0397" // 10000 % 1009 = 919 = 0x397
+}
+
+test "bignum factor_pq and rejects primes/small" {
+    // Telegram sample pq
+    assert factor_pq(1724114033281923457u64)? == (1229739323u64, 1402015859u64)
+    assert factor_pq(15u64)? == (3u64, 5u64)
+    assert factor_pq(4u64)? == (2u64, 2u64)
+
+    let r_small = try { let _ = factor_pq(3u64)?; false } catch { BignumError.NotComposite { n } => n == 3u64, _ => false }
+    assert r_small
+
+    let r_prime = try { let _ = factor_pq(1229739323u64)?; false } catch { BignumError.NotComposite { n } => n == 1229739323u64, _ => false }
+    assert r_prime
+}
