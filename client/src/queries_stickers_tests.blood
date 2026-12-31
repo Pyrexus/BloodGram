@@ -1,0 +1,168 @@
+/// Query and answer tests for stickers, custom emoji, sticker sets, and saved GIFs.
+namespace bloodgram.client
+
+priv fn sample_doc_in() -> bloodgram.tl.InputDocument {
+    .InputDocument { id: 301, access_hash: 401, file_reference: bloodgram.tl.Blob { data: [9] } }
+}
+
+priv fn sample_doc() -> bloodgram.tl.Document {
+    .Document(bloodgram.tl.DocumentData {
+        id: 301, access_hash: 401, file_reference: bloodgram.tl.Blob { data: [9] },
+        date: 100, mime_type: "image/webp", size: 512, dc_id: 2, attributes: [],
+    })
+}
+
+test "queries: sticker sets, recent, favorite, search, custom emoji, owned, reorder" {
+    let doc_in = sample_doc_in()
+    let doc = sample_doc()
+    let docs: Vec<bloodgram.tl.Document> = [doc.clone()]
+    let not_mod = bloodgram.tl.encode(bloodgram.tl.MessagesStickerSet.NotModified)
+    let recent = bloodgram.tl.encode(bloodgram.tl.MessagesRecentStickers.RecentStickers { hash: 1, packs: [], stickers: [doc.clone()], dates: [100] })
+    let faved = bloodgram.tl.encode(bloodgram.tl.MessagesFavedStickers.FavedStickers { hash: 1, packs: [], stickers: [doc.clone()] })
+    let found_sets = bloodgram.tl.encode(bloodgram.tl.MessagesFoundStickerSets.FoundStickerSets { hash: 1, sets: [] })
+    let found_st = bloodgram.tl.encode(bloodgram.tl.MessagesFoundStickers.FoundStickers { hash: 1, stickers: [doc] })
+    let my_sets = bloodgram.tl.encode(bloodgram.tl.MessagesMyStickers { count: 0, sets: [] })
+    let answers: Vec<Vec<u8>> = [
+        not_mod,
+        recent,
+        faved,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        found_sets,
+        found_st,
+        bloodgram.tl.encode(docs),
+        my_sets,
+        bloodgram.tl.encode(true),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.get_sticker_set("cats")?
+        assert only_asked(bloodgram.tl.MessagesGetStickerSet { stickerset: .ShortName { short_name: "cats" }, hash: 0 })
+
+        assert(Client.get_recent_stickers()?.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesGetRecentStickers { hash: 0 })
+
+        assert(Client.get_favorite_stickers()?.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesGetFavedStickers { hash: 0 })
+
+        Client.add_favorite_sticker(doc_in.clone())?
+        assert only_asked(bloodgram.tl.MessagesFaveSticker { id: doc_in.clone(), unfave: false })
+
+        Client.remove_favorite_sticker(doc_in.clone())?
+        assert only_asked(bloodgram.tl.MessagesFaveSticker { id: doc_in.clone(), unfave: true })
+
+        Client.add_recent_sticker(doc_in.clone())?
+        assert only_asked(bloodgram.tl.MessagesSaveRecentSticker { id: doc_in.clone(), unsave: false })
+
+        Client.remove_recent_sticker(doc_in.clone())?
+        assert only_asked(bloodgram.tl.MessagesSaveRecentSticker { id: doc_in.clone(), unsave: true })
+
+        Client.clear_recent_stickers()?
+        assert only_asked(bloodgram.tl.MessagesClearRecentStickers {})
+
+        let _ = Client.search_sticker_sets("dogs")?
+        assert only_asked(bloodgram.tl.MessagesSearchStickerSets { q: "dogs", hash: 0 })
+
+        assert(Client.search_stickers("happy", "😀", true, 10, 25)?.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesSearchStickers { emojis: true, q: "happy", emoticon: "😀", lang_code: [], offset: 10, limit: 25, hash: 0 })
+
+        assert(Client.get_custom_emoji_stickers([11, 22])?.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesGetCustomEmojiDocuments { document_id: [11, 22] })
+
+        let _ = Client.get_owned_sticker_sets(55, 20)?
+        assert only_asked(bloodgram.tl.MessagesGetMyStickers { offset_id: 55, limit: 20 })
+
+        Client.reorder_installed_sticker_sets([1, 2, 3], true)?
+        assert only_asked(bloodgram.tl.MessagesReorderStickerSets { emojis: true, order: [1, 2, 3] })
+    }
+}
+
+test "queries: upload_sticker_file, create/edit/delete sticker sets, gifs, change_sticker_set" {
+    let u5 = Who.Id(5)
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let doc_in = sample_doc_in()
+    let item = bloodgram.tl.InputStickerSetItem { document: doc_in.clone(), emoji: "😀" }
+    let mask = bloodgram.tl.MaskCoords { n: 1, x: 0.5, y: -0.25, zoom: 1.5 }
+    let not_mod = bloodgram.tl.encode(bloodgram.tl.MessagesStickerSet.NotModified)
+    let stored_media = bloodgram.tl.encode(bloodgram.tl.MessageMedia.Document(bloodgram.tl.MessageMediaDocumentData {
+        document: .Some(sample_doc()),
+    }))
+    let answers: Vec<Vec<u8>> = [
+        stored_media,
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod.clone(),
+        not_mod,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.StickersSuggestedShortName { short_name: "my_pack" }),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.MessagesStickerSetInstallResult.Success),
+        bloodgram.tl.encode(bloodgram.tl.MessagesStickerSetInstallResult.Success),
+        bloodgram.tl.encode(true),
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder(answers) } {
+        let uploaded = Client.upload_sticker_file(.Document(doc_in.clone()))?
+        assert(bloodgram.tl.encode(uploaded) == bloodgram.tl.encode(doc_in.clone()))
+        assert only_asked(bloodgram.tl.MessagesUploadMedia { peer: .Me, media: .Document { id: doc_in.clone() } })
+
+        let _ = Client.create_new_sticker_set("pack_by_bot", "My Pack", [item.clone()], u5.clone(), true)?
+        assert only_asked(bloodgram.tl.StickersCreateStickerSet { emojis: true, user_id: iu5, title: "My Pack", short_name: "pack_by_bot", stickers: [item.clone()] })
+
+        let _ = Client.add_sticker_to_set("pack_by_bot", item.clone())?
+        assert only_asked(bloodgram.tl.StickersAddStickerToSet { stickerset: .ShortName { short_name: "pack_by_bot" }, sticker: item.clone() })
+
+        Client.delete_sticker_from_set(doc_in.clone())?
+        assert only_asked(bloodgram.tl.StickersRemoveStickerFromSet { sticker: doc_in.clone() })
+
+        Client.replace_sticker_in_set(doc_in.clone(), item.clone())?
+        assert only_asked(bloodgram.tl.StickersReplaceSticker { sticker: doc_in.clone(), new_sticker: item })
+
+        Client.set_sticker_position_in_set(doc_in.clone(), 3)?
+        assert only_asked(bloodgram.tl.StickersChangeStickerPosition { sticker: doc_in.clone(), position: 3 })
+
+        Client.set_sticker_emoji_list(doc_in.clone(), "😀🎉")?
+        assert only_asked(bloodgram.tl.StickersChangeSticker { sticker: doc_in.clone(), emoji: .Some("😀🎉") })
+
+        Client.set_sticker_keywords(doc_in.clone(), ["cat", "meow", "purr"])?
+        assert only_asked(bloodgram.tl.StickersChangeSticker { sticker: doc_in.clone(), keywords: .Some("cat,meow,purr") })
+
+        Client.set_sticker_mask_position(doc_in.clone(), mask.clone())?
+        assert only_asked(bloodgram.tl.StickersChangeSticker { sticker: doc_in.clone(), mask_coords: .Some(mask) })
+
+        Client.set_sticker_set_thumbnail("pack_by_bot", .Some(doc_in.clone()))?
+        assert only_asked(bloodgram.tl.StickersSetStickerSetThumb { stickerset: .ShortName { short_name: "pack_by_bot" }, thumb: .Some(doc_in.clone()) })
+
+        Client.set_custom_emoji_sticker_set_thumbnail("pack_by_bot", .Some(999))?
+        assert only_asked(bloodgram.tl.StickersSetStickerSetThumb { stickerset: .ShortName { short_name: "pack_by_bot" }, thumb_document_id: .Some(999) })
+
+        Client.set_sticker_set_title("pack_by_bot", "New Title")?
+        assert only_asked(bloodgram.tl.StickersRenameStickerSet { stickerset: .ShortName { short_name: "pack_by_bot" }, title: "New Title" })
+
+        Client.delete_sticker_set("pack_by_bot")?
+        assert only_asked(bloodgram.tl.StickersDeleteStickerSet { stickerset: .ShortName { short_name: "pack_by_bot" } })
+
+        assert(Client.get_suggested_sticker_set_name("My Pack")? == "my_pack")
+        assert only_asked(bloodgram.tl.StickersSuggestShortName { title: "My Pack" })
+
+        Client.add_to_gifs(doc_in.clone(), true)?
+        assert only_asked(bloodgram.tl.MessagesSaveGif { id: doc_in, unsave: true })
+
+        Client.change_sticker_set("pack_by_bot", true, false)?
+        assert only_asked(bloodgram.tl.MessagesInstallStickerSet { stickerset: .ShortName { short_name: "pack_by_bot" }, archived: false })
+
+        Client.change_sticker_set("pack_by_bot", false, true)?
+        assert only_asked(bloodgram.tl.MessagesInstallStickerSet { stickerset: .ShortName { short_name: "pack_by_bot" }, archived: true })
+
+        Client.change_sticker_set("pack_by_bot", false, false)?
+        assert only_asked(bloodgram.tl.MessagesUninstallStickerSet { stickerset: .ShortName { short_name: "pack_by_bot" } })
+    }
+}
