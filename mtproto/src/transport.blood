@@ -1,0 +1,759 @@
+namespace bloodgram.mtproto
+
+/// MTProto TCP/WebSocket transport framing modes (`mtproto_mtproto-transports.html`).
+@derive(Copy, Eq, Show)
+pub enum TransportMode {
+    Abridged,
+    Intermediate,
+    PaddedIntermediate,
+    Full,
+}
+
+/// Decoded item from an MTProto transport stream.
+@derive(Eq, Show)
+pub enum TransportFrame {
+    /// Normal MTProto payload bytes.
+    Payload(Vec<u8>),
+    /// 32-bit Quick ACK token returned by the server.
+    QuickAck(u32),
+    /// 4-byte negative transport error code (e.g. `-404`, `-429`, `-444`).
+    ErrorCode(i32),
+}
+
+/// Parsed MTProxy secret (`plain`, `dd`, or `ee` + Fake-TLS domain).
+@derive(Eq, Show)
+pub enum MtProxySecret {
+    /// 16-byte plain obfuscated2 secret.
+    Plain { secret: [u8; 16] },
+    /// 17-byte `0xdd`-prefixed secret (padded intermediate obfuscated2).
+    Secure { secret: [u8; 16] },
+    /// `0xee`-prefixed Fake-TLS secret with 16-byte key and SNI domain.
+    FakeTls { secret: [u8; 16], domain: str },
+}
+
+/// Output of `obfuscated2_init`: the 64-byte wire header and paired AES-256-CTR stream ciphers.
+@derive(Copy)
+pub struct Obfuscated2Init {
+    pub init_packet: [u8; 64]
+    pub encryptor: Ctr
+    pub decryptor: Ctr
+}
+
+/// Output of `fake_tls_build_client_hello`: the 517-byte TLS ClientHello and its 32-byte random.
+@derive(Eq, Show)
+pub struct FakeTlsClientHello {
+    pub packet: Vec<u8>
+    pub client_random: [u8; 32]
+}
+
+/// Errors returned by MTProto transport codecs, obfuscated2, MTProxy secret parsing, and Fake-TLS.
+@derive(Copy, Eq, Show)
+pub enum TransportError {
+    /// Outgoing payload is empty, not 4-byte aligned (abridged), or exceeds max frame size.
+    InvalidPayloadLength { got: u64 },
+    /// Padded intermediate padding must be 0..=15 bytes.
+    InvalidPaddingLength { got: u64 },
+    /// Incoming frame header declares an invalid or oversized length.
+    InvalidFrameLength { got: u64 },
+    /// Full transport sequence number did not match the expected value.
+    SeqNoMismatch { expected: u32, got: u32 },
+    /// Full transport CRC32 checksum did not match.
+    CrcMismatch { expected: u32, got: u32 },
+    /// Obfuscated2 init requires 64 random bytes.
+    InvalidInitLength { got: u64 },
+    /// Obfuscated2 init matched a forbidden protocol prefix; caller must retry with fresh random bytes.
+    ForbiddenInitBytes,
+    /// MTProxy secret string is malformed or has an unsupported length/prefix.
+    InvalidProxySecret,
+    /// Fake-TLS ClientHello requires 32-byte `session_id`, 32-byte `x25519_pub`, and non-empty domain (<= 200 bytes).
+    InvalidFakeTlsInput,
+    /// Fake-TLS ServerHello record structure or HMAC-SHA256 digest verification failed.
+    FakeTlsBadServerHello,
+    /// Malformed TLS record header in Fake-TLS application-data stream.
+    InvalidTlsRecord,
+    /// Underlying AES error.
+    Aes(AesError),
+}
+
+/// Default maximum incoming frame length (64 MiB).
+pub const DEFAULT_MAX_FRAME_LEN: u64 = 64 * 1024 * 1024
+
+/// Returns the connection-init protocol header bytes for non-obfuscated transports
+/// (`0xef` for Abridged, `0xeeeeeeee` for Intermediate, `0xdddddddd` for PaddedIntermediate, empty for Full).
+pub fn transport_init_header(mode: TransportMode) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match mode {
+        TransportMode.Abridged => out.push(0xefu8),
+        TransportMode.Intermediate => out.push_u32_le(0xeeeeeeeeu32),
+        TransportMode.PaddedIntermediate => out.push_u32_le(0xddddddddu32),
+        TransportMode.Full => (),
+    }
+    out
+}
+
+/// Computes the 32-bit Quick ACK token for an outgoing encrypted MTProto 2.0 plaintext:
+/// first 4 bytes of `SHA256(auth_key[88+x..120+x] || plaintext)` as LE `u32` with MSB (`0x80000000`) set.
+pub fn quick_ack_token(auth_key: [u8], dir: Direction, plaintext: [u8]) -> u32 fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    let x: u64 = match dir {
+        Direction.ClientToServer => 0u64,
+        Direction.ServerToClient => 8u64,
+    }
+    let h = std.crypto.Sha256.new()
+    h.update(auth_key[88 + x..120 + x])
+    h.update(plaintext)
+    let large = h.finish()
+    std.bytes.load_u32_le(large, 0) | 0x8000_0000u32
+}
+
+/// Stateful encoder for MTProto transports (tracks `seq_no` for Full mode).
+@derive(Copy)
+pub struct TransportEncoder {
+    priv mode: TransportMode
+    priv seq_no: u32
+}
+
+/// Creates a new `TransportEncoder` for `mode`.
+pub fn TransportEncoder.new(mode: TransportMode) -> TransportEncoder {
+    TransportEncoder { mode, seq_no: 0u32 }
+}
+
+/// Encodes `payload` into a transport frame. `padding` is only used for `PaddedIntermediate`
+/// (must be `0..=15` bytes; ignored or empty for other modes). `quick_ack` sets the quick-ACK bit
+/// on modes that support it (`Abridged`, `Intermediate`, `PaddedIntermediate`).
+pub fn TransportEncoder.encode(
+    mut enc: TransportEncoder,
+    payload: [u8],
+    padding: [u8],
+    quick_ack: bool,
+) -> Vec<u8> fails { TransportError } {
+    if payload.len() == 0 || payload.len() > DEFAULT_MAX_FRAME_LEN {
+        fail TransportError.InvalidPayloadLength { got: payload.len() }
+    }
+    match enc.mode {
+        TransportMode.Abridged => {
+            if payload.len() % 4 != 0 {
+                fail TransportError.InvalidPayloadLength { got: payload.len() }
+            }
+            let words = payload.len() / 4
+            if words == 0 || words > 0x00ff_ffffu64 {
+                fail TransportError.InvalidPayloadLength { got: payload.len() }
+            }
+            let out: Vec<u8> = Vec.with_capacity(4 + payload.len())
+            if words < 127 {
+                let hdr = words.to_u8() | (if quick_ack { 0x80u8 } else { 0u8 })
+                out.push(hdr)
+            } else {
+                out.push(if quick_ack { 0xffu8 } else { 0x7fu8 })
+                out.push((words & 0xff).to_u8())
+                out.push(((words >> 8) & 0xff).to_u8())
+                out.push(((words >> 16) & 0xff).to_u8())
+            }
+            out.push_bytes(payload)
+            out
+        },
+        TransportMode.Intermediate => {
+            let len_u32 = payload.len().to_u32() | (if quick_ack { 0x8000_0000u32 } else { 0u32 })
+            let out: Vec<u8> = Vec.with_capacity(4 + payload.len())
+            out.push_u32_le(len_u32)
+            out.push_bytes(payload)
+            out
+        },
+        TransportMode.PaddedIntermediate => {
+            if padding.len() > 15 {
+                fail TransportError.InvalidPaddingLength { got: padding.len() }
+            }
+            let total = payload.len() + padding.len()
+            let len_u32 = total.to_u32() | (if quick_ack { 0x8000_0000u32 } else { 0u32 })
+            let out: Vec<u8> = Vec.with_capacity(4 + total)
+            out.push_u32_le(len_u32)
+            out.push_bytes(payload)
+            out.push_bytes(padding)
+            out
+        },
+        TransportMode.Full => {
+            let total = (payload.len() + 12).to_u32()
+            let out: Vec<u8> = Vec.with_capacity(payload.len() + 12)
+            out.push_u32_le(total)
+            out.push_u32_le(enc.seq_no)
+            out.push_bytes(payload)
+            let crc = std.hash.crc32(out)
+            out.push_u32_le(crc)
+            enc.seq_no = enc.seq_no.wrapping_add(1u32)
+            out
+        },
+    }
+}
+
+/// Incremental decoder for MTProto transport streams. Accepts arbitrary chunk sizes via `feed`.
+pub struct TransportDecoder {
+    priv mode: TransportMode
+    priv buf: std.bytes.Bytes
+    priv expected_seq: u32
+    priv max_frame_len: u64
+}
+
+/// Creates a new `TransportDecoder` with `DEFAULT_MAX_FRAME_LEN`.
+pub fn TransportDecoder.new(mode: TransportMode) -> TransportDecoder {
+    TransportDecoder {
+        mode,
+        buf: std.bytes.Bytes.new(),
+        expected_seq: 0u32,
+        max_frame_len: DEFAULT_MAX_FRAME_LEN,
+    }
+}
+
+/// Creates a new `TransportDecoder` with a custom maximum frame length.
+pub fn TransportDecoder.with_max_frame_len(mode: TransportMode, max_frame_len: u64) -> TransportDecoder {
+    TransportDecoder {
+        mode,
+        buf: std.bytes.Bytes.new(),
+        expected_seq: 0u32,
+        max_frame_len,
+    }
+}
+
+/// Appends incoming wire bytes to the decoder buffer.
+pub fn TransportDecoder.feed(mut dec: TransportDecoder, chunk: [u8]) {
+    dec.buf.push_bytes(chunk)
+}
+
+/// Returns the number of buffered unread bytes.
+pub fn TransportDecoder.buffered(dec: TransportDecoder) -> u64 {
+    dec.buf.len()
+}
+
+priv fn u32_to_i32_twos(v: u32) -> i32 {
+    if v >= 0x8000_0000u32 {
+        let mag = (0u32.wrapping_sub(v)).to_i64()
+        (0i64 - mag).to_i32()
+    } else {
+        v.to_i32()
+    }
+}
+
+priv fn payload_or_error(body: [u8]) -> TransportFrame {
+    if body.len() == 4 {
+        let raw = std.bytes.load_u32_le(body, 0)
+        if raw >= 0x8000_0000u32 && raw != 0xffff_ffffu32 {
+            return TransportFrame.ErrorCode(u32_to_i32_twos(raw))
+        }
+    }
+    TransportFrame.Payload(body.to_vec())
+}
+
+/// Decodes the next complete frame from the buffer, or returns `.None` if more bytes are needed.
+pub fn TransportDecoder.next_frame(mut dec: TransportDecoder) -> Option<TransportFrame> fails { TransportError } {
+    let avail = dec.buf.len()
+    match dec.mode {
+        TransportMode.Abridged => {
+            if avail < 1 { return .None }
+            let b0 = dec.buf.view_of()[0]
+            if (b0 & 0x80u8) != 0u8 {
+                if avail < 4 { return .None }
+                let tok = std.bytes.load_u32_be(dec.buf.view_of(), 0)
+                dec.buf.consume(4)
+                return .Some(TransportFrame.QuickAck(tok))
+            }
+            let hdr_len: u64 = if b0 == 0x7fu8 { 4 } else { 1 }
+            if avail < hdr_len { return .None }
+            let words: u64 = if b0 == 0x7fu8 {
+                let v = dec.buf.view_of()
+                v[1].to_u64() | (v[2].to_u64() << 8) | (v[3].to_u64() << 16)
+            } else {
+                b0.to_u64()
+            }
+            let body_len = words * 4
+            if body_len == 0 || body_len > dec.max_frame_len {
+                fail TransportError.InvalidFrameLength { got: body_len }
+            }
+            if avail < hdr_len + body_len { return .None }
+            let frame = payload_or_error(dec.buf.view_of()[hdr_len..hdr_len + body_len])
+            dec.buf.consume(hdr_len + body_len)
+            .Some(frame)
+        },
+        TransportMode.Intermediate => {
+            if avail < 4 { return .None }
+            let raw = std.bytes.load_u32_le(dec.buf.view_of(), 0)
+            if (raw & 0x8000_0000u32) != 0u32 {
+                dec.buf.consume(4)
+                return .Some(TransportFrame.QuickAck(raw))
+            }
+            let body_len = raw.to_u64()
+            if body_len == 0 || body_len > dec.max_frame_len {
+                fail TransportError.InvalidFrameLength { got: body_len }
+            }
+            if avail < 4 + body_len { return .None }
+            let frame = payload_or_error(dec.buf.view_of()[4..4 + body_len])
+            dec.buf.consume(4 + body_len)
+            .Some(frame)
+        },
+        TransportMode.PaddedIntermediate => {
+            if avail < 4 { return .None }
+            let raw = std.bytes.load_u32_le(dec.buf.view_of(), 0)
+            let body_len = raw.to_u64()
+            if body_len < 4 || body_len > dec.max_frame_len {
+                fail TransportError.InvalidFrameLength { got: body_len }
+            }
+            if avail < 4 + body_len { return .None }
+            let body = dec.buf.view_of()[4..4 + body_len]
+            if body_len < 20 {
+                let first = std.bytes.load_u32_le(body, 0)
+                if first == 0xffff_ffffu32 {
+                    if body_len < 8 { fail TransportError.InvalidFrameLength { got: body_len } }
+                    let tok = std.bytes.load_u32_le(body, 4)
+                    dec.buf.consume(4 + body_len)
+                    return .Some(TransportFrame.QuickAck(tok))
+                }
+                if first >= 0x8000_0000u32 {
+                    dec.buf.consume(4 + body_len)
+                    return .Some(TransportFrame.ErrorCode(u32_to_i32_twos(first)))
+                }
+                fail TransportError.InvalidFrameLength { got: body_len }
+            }
+            let ak_id = std.bytes.load_u64_le(body, 0)
+            let exact_len: u64 = if ak_id == 0u64 {
+                let msg_len = std.bytes.load_u32_le(body, 16)
+                if msg_len >= 0x8000_0000u32 {
+                    fail TransportError.InvalidFrameLength { got: body_len }
+                }
+                let expected = 20u64 + msg_len.to_u64()
+                if expected > body_len || body_len - expected > 15 {
+                    fail TransportError.InvalidFrameLength { got: body_len }
+                }
+                expected
+            } else {
+                if body_len < 40 {
+                    fail TransportError.InvalidFrameLength { got: body_len }
+                }
+                24u64 + 16u64 * ((body_len - 24u64) / 16u64)
+            }
+            let payload = body[0..exact_len].to_vec()
+            dec.buf.consume(4 + body_len)
+            .Some(TransportFrame.Payload(payload))
+        },
+        TransportMode.Full => {
+            if avail < 4 { return .None }
+            let total_len = std.bytes.load_u32_le(dec.buf.view_of(), 0).to_u64()
+            if total_len < 12 || total_len > dec.max_frame_len {
+                fail TransportError.InvalidFrameLength { got: total_len }
+            }
+            if avail < total_len { return .None }
+            let view = dec.buf.view_of()[0..total_len]
+            let seq = std.bytes.load_u32_le(view, 4)
+            if seq != dec.expected_seq {
+                fail TransportError.SeqNoMismatch { expected: dec.expected_seq, got: seq }
+            }
+            let got_crc = std.bytes.load_u32_le(view, total_len - 4)
+            let want_crc = std.hash.crc32(view[0..total_len - 4])
+            if got_crc != want_crc {
+                fail TransportError.CrcMismatch { expected: want_crc, got: got_crc }
+            }
+            dec.expected_seq = dec.expected_seq.wrapping_add(1u32)
+            let frame = payload_or_error(view[8..total_len - 4])
+            dec.buf.consume(total_len)
+            .Some(frame)
+        },
+    }
+}
+
+priv fn parse_mtproxy_secret_bytes(decoded: [u8]) -> Option<MtProxySecret> {
+    if decoded.len() == 16 {
+        let sec: [u8; 16] = [0u8; 16]
+        for i in 0..16 { sec[i] = decoded[i] }
+        return .Some(MtProxySecret.Plain { secret: sec })
+    }
+    if decoded.len() == 17 && decoded[0] == 0xddu8 {
+        let sec: [u8; 16] = [0u8; 16]
+        for i in 0..16 { sec[i] = decoded[1 + i] }
+        return .Some(MtProxySecret.Secure { secret: sec })
+    }
+    if decoded.len() >= 18 && decoded[0] == 0xeeu8 {
+        let sec: [u8; 16] = [0u8; 16]
+        for i in 0..16 { sec[i] = decoded[1 + i] }
+        let dom = try {
+            std.bytes.to_str(decoded[17..decoded.len()])?
+        } catch { _ => return .None }
+        return .Some(MtProxySecret.FakeTls { secret: sec, domain: dom })
+    }
+    .None
+}
+
+/// Parses an MTProxy secret encoded in hexadecimal or base64url (with or without padding).
+/// Supports 16-byte plain secrets, 17-byte `0xdd` secrets, and `0xee` + 16-byte key + domain secrets.
+pub fn parse_mtproxy_secret(raw_str: str) -> MtProxySecret fails { TransportError } {
+    let raw_bytes = std.bytes.of_str(raw_str)
+    if raw_bytes.len() == 0 { fail TransportError.InvalidProxySecret }
+    let hex_res: Option<Vec<u8>> = try { .Some(std.enc.hex_decode_vec(raw_str)?) } catch { _ => .None }
+    if hex_res is .Some(h) {
+        if parse_mtproxy_secret_bytes(h) is .Some(sec) {
+            return sec
+        }
+    }
+    let b64_res: Option<Vec<u8>> = try {
+        .Some(std.enc.base64_decode_vec_with(raw_bytes, std.enc.Base64.UrlNoPad, std.enc.Base64Mode.Lenient)?)
+    } catch { _ => .None }
+    if b64_res is .Some(b) {
+        if parse_mtproxy_secret_bytes(b) is .Some(sec) {
+            return sec
+        }
+    }
+    fail TransportError.InvalidProxySecret
+}
+
+/// Checks whether the first 8 bytes of an obfuscated2 initialization payload are forbidden
+/// (`0xef` first byte, HTTP/TLS/transport protocol tags in bytes 0..4, or `0x00000000` in bytes 4..8).
+pub fn obfuscated2_is_forbidden(init: [u8]) -> bool {
+    if init.len() < 8 { return true }
+    if init[0] == 0xefu8 { return true }
+    let first = std.bytes.load_u32_le(init, 0)
+    if first == 0x44414548u32 // "HEAD"
+        || first == 0x54534f50u32 // "POST"
+        || first == 0x20544547u32 // "GET "
+        || first == 0x4954504fu32 // "OPTI"
+        || first == 0x02010316u32 // TLS ClientHello
+        || first == 0xddddddddu32 // PaddedIntermediate
+        || first == 0xeeeeeeeeu32 // Intermediate
+    {
+        return true
+    }
+    let second = std.bytes.load_u32_le(init, 4)
+    second == 0u32
+}
+
+/// Builds a 64-byte obfuscated2 initialization packet and paired AES-256-CTR ciphers.
+/// Pure: caller supplies 64 random bytes in `random64`. Fails with `ForbiddenInitBytes` if
+/// the random prefix collides with a forbidden protocol header (caller must retry with fresh bytes).
+pub fn obfuscated2_init(
+    random64: [u8],
+    mode: TransportMode,
+    dc_id: Option<i16>,
+    proxy_secret: Option<[u8; 16]>,
+) -> Obfuscated2Init fails { TransportError } {
+    if random64.len() != 64 { fail TransportError.InvalidInitLength { got: random64.len() } }
+    if obfuscated2_is_forbidden(random64) { fail TransportError.ForbiddenInitBytes }
+
+    let init: [u8; 64] = [0u8; 64]
+    for i in 0..64 { init[i] = random64[i] }
+
+    match mode {
+        TransportMode.Abridged => std.bytes.store_u32_le_slice(mut init, 56, 0xefefefefu32),
+        TransportMode.Intermediate => std.bytes.store_u32_le_slice(mut init, 56, 0xeeeeeeeeu32),
+        TransportMode.PaddedIntermediate => std.bytes.store_u32_le_slice(mut init, 56, 0xddddddddu32),
+        TransportMode.Full => (),
+    }
+    if dc_id is .Some(dc) {
+        let dc_u16 = dc.to_u16()
+        init[60] = (dc_u16 & 0xffu16).to_u8()
+        init[61] = ((dc_u16 >> 8) & 0xffu16).to_u8()
+    }
+
+    let init_rev: [u8; 64] = [0u8; 64]
+    for i in 0..64 { init_rev[i] = init[63 - i] }
+
+    let enc_key: [u8; 32] = [0u8; 32]
+    let dec_key: [u8; 32] = [0u8; 32]
+    let enc_iv: [u8; 16] = [0u8; 16]
+    let dec_iv: [u8; 16] = [0u8; 16]
+    for i in 0..32 {
+        enc_key[i] = init[8 + i]
+        dec_key[i] = init_rev[8 + i]
+    }
+    for i in 0..16 {
+        enc_iv[i] = init[40 + i]
+        dec_iv[i] = init_rev[40 + i]
+    }
+
+    if proxy_secret is .Some(sec) {
+        let he = std.crypto.Sha256.new()
+        he.update(enc_key)
+        he.update(sec)
+        enc_key = he.finish()
+
+        let hd = std.crypto.Sha256.new()
+        hd.update(dec_key)
+        hd.update(sec)
+        dec_key = hd.finish()
+    }
+
+    let encryptor = try { Ctr.new(enc_key, enc_iv)? } catch { e => fail TransportError.Aes(e) }
+    let decryptor = try { Ctr.new(dec_key, dec_iv)? } catch { e => fail TransportError.Aes(e) }
+
+    let enc_init = init
+    encryptor.apply(mut enc_init)
+    for i in 56..64 {
+        init[i] = enc_init[i]
+    }
+
+    Obfuscated2Init { init_packet: init, encryptor, decryptor }
+}
+
+/// Builds a 517-byte Fake-TLS ClientHello packet with HMAC-SHA256 digest and embedded timestamp.
+/// Pure: caller supplies 32-byte `session_id`, 32-byte `x25519_pub`, and Unix `timestamp`.
+pub fn fake_tls_build_client_hello(
+    secret: [u8; 16],
+    domain: str,
+    session_id: [u8],
+    x25519_pub: [u8],
+    timestamp: u32,
+) -> FakeTlsClientHello fails { TransportError } {
+    let dom = std.bytes.of_str(domain)
+    if session_id.len() != 32 || x25519_pub.len() != 32 || dom.len() == 0 || dom.len() > 200 {
+        fail TransportError.InvalidFakeTlsInput
+    }
+
+    // Build extensions first
+    let exts: Vec<u8> = Vec.with_capacity(420)
+
+    // 1. SNI (0x0000)
+    let sni_name_len = dom.len()
+    let sni_list_len = sni_name_len + 3
+    let sni_ext_len = sni_list_len + 2
+    exts.push_u16_be(0x0000u16)
+    exts.push_u16_be(sni_ext_len.to_u16())
+    exts.push_u16_be(sni_list_len.to_u16())
+    exts.push(0x00u8) // host_name
+    exts.push_u16_be(sni_name_len.to_u16())
+    exts.push_bytes(dom)
+
+    // 2. supported_groups (0x000a): x25519 (0x001d), secp256r1 (0x0017)
+    exts.push_u16_be(0x000au16)
+    exts.push_u16_be(0x0006u16)
+    exts.push_u16_be(0x0004u16)
+    exts.push_u16_be(0x001du16)
+    exts.push_u16_be(0x0017u16)
+
+    // 3. signature_algorithms (0x000d)
+    exts.push_u16_be(0x000du16)
+    exts.push_u16_be(0x000au16)
+    exts.push_u16_be(0x0008u16)
+    exts.push_u16_be(0x0403u16)
+    exts.push_u16_be(0x0804u16)
+    exts.push_u16_be(0x0401u16)
+    exts.push_u16_be(0x0503u16)
+
+    // 4. supported_versions (0x002b): TLS 1.3 (0x0304), TLS 1.2 (0x0303)
+    exts.push_u16_be(0x002bu16)
+    exts.push_u16_be(0x0005u16)
+    exts.push(0x04u8)
+    exts.push_u16_be(0x0304u16)
+    exts.push_u16_be(0x0303u16)
+
+    // 5. key_share (0x0033): x25519 (0x001d) + 32-byte pubkey
+    exts.push_u16_be(0x0033u16)
+    exts.push_u16_be(0x0026u16)
+    exts.push_u16_be(0x0024u16)
+    exts.push_u16_be(0x001du16)
+    exts.push_u16_be(0x0020u16)
+    exts.push_bytes(x25519_pub)
+
+    // Fixed ClientHello header before extensions:
+    // record header (5) + handshake header (4) + version (2) + random (32) +
+    // session_id_len (1) + session_id (32) + cipher_suites_len (2) + 3 suites (6) +
+    // comp_methods (2) + extensions_len (2) = 88 bytes.
+    // Total target size = 517 bytes -> extensions target = 429 bytes.
+    let target_exts: u64 = 429
+    if exts.len() + 4 > target_exts {
+        fail TransportError.InvalidFakeTlsInput
+    }
+    let pad_bytes = target_exts - exts.len() - 4
+    // 6. padding (0x0015)
+    exts.push_u16_be(0x0015u16)
+    exts.push_u16_be(pad_bytes.to_u16())
+    for _ in 0..pad_bytes { exts.push(0u8) }
+
+    let pkt: Vec<u8> = Vec.with_capacity(517)
+    // TLS record header: Handshake (0x16), TLS 1.0 (0x0301), length 512 (0x0200)
+    pkt.push(0x16u8)
+    pkt.push(0x03u8)
+    pkt.push(0x01u8)
+    pkt.push_u16_be(512u16)
+    // Handshake header: ClientHello (0x01), length 508 (0x0001fc)
+    pkt.push(0x01u8)
+    pkt.push(0x00u8)
+    pkt.push(0x01u8)
+    pkt.push(0xfcu8)
+    // Legacy version TLS 1.2 (0x0303)
+    pkt.push(0x03u8)
+    pkt.push(0x03u8)
+    // 32-byte zero placeholder for client_random (offset 11..43)
+    for _ in 0..32 { pkt.push(0u8) }
+    // Session ID
+    pkt.push(32u8)
+    pkt.push_bytes(session_id)
+    // Cipher suites (3 TLS 1.3 suites = 6 bytes)
+    pkt.push_u16_be(6u16)
+    pkt.push_u16_be(0x1301u16)
+    pkt.push_u16_be(0x1302u16)
+    pkt.push_u16_be(0x1303u16)
+    // Compression methods: null
+    pkt.push(1u8)
+    pkt.push(0u8)
+    // Extensions
+    pkt.push_u16_be(exts.len().to_u16())
+    pkt.push_bytes(exts)
+
+    let digest = std.crypto.hmac_sha256(secret, pkt)
+    let ts_bytes: [u8; 4] = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut ts_bytes, 0, timestamp)
+    for i in 0..4 {
+        digest[28 + i] = digest[28 + i] ^ ts_bytes[i]
+    }
+    for i in 0..32 {
+        pkt[11 + i] = digest[i]
+    }
+    FakeTlsClientHello { packet: pkt, client_random: digest }
+}
+
+/// Client ChangeCipherSpec record sent before the first Fake-TLS Application Data record
+/// (matches TDLib `td/mtproto/TcpTransport.cpp`).
+pub const FAKE_TLS_CHANGE_CIPHER_SPEC: [u8; 6] = [0x14u8, 0x03u8, 0x03u8, 0x00u8, 0x01u8, 0x01u8]
+
+/// Maximum outgoing Fake-TLS Application Data record payload size (matches TDLib `MAX_TLS_PACKET_LENGTH`).
+pub const FAKE_TLS_MAX_RECORD_LEN: u64 = 2878
+
+/// Incrementally checks whether `buf` contains a complete Fake-TLS server response
+/// (`ServerHello` + `ChangeCipherSpec` + first `ApplicationData` record), matching TDLib `td/mtproto/TlsInit.cpp`.
+/// Returns `.None` if more bytes are needed, `.Some(total_len)` when complete, or fails with
+/// `TransportError.FakeTlsBadServerHello` if the record framing is invalid.
+pub fn fake_tls_server_hello_len(buf: [u8]) -> Option<u64> fails { TransportError } {
+    // 1. ServerHello record: 0x16 0x03 0x03 <len_be: 2> <body: len>
+    if buf.len() < 5 { return .None }
+    if buf[0] != 0x16u8 || buf[1] != 0x03u8 || buf[2] != 0x03u8 {
+        fail TransportError.FakeTlsBadServerHello
+    }
+    let sh_len = std.bytes.load_u16_be(buf, 3).to_u64()
+    // Must contain at least the 32-byte server_random at offset 11..43 (5 + 38 = 43).
+    if sh_len < 38 {
+        fail TransportError.FakeTlsBadServerHello
+    }
+    let pos = 5 + sh_len
+    if buf.len() < pos { return .None }
+
+    // 2. ChangeCipherSpec (0x14 0x03 0x03 0x00 0x01 0x01) + ApplicationData header (0x17 0x03 0x03 <len_be: 2>)
+    if buf.len() < pos + 11 { return .None }
+    if buf[pos] != 0x14u8
+        || buf[pos + 1] != 0x03u8
+        || buf[pos + 2] != 0x03u8
+        || buf[pos + 3] != 0x00u8
+        || buf[pos + 4] != 0x01u8
+        || buf[pos + 5] != 0x01u8
+        || buf[pos + 6] != 0x17u8
+        || buf[pos + 7] != 0x03u8
+        || buf[pos + 8] != 0x03u8
+    {
+        fail TransportError.FakeTlsBadServerHello
+    }
+    let app_len = std.bytes.load_u16_be(buf, pos + 9).to_u64()
+    let total = pos + 11 + app_len
+    if buf.len() < total { return .None }
+    .Some(total)
+}
+
+/// Verifies a Fake-TLS ServerHello response (ServerHello + ChangeCipherSpec + ApplicationData)
+/// using `HMAC-SHA256(secret, client_random || server_hello_with_zeroed_server_random)` in constant time.
+pub fn fake_tls_verify_server_hello(
+    secret: [u8; 16],
+    client_random: [u8; 32],
+    server_hello: [u8],
+) fails { TransportError } {
+    let total = match fake_tls_server_hello_len(server_hello)? {
+        .Some(n) => n,
+        .None => fail TransportError.FakeTlsBadServerHello,
+    }
+    if total != server_hello.len() {
+        fail TransportError.FakeTlsBadServerHello
+    }
+
+    let server_random = server_hello[11..43]
+    let msg: Vec<u8> = Vec.with_capacity(32 + server_hello.len())
+    msg.push_bytes(client_random)
+    msg.push_bytes(server_hello[0..11])
+    for _ in 0..32 { msg.push(0u8) }
+    msg.push_bytes(server_hello[43..server_hello.len()])
+
+    let expected = std.crypto.hmac_sha256(secret, msg)
+    if !std.crypto.ct_eq_fixed(server_random, expected) {
+        fail TransportError.FakeTlsBadServerHello
+    }
+}
+
+/// Wraps `payload` into one or more TLS 1.2/1.3 Application Data records (`0x17 0x03 0x03 <len>`),
+/// splitting at `FAKE_TLS_MAX_RECORD_LEN` (2878 bytes, matching TDLib).
+pub fn fake_tls_encode_records(payload: [u8]) -> Vec<u8> {
+    let max_chunk: u64 = FAKE_TLS_MAX_RECORD_LEN
+    let out: Vec<u8> = Vec.with_capacity(payload.len() + 5 * ((payload.len() / max_chunk) + 1))
+    if payload.len() == 0 {
+        out.push(0x17u8)
+        out.push(0x03u8)
+        out.push(0x03u8)
+        out.push_u16_be(0u16)
+        return out
+    }
+    let at: u64 = 0
+    while at < payload.len() {
+        let rem = payload.len() - at
+        let take = if rem < max_chunk { rem } else { max_chunk }
+        out.push(0x17u8)
+        out.push(0x03u8)
+        out.push(0x03u8)
+        out.push_u16_be(take.to_u16())
+        out.push_bytes(payload[at..at + take])
+        at += take
+    }
+    out
+}
+
+/// Stateful Fake-TLS outgoing record encoder matching TDLib's `ObfuscatedTransport::do_write_tls`.
+/// Prepends the 6-byte client `ChangeCipherSpec` record before the very first Application Data record.
+@derive(Copy)
+pub struct FakeTlsEncoder {
+    priv first_packet: bool
+}
+
+/// Creates a new `FakeTlsEncoder`.
+pub fn FakeTlsEncoder.new() -> FakeTlsEncoder {
+    FakeTlsEncoder { first_packet: true }
+}
+
+/// Encodes `payload` into Fake-TLS records, prepending `FAKE_TLS_CHANGE_CIPHER_SPEC` on the first call.
+pub fn FakeTlsEncoder.encode(mut enc: FakeTlsEncoder, payload: [u8]) -> Vec<u8> {
+    let recs = fake_tls_encode_records(payload)
+    if enc.first_packet {
+        enc.first_packet = false
+        let out: Vec<u8> = Vec.with_capacity(6 + recs.len())
+        out.push_bytes(FAKE_TLS_CHANGE_CIPHER_SPEC)
+        out.push_bytes(recs)
+        return out
+    }
+    recs
+}
+
+/// Incremental decoder for Fake-TLS Application Data records.
+pub struct FakeTlsDecoder {
+    priv buf: std.bytes.Bytes
+}
+
+/// Creates a new `FakeTlsDecoder`.
+pub fn FakeTlsDecoder.new() -> FakeTlsDecoder {
+    FakeTlsDecoder { buf: std.bytes.Bytes.new() }
+}
+
+/// Feeds incoming TLS record bytes into the decoder.
+pub fn FakeTlsDecoder.feed(mut dec: FakeTlsDecoder, chunk: [u8]) {
+    dec.buf.push_bytes(chunk)
+}
+
+/// Extracts the next TLS Application Data record payload, or `.None` if incomplete.
+pub fn FakeTlsDecoder.next_record(mut dec: FakeTlsDecoder) -> Option<Vec<u8>> fails { TransportError } {
+    if dec.buf.len() < 5 { return .None }
+    let hdr = dec.buf.view_of()
+    if hdr[0] != 0x17u8 || hdr[1] != 0x03u8 || hdr[2] != 0x03u8 {
+        fail TransportError.InvalidTlsRecord
+    }
+    let len = std.bytes.load_u16_be(hdr, 3).to_u64()
+    if dec.buf.len() < 5 + len { return .None }
+    let payload = dec.buf.view_of()[5..5 + len].to_vec()
+    dec.buf.consume(5 + len)
+    .Some(payload)
+}

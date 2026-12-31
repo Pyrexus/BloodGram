@@ -1,0 +1,398 @@
+namespace bloodgram.mtproto
+
+fn tr_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "transport abridged short, long, quick ack, transport error, and chunked feeding" {
+    assert std.enc.hex_str(transport_init_header(TransportMode.Abridged)) == "ef"
+    let enc = TransportEncoder.new(TransportMode.Abridged)
+
+    // Short frame (12 bytes -> 3 words -> header 0x03)
+    let p1 = tr_hx("0102030405060708090a0b0c")?
+    let f1 = enc.encode(p1, [], false)?
+    assert f1[0] == 3u8
+    assert f1.len() == 13
+
+    // Quick-ACK requested on short frame (header 0x83)
+    let f1_qa = enc.encode(p1, [], true)?
+    assert f1_qa[0] == 0x83u8
+
+    // Long frame (512 bytes -> 128 words >= 127 -> header 0x7f + 3-byte LE 0x80 0x00 0x00)
+    let p2: Vec<u8> = Vec.filled(512, 0xabu8)
+    let f2 = enc.encode(p2, [], false)?
+    assert f2[0] == 0x7fu8 && f2[1] == 0x80u8 && f2[2] == 0x00u8 && f2[3] == 0x00u8
+
+    // Long frame with quick-ACK (header 0xff)
+    let f2_qa = enc.encode(p2, [], true)?
+    assert f2_qa[0] == 0xffu8
+
+    // Feed stream byte-by-byte: f1, quick-ack (bswapped 0x81234567 -> BE bytes 81 23 45 67),
+    // transport error -404 (len=1 word -> 0x01, body = 6c fe ff ff), f2
+    let stream: Vec<u8> = []
+    stream.push_bytes(f1)
+    stream.push_bytes(tr_hx("81234567")?) // quick ack
+    stream.push(1u8)
+    stream.push_u32_le(0xffff_fe6cu32) // -404 in two's complement LE
+    stream.push_bytes(f2)
+
+    let dec = TransportDecoder.new(TransportMode.Abridged)
+    let frames: Vec<TransportFrame> = []
+    for i in 0..stream.len() {
+        dec.feed(stream.view_of()[i..i + 1])
+        while true {
+            match dec.next_frame()? {
+                .Some(fr) => frames.push(move fr),
+                .None => break,
+            }
+        }
+    }
+    assert frames.len() == 4
+    assert frames[0] == TransportFrame.Payload(p1)
+    assert frames[1] == TransportFrame.QuickAck(0x8123_4567u32)
+    assert frames[2] == TransportFrame.ErrorCode(-404i32)
+    assert frames[3] == TransportFrame.Payload(p2)
+    assert dec.buffered() == 0
+
+    // Reject unaligned payload in abridged
+    let r_unaligned = try { let _ = enc.encode([1u8, 2u8, 3u8], [], false)?; false } catch { TransportError.InvalidPayloadLength { .. } => true, _ => false }
+    assert r_unaligned
+}
+
+test "transport intermediate and padded intermediate with quick ack and error codes" {
+    assert std.enc.hex_str(transport_init_header(TransportMode.Intermediate)) == "eeeeeeee"
+    assert std.enc.hex_str(transport_init_header(TransportMode.PaddedIntermediate)) == "dddddddd"
+
+    // Intermediate
+    let enc_i = TransportEncoder.new(TransportMode.Intermediate)
+    let p = tr_hx("1122334455667788")?
+    let fi = enc_i.encode(p, [], true)?
+    assert std.bytes.load_u32_le(fi, 0) == (8u32 | 0x8000_0000u32)
+
+    let dec_i = TransportDecoder.new(TransportMode.Intermediate)
+    dec_i.feed(enc_i.encode(p, [], false)?)
+    dec_i.feed(tr_hx("78563480")?) // LE 0x80345678 quick ack
+    let err_pkt: Vec<u8> = []
+    err_pkt.push_u32_le(4u32)
+    err_pkt.push_u32_le(0xffff_fe53u32) // -429
+    dec_i.feed(err_pkt)
+
+    assert dec_i.next_frame()? == .Some(TransportFrame.Payload(p.clone()))
+    assert dec_i.next_frame()? == .Some(TransportFrame.QuickAck(0x8034_5678u32))
+    assert dec_i.next_frame()? == .Some(TransportFrame.ErrorCode(-429i32))
+    assert dec_i.next_frame()? == .None
+
+    // PaddedIntermediate (unencrypted MTProto message + 3 pad bytes -> stripped back to exact message)
+    let enc_p = TransportEncoder.new(TransportMode.PaddedIntermediate)
+    let plain_m: Vec<u8> = []
+    plain_m.push_u64_le(0u64)
+    plain_m.push_u64_le(0x6500000000000001u64)
+    plain_m.push_u32_le(8u32)
+    plain_m.push_bytes(p)
+    let fp = enc_p.encode(plain_m, [0xaa, 0xbb, 0xcc], false)?
+    assert std.bytes.load_u32_le(fp, 0) == 31u32
+
+    let dec_p = TransportDecoder.new(TransportMode.PaddedIntermediate)
+    dec_p.feed(fp)
+    // PaddedIntermediate quick ack: tlen=10, 0xFFFFFFFF, token=0x89abcdef, 2 pad bytes
+    let qa_p: Vec<u8> = []
+    qa_p.push_u32_le(10u32)
+    qa_p.push_u32_le(0xffff_ffffu32)
+    qa_p.push_u32_le(0x89ab_cdefu32)
+    qa_p.push(0x11u8); qa_p.push(0x22u8)
+    dec_p.feed(qa_p)
+
+    assert dec_p.next_frame()? == .Some(TransportFrame.Payload(plain_m))
+    assert dec_p.next_frame()? == .Some(TransportFrame.QuickAck(0x89ab_cdefu32))
+
+    // Reject padding > 15
+    let r_pad = try { let _ = enc_p.encode([1u8, 2u8, 3u8, 4u8], Vec.filled(16, 0u8), false)?; false } catch { TransportError.InvalidPaddingLength { got } => got == 16, _ => false }
+    assert r_pad
+}
+
+test "transport padded intermediate strips 0..15 padding for encrypted and unencrypted packets" {
+    let auth_key: Vec<u8> = []
+    for i in 0..256 { auth_key.push(((i * 37 + 13) & 0xff).to_u8()) }
+    let salt: u64 = 0x1122334455667788u64
+    let session_id: u64 = 0x99aabbccddeeff01u64
+    let msg_id: u64 = 0x6500000000000001u64 // odd (ServerToClient)
+    let payload = tr_hx("0102030405060708090a0b0c")? // 12 bytes
+    let inner_pad = Vec.filled(min_padding_len(payload.len()), 0x5au8)
+    let enc_pkt = encrypt_message(auth_key, Direction.ServerToClient, salt, session_id, msg_id, 1u32, payload, inner_pad)?
+
+    // Unencrypted MTProto packet: auth_key_id(8)=0 + msg_id(8) + len(4)=12 + payload(12) = 32 bytes
+    let plain_pkt: Vec<u8> = []
+    plain_pkt.push_u64_le(0u64)
+    plain_pkt.push_u64_le(0x6500000000000001u64)
+    plain_pkt.push_u32_le(12u32)
+    plain_pkt.push_bytes(payload)
+
+    let enc = TransportEncoder.new(TransportMode.PaddedIntermediate)
+    for pad_len in 0..16 {
+        let tpad = Vec.filled(pad_len, (0xa0 + pad_len).to_u8())
+
+        // Encrypted packet with pad_len trailing transport padding -> exact match and decrypt_message succeeds
+        let wire_enc = enc.encode(enc_pkt, tpad, false)?
+        let dec_e = TransportDecoder.new(TransportMode.PaddedIntermediate)
+        dec_e.feed(wire_enc)
+        let got_enc: Vec<u8> = match dec_e.next_frame()? {
+            .Some(TransportFrame.Payload(b)) => b,
+            _ => { assert false; Vec.new() },
+        }
+        assert got_enc == enc_pkt
+        let decrypted = decrypt_message(auth_key, Direction.ServerToClient, session_id, got_enc)?
+        assert decrypted.data == payload
+
+        // Unencrypted packet with pad_len trailing transport padding -> exact match
+        let wire_plain = enc.encode(plain_pkt, tpad, false)?
+        let dec_p = TransportDecoder.new(TransportMode.PaddedIntermediate)
+        dec_p.feed(wire_plain)
+        let got_plain: Vec<u8> = match dec_p.next_frame()? {
+            .Some(TransportFrame.Payload(b)) => b,
+            _ => { assert false; Vec.new() },
+        }
+        assert got_plain == plain_pkt
+    }
+}
+
+test "transport padded intermediate reports negative error codes with 0..15 padding" {
+    let enc = TransportEncoder.new(TransportMode.PaddedIntermediate)
+    let err_body: Vec<u8> = []
+    err_body.push_u32_le(0xffff_fe6cu32) // -404
+    for pad_len in 0..16 {
+        let tpad = Vec.filled(pad_len, 0x33u8)
+        let wire = enc.encode(err_body, tpad, false)?
+        let dec = TransportDecoder.new(TransportMode.PaddedIntermediate)
+        dec.feed(wire)
+        assert dec.next_frame()? == .Some(TransportFrame.ErrorCode(-404i32))
+    }
+}
+
+test "transport full seqno, crc32, and error rejection" {
+    let enc = TransportEncoder.new(TransportMode.Full)
+    let p1 = tr_hx("deadbeef11223344")?
+    let p2 = tr_hx("cafebabe01020304")?
+    let f1 = enc.encode(p1, [], false)?
+    let f2 = enc.encode(p2, [], false)?
+
+    let dec = TransportDecoder.new(TransportMode.Full)
+    dec.feed(f1.view_of()[0..5])
+    assert dec.next_frame()? == .None
+    dec.feed(f1.view_of()[5..f1.len()])
+    dec.feed(f2)
+    assert dec.next_frame()? == .Some(TransportFrame.Payload(p1))
+    assert dec.next_frame()? == .Some(TransportFrame.Payload(p2))
+
+    // 4-byte negative transport error in Full mode (-404)
+    let err_enc = TransportEncoder.new(TransportMode.Full)
+    let err_body: Vec<u8> = []
+    err_body.push_u32_le(0xffff_fe6cu32)
+    let f_err = err_enc.encode(err_body, [], false)?
+    let dec_err = TransportDecoder.new(TransportMode.Full)
+    dec_err.feed(f_err)
+    assert dec_err.next_frame()? == .Some(TransportFrame.ErrorCode(-404i32))
+
+    // Bad CRC rejected
+    let bad_crc = f1.clone()
+    bad_crc[bad_crc.len() - 1] = bad_crc[bad_crc.len() - 1] ^ 1u8
+    let dec_crc = TransportDecoder.new(TransportMode.Full)
+    dec_crc.feed(bad_crc)
+    let r_crc = try { let _ = dec_crc.next_frame()?; false } catch { TransportError.CrcMismatch { .. } => true, _ => false }
+    assert r_crc
+
+    // Bad seqno rejected (feeding f2 which has seq=1 into fresh decoder expecting seq=0)
+    let dec_seq = TransportDecoder.new(TransportMode.Full)
+    dec_seq.feed(f2)
+    let r_seq = try { let _ = dec_seq.next_frame()?; false } catch { TransportError.SeqNoMismatch { expected, got } => expected == 0u32 && got == 1u32, _ => false }
+    assert r_seq
+
+    // Oversized frame rejected before waiting for bytes
+    let dec_max = TransportDecoder.with_max_frame_len(TransportMode.Full, 64)
+    let huge: Vec<u8> = []
+    huge.push_u32_le(1024u32)
+    dec_max.feed(huge)
+    let r_len = try { let _ = dec_max.next_frame()?; false } catch { TransportError.InvalidFrameLength { got } => got == 1024, _ => false }
+    assert r_len
+}
+
+test "transport obfuscated2 init, forbidden bytes check, dc_id, and proxy secret mixing" {
+    let rnd: Vec<u8> = []
+    for i in 0..64 { rnd.push((i + 1).to_u8()) }
+
+    // Forbidden first byte 0xef
+    let bad_ef = rnd.clone()
+    bad_ef[0] = 0xefu8
+    let r_ef = try { let _ = obfuscated2_init(bad_ef, TransportMode.PaddedIntermediate, .None, .None)?; false } catch { TransportError.ForbiddenInitBytes => true, _ => false }
+    assert r_ef
+
+    // Forbidden first 4 bytes ("POST", "GET ", "HEAD", "OPTI", 0xdddddddd, 0xeeeeeeee, TLS)
+    let bad_post = rnd.clone()
+    bad_post[0] = 'P'; bad_post[1] = 'O'; bad_post[2] = 'S'; bad_post[3] = 'T'
+    let r_post = try { let _ = obfuscated2_init(bad_post, TransportMode.Abridged, .None, .None)?; false } catch { TransportError.ForbiddenInitBytes => true, _ => false }
+    assert r_post
+
+    let bad_dd = rnd.clone()
+    bad_dd[0] = 0xddu8; bad_dd[1] = 0xddu8; bad_dd[2] = 0xddu8; bad_dd[3] = 0xddu8
+    let r_dd = try { let _ = obfuscated2_init(bad_dd, TransportMode.Abridged, .None, .None)?; false } catch { TransportError.ForbiddenInitBytes => true, _ => false }
+    assert r_dd
+
+    // Forbidden second int 0x00000000
+    let bad_z = rnd.clone()
+    bad_z[4] = 0u8; bad_z[5] = 0u8; bad_z[6] = 0u8; bad_z[7] = 0u8
+    let r_z = try { let _ = obfuscated2_init(bad_z, TransportMode.Abridged, .None, .None)?; false } catch { TransportError.ForbiddenInitBytes => true, _ => false }
+    assert r_z
+
+    // Valid init with MTProxy secret and media DC -4 (0xfcff in LE = fc ff? -4 in i16 LE is 0xfc, 0xff)
+    let sec: [u8; 16] = [0x99u8; 16]
+    let obf = obfuscated2_init(rnd, TransportMode.PaddedIntermediate, .Some(-4i16), .Some(sec))?
+    // First 56 bytes are untouched plaintext random
+    assert obf.init_packet[0..56] == rnd.view_of()[0..56]
+
+    // Server-side decryption of init_packet[56..64] recovers 0xdddddddd and dc=-4
+    let raw_key: [u8; 32] = [0u8; 32]
+    for i in 0..32 { raw_key[i] = rnd[8 + i] }
+    let hk = std.crypto.Sha256.new()
+    hk.update(raw_key)
+    hk.update(sec)
+    let srv_key = hk.finish()
+    let srv_ctr = Ctr.new(srv_key, rnd.view_of()[40..56])?
+    let srv_dec = obf.init_packet
+    srv_ctr.apply(mut srv_dec)
+    assert std.bytes.load_u32_le(srv_dec, 56) == 0xddddddddu32
+    assert srv_dec[60] == 0xfcu8 && srv_dec[61] == 0xffu8
+
+    // Subsequent payload encrypted by client decrypts cleanly with server's continued CTR stream
+    let msg = std.bytes.of_str("hello mtproto obfuscated2")
+    let wire = obf.encryptor.process(msg)
+    let back = srv_ctr.process(wire)
+    assert back == msg
+}
+
+test "transport mtproxy secret parsing (plain, dd, ee, base64url, and invalid)" {
+    let s_plain = parse_mtproxy_secret("00112233445566778899aabbccddeeff")?
+    assert s_plain is MtProxySecret.Plain { .. }
+
+    let s_dd = parse_mtproxy_secret("dd00112233445566778899aabbccddeeff")?
+    assert s_dd is MtProxySecret.Secure { .. }
+
+    // ee + 16-byte secret + "google.com" (676f6f676c652e636f6d)
+    let s_ee = parse_mtproxy_secret("ee00112233445566778899aabbccddeeff676f6f676c652e636f6d")?
+    let ok_ee = match s_ee {
+        MtProxySecret.FakeTls { domain, .. } => domain == "google.com",
+        _ => false,
+    }
+    assert ok_ee
+
+    // Base64url of ee + 16 zero bytes + "t.me" (21 bytes -> 28 base64url chars: 7gAAAAAAAAAAAAAAAAAAAAB0LmU)
+    // Let's test base64url of 16 zero bytes: "AAAAAAAAAAAAAAAAAAAAAA" (22 chars)
+    let s_b64 = parse_mtproxy_secret("AAAAAAAAAAAAAAAAAAAAAA")?
+    assert s_b64 is MtProxySecret.Plain { .. }
+
+    // Invalid secrets rejected
+    let r_empty = try { let _ = parse_mtproxy_secret("")?; false } catch { TransportError.InvalidProxySecret => true, _ => false }
+    assert r_empty
+    let r_short = try { let _ = parse_mtproxy_secret("001122")?; false } catch { TransportError.InvalidProxySecret => true, _ => false }
+    assert r_short
+    let r_bad_prefix = try { let _ = parse_mtproxy_secret("aa00112233445566778899aabbccddeeff")?; false } catch { TransportError.InvalidProxySecret => true, _ => false }
+    assert r_bad_prefix
+}
+
+test "transport fake-tls client hello, server hello verification, and record framing" {
+    let sec: [u8; 16] = [0x42u8; 16]
+    let sid: [u8; 32] = [0x11u8; 32]
+    let pubk: [u8; 32] = [0x22u8; 32]
+    let ts = 1700000000u32
+
+    let ch = fake_tls_build_client_hello(sec, "www.cloudflare.com", sid, pubk, ts)?
+    assert ch.packet.len() == 517
+    assert ch.packet[0] == 0x16u8 && ch.packet[1] == 0x03u8 && ch.packet[2] == 0x01u8
+
+    // Verify timestamp recovery from ClientHello HMAC
+    let zeroed = ch.packet.clone()
+    for i in 11..43 { zeroed[i] = 0u8 }
+    let h = std.crypto.hmac_sha256(sec, zeroed)
+    let rec_ts_bytes: [u8; 4] = [0u8; 4]
+    for i in 0..4 { rec_ts_bytes[i] = ch.client_random[28 + i] ^ h[28 + i] }
+    assert std.bytes.load_u32_le(rec_ts_bytes, 0) == ts
+
+    // Build a valid Fake-TLS ServerHello response (ServerHello + CCS + AppData)
+    let sh: Vec<u8> = []
+    // ServerHello record: 5 header + 42 body (4 handshake hdr + 2 ver + 32 random + 1 sid_len + 2 cipher + 1 comp)
+    sh.push(0x16u8); sh.push(0x03u8); sh.push(0x03u8); sh.push_u16_be(42u16)
+    sh.push(0x02u8); sh.push(0u8); sh.push(0u8); sh.push(38u8)
+    sh.push(0x03u8); sh.push(0x03u8)
+    for _ in 0..32 { sh.push(0u8) } // placeholder server_random at 11..43
+    sh.push(0u8) // session_id len
+    sh.push_u16_be(0x1301u16)
+    sh.push(0u8)
+    // ChangeCipherSpec
+    sh.push_bytes([0x14u8, 0x03u8, 0x03u8, 0x00u8, 0x01u8, 0x01u8])
+    // ApplicationData (16 dummy bytes)
+    sh.push_bytes([0x17u8, 0x03u8, 0x03u8, 0x00u8, 0x10u8])
+    for _ in 0..16 { sh.push(0x5au8) }
+
+    // Sign ServerHello
+    let sign_in: Vec<u8> = []
+    sign_in.push_bytes(ch.client_random)
+    sign_in.push_bytes(sh)
+    let sh_mac = std.crypto.hmac_sha256(sec, sign_in)
+    for i in 0..32 { sh[11 + i] = sh_mac[i] }
+
+    // Incremental ServerHello completeness check: returns .None for every proper prefix,
+    // then .Some(sh.len()) at exact completion and when extra bytes follow.
+    for prefix_len in 0..sh.len() {
+        assert fake_tls_server_hello_len(sh.view_of()[0..prefix_len])? == .None
+    }
+    assert fake_tls_server_hello_len(sh)? == .Some(sh.len())
+    let sh_plus_extra = sh.clone()
+    sh_plus_extra.push_bytes([0x17u8, 0x03u8, 0x03u8, 0x00u8, 0x01u8, 0x99u8])
+    assert fake_tls_server_hello_len(sh_plus_extra)? == .Some(sh.len())
+
+    // Bad ServerHello prefix rejected immediately by fake_tls_server_hello_len
+    let bad_hdr = sh.clone()
+    bad_hdr[0] = 0x15u8
+    let r_bad_hdr = try { let _ = fake_tls_server_hello_len(bad_hdr)?; false } catch { TransportError.FakeTlsBadServerHello => true, _ => false }
+    assert r_bad_hdr
+
+    fake_tls_verify_server_hello(sec, ch.client_random, sh)?
+
+    // Tampered ServerHello rejected
+    let bad_sh = sh.clone()
+    bad_sh[bad_sh.len() - 1] = bad_sh[bad_sh.len() - 1] ^ 1u8
+    let r_bad_sh = try { fake_tls_verify_server_hello(sec, ch.client_random, bad_sh)?; false } catch { TransportError.FakeTlsBadServerHello => true, _ => false }
+    assert r_bad_sh
+
+    // FakeTlsEncoder prepends ChangeCipherSpec before the first packet only, and splits at 2878 bytes
+    let tenc = FakeTlsEncoder.new()
+    let first_wire = tenc.encode([1u8, 2u8, 3u8, 4u8])
+    assert first_wire.len() == 6 + 5 + 4
+    assert first_wire.view_of()[0..6] == FAKE_TLS_CHANGE_CIPHER_SPEC
+    assert first_wire.view_of()[6..11] == [0x17u8, 0x03u8, 0x03u8, 0x00u8, 0x04u8]
+    let second_wire = tenc.encode([5u8, 6u8])
+    assert second_wire.len() == 5 + 2
+    assert second_wire.view_of()[0..5] == [0x17u8, 0x03u8, 0x03u8, 0x00u8, 0x02u8]
+
+    // TLS Application Data record framing (splits at FAKE_TLS_MAX_RECORD_LEN = 2878) and incremental decoding
+    let big: Vec<u8> = Vec.filled(6000, 0x7eu8) // > 2 * 2878 -> splits into 3 records
+    let wire = fake_tls_encode_records(big)
+    assert wire.len() == 6000 + 3 * 5
+    let tdec = FakeTlsDecoder.new()
+    let got: Vec<u8> = []
+    let pos: u64 = 0
+    while pos < wire.len() {
+        let end = if pos + 1000 < wire.len() { pos + 1000 } else { wire.len() }
+        tdec.feed(wire.view_of()[pos..end])
+        while true {
+            match tdec.next_record()? {
+                .Some(rec) => got.push_bytes(rec),
+                .None => break,
+            }
+        }
+        pos = end
+    }
+    assert got == big
+
+    // Bad TLS record header rejected
+    let bad_rec = FakeTlsDecoder.new()
+    bad_rec.feed([0x15u8, 0x03u8, 0x03u8, 0x00u8, 0x02u8, 0x01u8, 0x00u8])
+    let r_rec = try { let _ = bad_rec.next_record()?; false } catch { TransportError.InvalidTlsRecord => true, _ => false }
+    assert r_rec
+}
