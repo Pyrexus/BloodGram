@@ -318,7 +318,8 @@ pub fn TransportDecoder.next_frame(mut dec: TransportDecoder) -> Option<Transpor
                     fail TransportError.InvalidFrameLength { got: body_len }
                 }
                 let expected = 20u64 + msg_len.to_u64()
-                if expected > body_len || body_len - expected > 15 {
+                // The server may put far more than 15 bytes of padding behind an unencrypted message.
+                if expected > body_len {
                     fail TransportError.InvalidFrameLength { got: body_len }
                 }
                 expected

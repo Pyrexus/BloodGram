@@ -153,6 +153,21 @@ test "transport padded intermediate strips 0..15 padding for encrypted and unenc
     }
 }
 
+test "transport padded intermediate accepts the long padding servers put behind unencrypted messages" {
+    let plain: Vec<u8> = []
+    plain.push_u64_le(0u64)
+    plain.push_u64_le(0x6500000000000001u64)
+    plain.push_u32_le(80u32)
+    plain.push_bytes(Vec.filled(80, 0x42u8))
+    let frame: Vec<u8> = []
+    frame.push_u32_le(213u32) // the size Telegram's test server sent for a message of 100 bytes
+    frame.push_bytes(plain)
+    frame.push_bytes(Vec.filled(113, 0x99u8))
+    let dec = TransportDecoder.new(TransportMode.PaddedIntermediate)
+    dec.feed(frame)
+    assert dec.next_frame()? == .Some(TransportFrame.Payload(plain))
+}
+
 test "transport padded intermediate reports negative error codes with 0..15 padding" {
     let enc = TransportEncoder.new(TransportMode.PaddedIntermediate)
     let err_body: Vec<u8> = []
