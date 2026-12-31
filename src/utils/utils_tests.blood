@@ -1,0 +1,65 @@
+namespace bloodgram
+
+test "inline keyboards are laid out in rows" {
+    let k = InlineKeyboard.new().callback("a", "1").callback("b", "2").callback("c", "3").url("d", "https://e.org").adjust([1, 2]).row().web_app("e", "https://e.org/app").markup()
+    let shape: Vec<str> = []
+    for r in k.inline_keyboard { for b in r { shape.push(b.text.clone()) }; shape.push("/") }
+    std.test.assert_eq("rows", std.text.join(shape, ""), "a/bc/d/e/")
+    std.test.assert_eq("json", std.json.encode(k.inline_keyboard[0]), r#"[{"text":"a","callback_data":"1"}]"#)
+    let more = InlineKeyboard.from_markup(k).append(InlineKeyboard.new().copy_text("f", "x")).markup()
+    assert more.inline_keyboard.len() == 5
+}
+
+test "reply keyboards" {
+    let k = ReplyKeyboard.new().text("yes").contact("phone").row().row().location("place").markup()
+    std.test.assert_eq("json", std.json.encode(k), r#"{"keyboard":[[{"text":"yes"},{"text":"phone","request_contact":true}],[{"text":"place","request_location":true}]],"resize_keyboard":true}"#)
+}
+
+test "deep links and their payloads" {
+    assert start_link("@my_bot", "ref_1")? == "https://t.me/my_bot?start=ref_1"
+    assert start_app_link("my_bot", "")? == "https://t.me/my_bot?startapp"
+    let refused = try { let _ = start_link("my_bot", "a b")?; false } catch { BadPayload { .. } => true }
+    assert refused
+    let long = try { let _ = start_group_link("my_bot", "a".repeat(65))?; false } catch { BadPayload { .. } => true }
+    assert long
+    assert decode_payload(encode_payload("id=7&é")) == .Some("id=7&é")
+    assert decode_payload("*") is .None
+    assert share_link("https://e.org/?a=1", "x y") == "https://t.me/share/url?url=https%3A%2F%2Fe.org%2F%3Fa%3D1&text=x%20y"
+}
+
+test "albums check their content" {
+    let media = Album.new().caption("trip").photo(InputFile.file_id("P1")).video(InputFile.file_id("V1")).media()?
+    std.test.assert_eq("json", std.json.encode(media), r#"[{"type":"photo","media":"P1","caption":"trip"},{"type":"video","media":"V1"}]"#)
+    let single = try { let _ = Album.new().photo(InputFile.file_id("P")).media()?; false } catch { BadAlbum { .. } => true }
+    let mixed = try { let _ = Album.new().photo(InputFile.file_id("P")).audio(InputFile.file_id("A")).media()?; false } catch { BadAlbum { .. } => true }
+    assert single && mixed
+}
+
+/// The token is made up. The hashes were computed with another implementation of HMAC.
+priv fn test_token() -> std.Redacted<str> { std.Redacted.new("42:TEST") }
+
+priv const INIT_DATA: str = "auth_date=0&query_id=AAE&user=%7B%22id%22%3A5%2C%22first_name%22%3A%22A+%26+B%22%2C%22username%22%3A%22ab%22%7D&hash=4f1db94f280bd6250a5eabe9912fbba4b9e3c71abf924c7954779c4c580a3009"
+
+test "Mini App data is checked and read" {
+    provide { std.sys.Clock.Fixed } {
+        let d = check_web_app(test_token(), INIT_DATA)?
+        assert d.query_id == .Some("AAE")
+        assert d.user == .Some(WebAppUser { id: 5, first_name: "A & B", username: .Some("ab") })
+        let changed = try { let _ = check_web_app(test_token(), INIT_DATA.replace("AAE", "AAF"))?; "ok" } catch { AuthError.BadSignature => "bad", _ => "other" }
+        assert changed == "bad"
+        let unsigned = try { let _ = check_web_app(test_token(), "auth_date=0")?; "ok" } catch { AuthError.BadSignature => "bad", _ => "other" }
+        assert unsigned == "bad"
+        let foreign = try { let _ = check_web_app_signature(42, INIT_DATA)?; "ok" } catch { AuthError.BadSignature => "bad", _ => "other" }
+        assert foreign == "bad"
+    }
+}
+
+test "Login Widget data is checked, also for its age" {
+    provide { std.sys.Clock.Fixed } {
+        let query = "id=5&first_name=A+B&auth_date=0&hash=a1b707dc923a57db82e774571c604a54b8af3d6167e398dcbe9c1807ad9d7895"
+        let who = check_login(test_token(), query)?
+        assert who.id == 5 && who.first_name == "A B" && who.username is .None
+        let old = try { let _ = check_login(test_token(), query, -1)?; "ok" } catch { AuthError.Expired => "old", _ => "other" }
+        assert old == "old"
+    }
+}

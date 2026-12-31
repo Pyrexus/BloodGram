@@ -1,0 +1,64 @@
+/// A builder for albums.
+namespace bloodgram
+
+/// Collects the files of an album for `Bot.send_media_group`.
+pub struct Album { items: Vec<InputMedia>, caption: Option<str>, parse_mode: Option<str> }
+
+/// An album takes 2 to 10 files; documents and audio files cannot be mixed with other kinds.
+@derive(std.Eq, std.Show)
+pub struct BadAlbum { pub detail: str }
+
+pub fn Album.new() -> Album { Album { items: [], caption: .None, parse_mode: .None } }
+
+/// The caption of the album as a whole. Telegram shows it when only the first file has one.
+pub fn Album.caption(move a: Album, text: str, parse_mode: Option<str> = .None) -> Album {
+    a.caption = .Some(text.clone())
+    a.parse_mode = parse_mode.clone()
+    a
+}
+
+pub fn Album.photo(move a: Album, move media: InputFile) -> Album { a.add(.Photo(InputMediaPhoto { media })) }
+
+pub fn Album.video(move a: Album, move media: InputFile) -> Album { a.add(.Video(InputMediaVideo { media })) }
+
+pub fn Album.document(move a: Album, move media: InputFile) -> Album { a.add(.Document(InputMediaDocument { media })) }
+
+pub fn Album.audio(move a: Album, move media: InputFile) -> Album { a.add(.Audio(InputMediaAudio { media })) }
+
+/// Adds a file with settings of its own, such as a spoiler or a thumbnail.
+pub fn Album.add(move a: Album, move item: InputMedia) -> Album {
+    a.items.push(item)
+    a
+}
+
+/// The finished list for the `media` parameter.
+pub fn Album.media(move a: Album) -> Vec<InputMedia> fails { BadAlbum } {
+    let Album { items, caption, parse_mode } = move a
+    if items.len() < 2 || items.len() > 10 { fail BadAlbum { detail: "${items.len()} files; an album takes 2 to 10" } }
+    let kind = album_kind(items[0])
+    for i in items { if album_kind(i) != kind { fail BadAlbum { detail: "documents and audio files need an album of their own" } } }
+    let .Some(text) = caption else { return items }
+    let out: Vec<InputMedia> = []
+    for i in move items { out.push(if out.is_empty() { captioned(i, text, parse_mode) } else { i }) }
+    out
+}
+
+priv fn album_kind(m: InputMedia) -> str {
+    match m {
+        .Document(_) => "document",
+        .Audio(_) => "audio",
+        _ => "visual",
+    }
+}
+
+priv fn captioned(move m: InputMedia, text: str, mode: Option<str>) -> InputMedia {
+    match move m {
+        .Photo(x) => { x.caption = .Some(text.clone()); x.parse_mode = mode.clone(); .Photo(x) },
+        .Video(x) => { x.caption = .Some(text.clone()); x.parse_mode = mode.clone(); .Video(x) },
+        .Document(x) => { x.caption = .Some(text.clone()); x.parse_mode = mode.clone(); .Document(x) },
+        .Audio(x) => { x.caption = .Some(text.clone()); x.parse_mode = mode.clone(); .Audio(x) },
+        .Animation(x) => { x.caption = .Some(text.clone()); x.parse_mode = mode.clone(); .Animation(x) },
+        .LivePhoto(x) => { x.caption = .Some(text.clone()); x.parse_mode = mode.clone(); .LivePhoto(x) },
+        .Unknown(x) => .Unknown(x),
+    }
+}

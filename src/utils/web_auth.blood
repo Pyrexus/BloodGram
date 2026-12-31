@@ -1,0 +1,163 @@
+/// Checks that data from a Mini App or the Login Widget was signed by Telegram.
+namespace bloodgram
+
+@derive(std.Eq, std.Show)
+pub enum AuthError {
+    /// The data is not in the form Telegram sends.
+    Malformed { detail: str },
+    /// The data was changed, or belongs to another bot.
+    BadSignature,
+    /// The data is older than allowed, or dated in the future.
+    Expired,
+}
+
+/// What a Mini App passes to its server in `Telegram.WebApp.initData`.
+/// See [WebAppInitData](https://core.telegram.org/bots/webapps#webappinitdata).
+@derive(std.Eq, std.Show)
+pub struct WebAppInitData {
+    pub user: Option<WebAppUser> = .None
+    pub receiver: Option<WebAppUser> = .None
+    pub chat: Option<WebAppChat> = .None
+    pub query_id: Option<str> = .None
+    pub chat_type: Option<str> = .None
+    pub chat_instance: Option<str> = .None
+    pub start_param: Option<str> = .None
+    pub can_send_after: Option<i64> = .None
+    pub auth_date: i64 = 0
+}
+
+/// See [WebAppUser](https://core.telegram.org/bots/webapps#webappuser).
+@derive(std.Json, std.Eq, std.Show)
+pub struct WebAppUser {
+    pub id: i64
+    pub is_bot: bool = false
+    pub first_name: str
+    @std.Json(omit_empty: true) pub last_name: Option<str> = .None
+    @std.Json(omit_empty: true) pub username: Option<str> = .None
+    @std.Json(omit_empty: true) pub language_code: Option<str> = .None
+    pub is_premium: bool = false
+    pub added_to_attachment_menu: bool = false
+    pub allows_write_to_pm: bool = false
+    @std.Json(omit_empty: true) pub photo_url: Option<str> = .None
+}
+
+/// See [WebAppChat](https://core.telegram.org/bots/webapps#webappchat).
+@derive(std.Json, std.Eq, std.Show)
+pub struct WebAppChat {
+    pub id: i64
+    pub type: str
+    pub title: str
+    @std.Json(omit_empty: true) pub username: Option<str> = .None
+    @std.Json(omit_empty: true) pub photo_url: Option<str> = .None
+}
+
+/// How old signed data may be, in seconds.
+pub const DEFAULT_AUTH_AGE: i64 = 86400
+
+/// Checks `init_data` with the bot's token and reads it.
+pub fn check_web_app(token: std.Redacted<str>, init_data: str, max_age: i64 = DEFAULT_AUTH_AGE) -> WebAppInitData needs { std.sys.Clock } fails { AuthError } {
+    let fields = read_query(init_data)?
+    let secret = std.crypto.hmac_sha256(std.bytes.of_str("WebAppData"), std.bytes.of_str(token.expose()))
+    check_hash(fields, secret)?
+    check_age(fields, max_age)?
+    read_init_data(fields)?
+}
+
+/// Checks `init_data` without the token, by Telegram's own signature. For services that work
+/// with Mini Apps of other people's bots.
+pub fn check_web_app_signature(bot_id: i64, init_data: str, max_age: i64 = DEFAULT_AUTH_AGE, test_server: bool = false) -> WebAppInitData needs { std.sys.Clock } fails { AuthError } {
+    let fields = read_query(init_data)?
+    let message = "$bot_id:WebAppData\n${check_string(fields, ["hash", "signature"])}"
+    // Telegram's public keys, from the page on validating data for third-party use.
+    let key_hex = if test_server { "40055058a4ee38156a06562e52eece92a771bcd8346a8c4615cb7376eddf72ec" } else { "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d" }
+    let key: [u8; 32] = [0; 32]
+    let _ = std.enc.hex_decode(key_hex, mut key) catch { std.Malformed { .. } => fail AuthError.BadSignature }
+    let given = field_of(fields, "signature") ?? ""
+    let signature = std.enc.base64_decode_vec_with(std.bytes.of_str(given), .UrlNoPad, .Lenient) catch { std.Malformed { .. } => fail AuthError.BadSignature }
+    if signature.len() != 64 || std.crypto.ed25519_verify_bytes(key, std.bytes.of_str(message), signature) is .Invalid { fail AuthError.BadSignature }
+    check_age(fields, max_age)?
+    read_init_data(fields)?
+}
+
+/// A person who signed in with the [Login Widget](https://core.telegram.org/widgets/login).
+@derive(std.Eq, std.Show)
+pub struct LoginData { pub id: i64, pub first_name: str, pub last_name: Option<str>, pub username: Option<str>, pub photo_url: Option<str>, pub auth_date: i64 }
+
+/// Checks the query string that the Login Widget, or a `login_url` button, adds to your address.
+pub fn check_login(token: std.Redacted<str>, query: str, max_age: i64 = DEFAULT_AUTH_AGE) -> LoginData needs { std.sys.Clock } fails { AuthError } {
+    let fields = read_query(query)?
+    let secret = std.crypto.sha256(std.bytes.of_str(token.expose()))
+    check_hash(fields, secret)?
+    let auth_date = check_age(fields, max_age)?
+    let id = std.num.parse_i64(field_of(fields, "id") ?? "") ?? fail AuthError.Malformed { detail: "id" }
+    LoginData {
+        id,
+        first_name: field_of(fields, "first_name") ?? "",
+        last_name: field_of(fields, "last_name"),
+        username: field_of(fields, "username"),
+        photo_url: field_of(fields, "photo_url"),
+        auth_date,
+    }
+}
+
+priv fn read_query(query: str) -> Vec<(str, str)> fails { AuthError } {
+    let out: Vec<(str, str)> = []
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let eq = part.find("=") ?? fail AuthError.Malformed { detail: "a field without a value" }
+        let key = part[0..eq].clone()
+        let value = ""
+        std.enc.push_percent_decode_form(mut value, part[eq + 1..part.len()]) catch { std.Malformed { .. } => fail AuthError.Malformed { detail: key.clone() } }
+        if field_of(out, key) is .Some(_) { fail AuthError.Malformed { detail: "$key is there twice" } }
+        out.push((key, value))
+    }
+    out
+}
+
+priv fn field_of(fields: Vec<(str, str)>, name: str) -> Option<str> {
+    for f in fields { if f.0 == name { return .Some(f.1.clone()) } }
+    .None
+}
+
+/// The text Telegram signs: `key=value` lines in alphabetical order, without the fields `skip`.
+priv fn check_string(fields: Vec<(str, str)>, skip: Vec<str>) -> str {
+    let lines: Vec<str> = []
+    for f in fields { if !skip.any({ s => s == f.0 }) { lines.push("${f.0}=${f.1}") } }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+priv fn check_hash(fields: Vec<(str, str)>, secret: [u8; 32]) fails { AuthError } {
+    let given = std.enc.hex_decode_vec(field_of(fields, "hash") ?? "") catch { std.Malformed { .. } => fail AuthError.BadSignature }
+    let text = check_string(fields, ["hash"])
+    if given.len() != 32 || !std.crypto.hmac_sha256_verify(secret, std.bytes.of_str(text), given) { fail AuthError.BadSignature }
+}
+
+/// Returns the `auth_date`, if it is recent enough. A minute of clock difference is accepted.
+priv fn check_age(fields: Vec<(str, str)>, max_age: i64) -> i64 needs { std.sys.Clock } fails { AuthError } {
+    let at = std.num.parse_i64(field_of(fields, "auth_date") ?? "") ?? fail AuthError.Malformed { detail: "auth_date" }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if at > now + 60 || at < now - max_age { fail AuthError.Expired }
+    at
+}
+
+priv fn read_init_data(fields: Vec<(str, str)>) -> WebAppInitData fails { AuthError } {
+    let d = WebAppInitData {
+        query_id: field_of(fields, "query_id"),
+        chat_type: field_of(fields, "chat_type"),
+        chat_instance: field_of(fields, "chat_instance"),
+        start_param: field_of(fields, "start_param"),
+    }
+    d.user = json_field<WebAppUser>(fields, "user")?
+    d.receiver = json_field<WebAppUser>(fields, "receiver")?
+    d.chat = json_field<WebAppChat>(fields, "chat")?
+    d.can_send_after = json_field<i64>(fields, "can_send_after")?
+    d.auth_date = json_field<i64>(fields, "auth_date")? ?? 0
+    d
+}
+
+priv fn json_field<T: std.Json>(fields: Vec<(str, str)>, name: str) -> Option<T> fails { AuthError } {
+    let .Some(text) = field_of(fields, name) else { return .None }
+    let value = std.json.decode<T>(text) catch { _ => fail AuthError.Malformed { detail: name.clone() } }
+    .Some(value)
+}

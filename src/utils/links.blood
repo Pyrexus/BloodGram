@@ -1,0 +1,48 @@
+/// `t.me` links, and the payloads that deep links carry to a bot.
+namespace bloodgram
+
+/// A payload that Telegram would not pass on.
+@derive(std.Eq, std.Show)
+pub struct BadPayload { pub detail: str }
+
+/// `https://t.me/<bot>?start=<payload>`, which opens the bot and sends `/start <payload>`.
+/// The payload may hold up to 64 letters, digits, `_` and `-`; see `encode_payload`.
+pub fn start_link(bot_username: str, payload: str) -> str fails { BadPayload } { deep_link(bot_username, "start", payload, 64)? }
+
+/// Lets the user add the bot to a group, where it receives `/start <payload>`.
+pub fn start_group_link(bot_username: str, payload: str) -> str fails { BadPayload } { deep_link(bot_username, "startgroup", payload, 64)? }
+
+/// Opens the bot's Main Mini App with `payload`, up to 512 characters, as its start parameter.
+pub fn start_app_link(bot_username: str, payload: str) -> str fails { BadPayload } { deep_link(bot_username, "startapp", payload, 512)? }
+
+priv fn deep_link(bot: str, kind: str, payload: str, longest: u64) -> str fails { BadPayload } {
+    if payload.len() > longest { fail BadPayload { detail: "${payload.len()} characters, at most $longest are allowed" } }
+    for i in 0..payload.len() {
+        let b = payload.byte(i)
+        let fine = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !fine { fail BadPayload { detail: "only letters, digits, '_' and '-' are allowed; use encode_payload" } }
+    }
+    let name = if bot.starts_with("@") { bot[1..bot.len()].clone() } else { bot.clone() }
+    if payload.is_empty() { "https://t.me/$name?$kind" } else { "https://t.me/$name?$kind=$payload" }
+}
+
+/// Makes any text fit for a deep link; 48 bytes become the 64 characters that `start` allows.
+pub fn encode_payload(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .UrlNoPad) }
+
+/// Reads what `encode_payload` wrote; `.None` if `payload` is something else.
+pub fn decode_payload(payload: str) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(payload), .UrlNoPad) ?? return .None
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    .Some(text)
+}
+
+/// `https://t.me/share/url`, which offers to send `url` with `text` to a chat.
+pub fn share_link(url: str, text: str) -> str {
+    let out = "https://t.me/share/url?url="
+    std.enc.push_percent(mut out, url, .Component)
+    if !text.is_empty() {
+        out.push("&text=")
+        std.enc.push_percent(mut out, text, .Component)
+    }
+    out
+}

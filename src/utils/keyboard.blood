@@ -1,0 +1,143 @@
+/// Builders for the keyboards under messages and in place of the user's own keyboard.
+namespace bloodgram
+
+/// Builds an `InlineKeyboardMarkup`. New buttons join the last row until `row` starts another.
+pub struct InlineKeyboard { rows: Vec<Vec<InlineKeyboardButton>> }
+
+pub fn InlineKeyboard.new() -> InlineKeyboard { InlineKeyboard { rows: [[]] } }
+
+/// Continues the keyboard of a message.
+pub fn InlineKeyboard.from_markup(m: InlineKeyboardMarkup) -> InlineKeyboard { InlineKeyboard { rows: m.inline_keyboard.clone() } }
+
+pub fn InlineKeyboard.button(move k: InlineKeyboard, move b: InlineKeyboardButton) -> InlineKeyboard {
+    push_last(mut k.rows, move b)
+    k
+}
+
+/// A button that sends `data`, up to 64 bytes, back as a callback query. See `pack_callback`.
+pub fn InlineKeyboard.callback(move k: InlineKeyboard, text: str, data: str) -> InlineKeyboard {
+    k.button(InlineKeyboardButton { text: text.clone(), callback_data: .Some(data.clone()) })
+}
+
+pub fn InlineKeyboard.url(move k: InlineKeyboard, text: str, url: str) -> InlineKeyboard {
+    k.button(InlineKeyboardButton { text: text.clone(), url: .Some(url.clone()) })
+}
+
+/// Opens a Mini App. Works in private chats only.
+pub fn InlineKeyboard.web_app(move k: InlineKeyboard, text: str, url: str) -> InlineKeyboard {
+    k.button(InlineKeyboardButton { text: text.clone(), web_app: .Some(WebAppInfo { url: url.clone() }) })
+}
+
+/// Copies `copied` to the user's clipboard.
+pub fn InlineKeyboard.copy_text(move k: InlineKeyboard, text: str, copied: str) -> InlineKeyboard {
+    k.button(InlineKeyboardButton { text: text.clone(), copy_text: .Some(CopyTextButton { text: copied.clone() }) })
+}
+
+/// Lets the user pick a chat and starts an inline query to the bot there.
+pub fn InlineKeyboard.switch_inline(move k: InlineKeyboard, text: str, query: str) -> InlineKeyboard {
+    k.button(InlineKeyboardButton { text: text.clone(), switch_inline_query: .Some(query.clone()) })
+}
+
+pub fn InlineKeyboard.row(move k: InlineKeyboard) -> InlineKeyboard {
+    k.rows.push([])
+    k
+}
+
+/// Deals all buttons out again into rows of the given sizes; the last size is used for the
+/// rows that are left. `adjust([1, 2])` makes one row of one and the rest rows of two.
+pub fn InlineKeyboard.adjust(move k: InlineKeyboard, widths: Vec<u64>) -> InlineKeyboard {
+    let InlineKeyboard { rows } = move k
+    InlineKeyboard { rows: deal(move rows, widths) }
+}
+
+/// Adds the rows of `other` below.
+pub fn InlineKeyboard.append(move k: InlineKeyboard, move other: InlineKeyboard) -> InlineKeyboard {
+    let InlineKeyboard { rows } = move other
+    k.rows.append_move(move rows)
+    k
+}
+
+/// The finished keyboard, without empty rows.
+pub fn InlineKeyboard.markup(move k: InlineKeyboard) -> InlineKeyboardMarkup {
+    let InlineKeyboard { rows } = move k
+    InlineKeyboardMarkup { inline_keyboard: filled(move rows) }
+}
+
+/// Builds a `ReplyKeyboardMarkup`, which is resized to its content unless changed.
+pub struct ReplyKeyboard { rows: Vec<Vec<KeyboardButton>> }
+
+pub fn ReplyKeyboard.new() -> ReplyKeyboard { ReplyKeyboard { rows: [[]] } }
+
+pub fn ReplyKeyboard.from_markup(m: ReplyKeyboardMarkup) -> ReplyKeyboard { ReplyKeyboard { rows: m.keyboard.clone() } }
+
+pub fn ReplyKeyboard.button(move k: ReplyKeyboard, move b: KeyboardButton) -> ReplyKeyboard {
+    push_last(mut k.rows, move b)
+    k
+}
+
+/// A button that sends its own text as a message.
+pub fn ReplyKeyboard.text(move k: ReplyKeyboard, text: str) -> ReplyKeyboard { k.button(KeyboardButton { text: text.clone() }) }
+
+/// Shares the user's phone number.
+pub fn ReplyKeyboard.contact(move k: ReplyKeyboard, text: str) -> ReplyKeyboard {
+    k.button(KeyboardButton { text: text.clone(), request_contact: .Some(true) })
+}
+
+pub fn ReplyKeyboard.location(move k: ReplyKeyboard, text: str) -> ReplyKeyboard {
+    k.button(KeyboardButton { text: text.clone(), request_location: .Some(true) })
+}
+
+pub fn ReplyKeyboard.web_app(move k: ReplyKeyboard, text: str, url: str) -> ReplyKeyboard {
+    k.button(KeyboardButton { text: text.clone(), web_app: .Some(WebAppInfo { url: url.clone() }) })
+}
+
+pub fn ReplyKeyboard.row(move k: ReplyKeyboard) -> ReplyKeyboard {
+    k.rows.push([])
+    k
+}
+
+/// Deals all buttons out again into rows, as `InlineKeyboard.adjust` does.
+pub fn ReplyKeyboard.adjust(move k: ReplyKeyboard, widths: Vec<u64>) -> ReplyKeyboard {
+    let ReplyKeyboard { rows } = move k
+    ReplyKeyboard { rows: deal(move rows, widths) }
+}
+
+pub fn ReplyKeyboard.append(move k: ReplyKeyboard, move other: ReplyKeyboard) -> ReplyKeyboard {
+    let ReplyKeyboard { rows } = move other
+    k.rows.append_move(move rows)
+    k
+}
+
+/// The finished keyboard. Set more of its fields, such as `one_time_keyboard`, on the result.
+pub fn ReplyKeyboard.markup(move k: ReplyKeyboard) -> ReplyKeyboardMarkup {
+    let ReplyKeyboard { rows } = move k
+    ReplyKeyboardMarkup { keyboard: filled(move rows), resize_keyboard: .Some(true) }
+}
+
+priv fn push_last<T>(mut rows: Vec<Vec<T>>, move b: T) {
+    if rows.is_empty() { rows.push([]) }
+    let last = rows.len() - 1
+    rows[last].push(b)
+}
+
+priv fn deal<T>(move rows: Vec<Vec<T>>, widths: Vec<u64>) -> Vec<Vec<T>> {
+    let out: Vec<Vec<T>> = [[]]
+    let row: u64 = 0
+    for r in move rows {
+        for b in move r {
+            let width = if widths.is_empty() { 1 } else { std.num.max(widths[std.num.min(row, widths.len() - 1)], 1) }
+            if out[row].len() >= width {
+                out.push([])
+                row += 1
+            }
+            out[row].push(b)
+        }
+    }
+    out
+}
+
+priv fn filled<T>(move rows: Vec<Vec<T>>) -> Vec<Vec<T>> {
+    let out: Vec<Vec<T>> = []
+    for r in move rows { if !r.is_empty() { out.push(r) } }
+    out
+}
