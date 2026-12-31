@@ -78,3 +78,54 @@ test "media kinds follow the file's attributes" {
     let file = bloodgram.tl.MessageMediaDocumentData { document: .Some(.Document(bloodgram.tl.DocumentData { id: 1, access_hash: 1, file_reference: bloodgram.tl.Blob { data: [] }, date: 1, mime_type: "", size: 1, dc_id: 1, attributes: [.Audio { voice: true, duration: 1 }] })) }
     assert media_kind(bloodgram.tl.MessageData { id: 1, peer_id: .User { user_id: 5 }, date: 1, message: "", media: .Some(.Document(file)) }) == .Some(.Voice)
 }
+
+/// Telegram as a new bot meets it: a login, then one message, then the handler stops the client.
+priv layer BotNetwork: bloodgram.mtproto.Network needs { Diary } {
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { bloodgram.mtproto.CallError } {
+        if ends_with(query, bloodgram.tl.encode(bloodgram.tl.UpdatesGetState {})) { return bloodgram.tl.encode(bloodgram.tl.UpdatesState { pts: 10, qts: 0, date: 1, seq: 0, unread_count: 0 }) }
+        if dc == 2 { fail .Rpc { code: 303, message: "USER_MIGRATE_4" } }
+        let me: bloodgram.tl.User = .User(bloodgram.tl.UserData { bot: true, id: 77, access_hash: .Some(1), bot_info_version: .Some(1) })
+        bloodgram.tl.encode(bloodgram.tl.AuthAuthorization.Authorization { user: me })
+    }
+
+    fn events(wait_ms: u64) -> Vec<bloodgram.mtproto.NetworkEvent> {
+        let news = bloodgram.tl.Updates.Updates { updates: [said("stop", false, 11)], users: [.User(bloodgram.tl.UserData { id: 5, access_hash: .Some(50) })], chats: [], date: 2, seq: 0 }
+        [.Update { dc: 4, body: bloodgram.tl.encode(news) }]
+    }
+
+    fn keys() -> Vec<bloodgram.mtproto.DcKey> { [bloodgram.mtproto.DcKey { dc: 4, auth_key: Vec.filled(256, 1u8) }] }
+    fn close() {}
+}
+
+priv layer StopApp: ClientApp needs { ClientSwitch, Diary } {
+    fn routes() -> Vec<ClientRoute> { [ClientRoute.message("stop", ClientFilter.text("stop"))] }
+
+    fn handle(mut ctx: ClientContext) fails { bloodgram.tl.ApiError, PeerError, TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip } {
+        Diary.note("asked to stop")
+        ClientSwitch.stop()
+    }
+}
+
+test "a new bot logs in, hears a message, stops, and its session is stored" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, BotNetwork, StopApp, NoteFailures } {
+        let s = Session {}
+        serve_client(ClientConfig { name: "bot", app: app_keys(), bot_token: .Some("t") }, mut s)?
+        assert Diary.lines() == ["asked to stop"]
+        let .Some(kept) = Session.load("bot")? else { fail bloodgram.AppError { detail: "nothing was stored" } }
+        assert kept.me == 77
+        assert kept.bot
+        assert kept.dc == 4
+        assert kept.key(4) is .Some(_)
+        assert kept.updates.pts == 11
+        assert kept.peers.len() == 1
+    } }
+}
+
+test "without a session, a token or a person there is no login" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, BotNetwork, StopApp, NoteFailures } {
+        let s = Session {}
+        let refused = try { serve_client(ClientConfig { name: "x", app: app_keys() }, mut s)?; false } catch { LoginError { .. } => true, _ => false }
+        assert refused
+        assert Session.load("x")? is .None
+    } }
+}
