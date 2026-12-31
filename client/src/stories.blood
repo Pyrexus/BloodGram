@@ -1,0 +1,121 @@
+/// Stories.
+namespace bloodgram.client
+
+/// Who may see a story, how long it stays, and what may be done with it.
+pub struct StoryOptions {
+    pub markup: Markup = .Plain
+    pub privacy: Vec<bloodgram.tl.InputPrivacyRule> = [.AllowAll]
+    /// 6, 12, 24 or 48 hours, in seconds.
+    pub period: Option<i32> = .None
+    /// Keeps the story on the profile after it ends.
+    pub pinned: bool = false
+    pub protect: bool = false
+}
+
+/// How many stories the account may still post there.
+pub fn Client.can_post_stories(chat: Who = .Me) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.stories_can_send_story(bloodgram.tl.StoriesCanSendStory { peer: Client.input_peer(chat)? })?.count_remains }
+
+/// The stories in an answer about a posted or changed one.
+priv fn sent_story(u: bloodgram.tl.Updates) -> bloodgram.tl.StoryItem needs { Client } fails { bloodgram.tl.ApiError } {
+    Client.answered(u)
+    if u is .Updates { updates, .. } { for x in updates { if x is .Story { story, .. } { return story.clone() } } }
+    fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no story" }
+}
+
+/// Posts a photo, or with `video` a video.
+pub fn Client.send_story(chat: Who, file: Source, video: bool = false, caption: str = "", s: StoryOptions = StoryOptions {}, info: FileInfo = FileInfo {}) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, TransferError, bloodgram.MarkupError } {
+    let t = read_text(caption, s.markup)?
+    let media = build_media(file, if video { .Video } else { .Photo }, info)?
+    sent_story(bloodgram.tl.Api.stories_send_story(bloodgram.tl.StoriesSendStory {
+        pinned: s.pinned, noforwards: s.protect, peer: Client.input_peer(chat)?, media, caption: .Some(t.text.clone()), entities: t.entities.clone(), privacy_rules: s.privacy.clone(), random_id: random_id()?, period: s.period,
+    })?)?
+}
+
+/// Posts someone's story again, with their name on it.
+pub fn Client.forward_story(to: Who, from: Who, id: i32, s: StoryOptions = StoryOptions {}) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let source = Client.input_peer(from)?
+    sent_story(bloodgram.tl.Api.stories_send_story(bloodgram.tl.StoriesSendStory {
+        pinned: s.pinned, noforwards: s.protect, peer: Client.input_peer(to)?, media: .Story { peer: source.clone(), id }, privacy_rules: s.privacy.clone(), random_id: random_id()?, period: s.period, fwd_from_id: .Some(source), fwd_from_story: .Some(id),
+    })?)?
+}
+
+/// Posts the media of a story as a new one, without the first author's name.
+pub fn Client.copy_story(to: Who, from: Who, id: i32, s: StoryOptions = StoryOptions {}) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    for x in Client.get_stories(from, [id])? {
+        if x is .StoryItem(d) {
+            let media = resend_media(d.media) ?? continue
+            return sent_story(bloodgram.tl.Api.stories_send_story(bloodgram.tl.StoriesSendStory {
+                pinned: s.pinned, noforwards: s.protect, peer: Client.input_peer(to)?, media, caption: d.caption.clone(), entities: d.entities.clone(), privacy_rules: s.privacy.clone(), random_id: random_id()?, period: s.period,
+            })?)?
+        }
+    }
+    fail bloodgram.tl.ApiError.Rpc { code: 400, message: "STORY_ID_INVALID" }
+}
+
+pub fn Client.edit_story_caption(chat: Who, id: i32, caption: str, markup: Markup = .Plain) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let t = read_text(caption, markup)?
+    sent_story(bloodgram.tl.Api.stories_edit_story(bloodgram.tl.StoriesEditStory { peer: Client.input_peer(chat)?, id, caption: .Some(t.text.clone()), entities: t.entities.clone() })?)?
+}
+
+pub fn Client.edit_story_privacy(chat: Who, id: i32, rules: Vec<bloodgram.tl.InputPrivacyRule>) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { sent_story(bloodgram.tl.Api.stories_edit_story(bloodgram.tl.StoriesEditStory { peer: Client.input_peer(chat)?, id, privacy_rules: .Some(rules.clone()) })?)? }
+
+pub fn Client.edit_story_media(chat: Who, id: i32, file: Source, video: bool = false, info: FileInfo = FileInfo {}) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, TransferError } {
+    let media = build_media(file, if video { .Video } else { .Photo }, info)?
+    sent_story(bloodgram.tl.Api.stories_edit_story(bloodgram.tl.StoriesEditStory { peer: Client.input_peer(chat)?, id, media: .Some(media) })?)?
+}
+
+/// Returns the IDs that were deleted.
+pub fn Client.delete_stories(chat: Who, ids: Vec<i32>) -> Vec<i32> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.stories_delete_stories(bloodgram.tl.StoriesDeleteStories { peer: Client.input_peer(chat)?, id: ids.clone() })? }
+
+/// Hides from others, for Premium accounts, which stories were watched: in the last minutes (`past`) and the next ones (`future`).
+pub fn Client.enable_stealth_mode(past: bool = true, future: bool = true) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.stories_activate_stealth_mode(bloodgram.tl.StoriesActivateStealthMode { past, future })?) }
+
+/// The stories of everyone the account follows. Give the `state` of the last answer to get the next ones.
+pub fn Client.get_all_stories(state: Option<str> = .None, hidden: bool = false) -> bloodgram.tl.StoriesAllStories needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.stories_get_all_stories(bloodgram.tl.StoriesGetAllStories { next: state.is_some(), hidden, state: state.clone() })?
+    if r is .AllStories(d) { Client.learn(d.users, d.chats) }
+    r
+}
+
+priv fn read_stories(r: bloodgram.tl.StoriesStories) -> Vec<bloodgram.tl.StoryItem> needs { Client } {
+    Client.learn(r.users, r.chats)
+    r.stories.clone()
+}
+
+/// Stories by ID.
+pub fn Client.get_stories(chat: Who, ids: Vec<i32>) -> Vec<bloodgram.tl.StoryItem> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_stories(bloodgram.tl.Api.stories_get_stories_by_id(bloodgram.tl.StoriesGetStoriesByID { peer: Client.input_peer(chat)?, id: ids.clone() })?) }
+
+/// The stories that can be seen now.
+pub fn Client.get_chat_stories(chat: Who) -> Vec<bloodgram.tl.StoryItem> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.stories_get_peer_stories(bloodgram.tl.StoriesGetPeerStories { peer: Client.input_peer(chat)? })?
+    Client.learn(r.users, r.chats)
+    r.stories.stories.clone()
+}
+
+/// Ended stories of the account or of a channel it runs. `before` is the ID of the last one seen.
+pub fn Client.get_archived_stories(chat: Who = .Me, before: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.StoryItem> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_stories(bloodgram.tl.Api.stories_get_stories_archive(bloodgram.tl.StoriesGetStoriesArchive { peer: Client.input_peer(chat)?, offset_id: before, limit })?) }
+
+/// The stories kept on a profile.
+pub fn Client.get_pinned_stories(chat: Who, before: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.StoryItem> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_stories(bloodgram.tl.Api.stories_get_pinned_stories(bloodgram.tl.StoriesGetPinnedStories { peer: Client.input_peer(chat)?, offset_id: before, limit })?) }
+
+/// Who watched a story and how they reacted.
+pub fn Client.get_story_views(id: i32, chat: Who = .Me, offset: str = "", limit: i32 = 100) -> bloodgram.tl.StoriesStoryViewsList needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.stories_get_story_views_list(bloodgram.tl.StoriesGetStoryViewsList { peer: Client.input_peer(chat)?, id, offset: offset.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+pub fn Client.hide_chat_stories(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.stories_toggle_peer_stories_hidden(bloodgram.tl.StoriesTogglePeerStoriesHidden { peer: Client.input_peer(chat)?, hidden: true })? }
+
+pub fn Client.show_chat_stories(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.stories_toggle_peer_stories_hidden(bloodgram.tl.StoriesTogglePeerStoriesHidden { peer: Client.input_peer(chat)?, hidden: false })? }
+
+/// Keeps stories on the profile after they end.
+pub fn Client.pin_chat_stories(chat: Who, ids: Vec<i32>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.stories_toggle_pinned(bloodgram.tl.StoriesTogglePinned { peer: Client.input_peer(chat)?, id: ids.clone(), pinned: true })? }
+
+pub fn Client.unpin_chat_stories(chat: Who, ids: Vec<i32>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.stories_toggle_pinned(bloodgram.tl.StoriesTogglePinned { peer: Client.input_peer(chat)?, id: ids.clone(), pinned: false })? }
+
+/// Marks the stories up to `up_to` as seen, for the account's own lists.
+pub fn Client.read_chat_stories(chat: Who, up_to: i32) -> Vec<i32> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.stories_read_stories(bloodgram.tl.StoriesReadStories { peer: Client.input_peer(chat)?, max_id: up_to })? }
+
+/// Counts as having watched the stories, also for their author.
+pub fn Client.view_stories(chat: Who, ids: Vec<i32>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.stories_increment_story_views(bloodgram.tl.StoriesIncrementStoryViews { peer: Client.input_peer(chat)?, id: ids.clone() })? }
