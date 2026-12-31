@@ -1,0 +1,38 @@
+namespace bloodgram.client
+
+/// Answers a message as Telegram does in a private chat, after checking its formatting.
+priv layer Private: bloodgram.tl.Api {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let q = bloodgram.tl.decode<bloodgram.tl.MessagesSendMessage>(query.clone()) catch { e => fail bloodgram.tl.ApiError.Decode(e) }
+        if q.message != "bold me" || q.entities.is_none() { fail .Rpc { code: 400, message: "MESSAGE_EMPTY" } }
+        bloodgram.tl.encode(bloodgram.tl.Updates.UpdateShortSentMessage(bloodgram.tl.UpdateShortSentMessageData { out: true, id: 9, pts: 2, pts_count: 1, date: 3 }))
+    }
+}
+
+test "a message is sent with its formatting" {
+    provide { std.sys.Host, Private, Client.Local(1, false, [KnownPeer { id: 5, access_hash: 8, usernames: ["ada"] }]) } {
+        let m = Client.send_message(.Username("@Ada"), "<b>bold</b> <a href=\"tg://user?id=5\">me</a>", Send { markup: .Html })?
+        assert m is .Message(_)
+        assert message_html(m).starts_with("<b>bold</b>")
+        let unknown = try { let _ = Client.send_message(.Id(6), "x")?; false } catch { PeerError.Unknown { id: 6 } => true, _ => false }
+        assert unknown
+    }
+}
+
+test "names are asked for once and then remembered" {
+    let found = bloodgram.tl.ContactsResolvedPeer { peer: .Channel { channel_id: 7 }, users: [], chats: [.ChannelForbidden(bloodgram.tl.ChannelForbiddenData { id: 7, access_hash: 70, title: "t" })] }
+    provide { Script([bloodgram.tl.encode(found)]), Client.Local(1, false, []) } {
+        assert Client.input_channel(.Username("news"))? is .InputChannel { channel_id: 7, access_hash: 70 }
+        assert Client.input_peer(.Id(channel_id(7)))? is .Channel { .. }
+        let wrong = try { let _ = Client.input_user(.Id(channel_id(7)))?; false } catch { PeerError.NotAUser => true, _ => false }
+        assert wrong
+    }
+}
+
+test "history teaches who the senders are" {
+    let answer = bloodgram.tl.MessagesMessages.Messages { messages: [.Empty { id: 1 }], topics: [], chats: [], users: [.User(bloodgram.tl.UserData { id: 50, access_hash: .Some(3) })] }
+    provide { Script([bloodgram.tl.encode(answer)]), Client.Local(1, false, []) } {
+        assert Client.get_chat_history(.Me)?.len() == 1
+        assert Client.known(50) is .Some(_)
+    }
+}

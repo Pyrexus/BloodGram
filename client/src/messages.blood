@@ -1,0 +1,252 @@
+/// Sending, reading and changing messages.
+namespace bloodgram.client
+
+/// The options that all kinds of new messages share.
+pub struct Send {
+    pub markup: Markup = .Plain
+    /// The message to answer.
+    pub reply_to: Option<i32> = .None
+    /// The part of that message to quote.
+    pub quote: Option<str> = .None
+    /// The forum topic to write in.
+    pub topic: Option<i32> = .None
+    pub silent: bool = false
+    /// Forbids forwarding and saving.
+    pub protect: bool = false
+    pub no_preview: bool = false
+    /// Shows the caption or the link preview's text above the media.
+    pub text_first: bool = false
+    pub keyboard: Option<bloodgram.tl.ReplyMarkup> = .None
+    /// Unix time to send at.
+    pub at: Option<i32> = .None
+    /// Writes in the name of a channel or an anonymous group.
+    pub send_as: Option<Who> = .None
+    pub effect: Option<i64> = .None
+    /// Most Stars to pay for the message, where a chat asks for them.
+    pub pay_stars: Option<i64> = .None
+}
+
+priv fn reply_of(o: Send) -> Option<bloodgram.tl.InputReplyTo> {
+    if o.reply_to is .None && o.topic is .None { return .None }
+    .Some(.Message(bloodgram.tl.InputReplyToMessageData { reply_to_msg_id: o.reply_to ?? o.topic ?? 0, top_msg_id: o.topic, quote_text: o.quote.clone() }))
+}
+
+priv fn sender_of(o: Send) -> Option<bloodgram.tl.InputPeer> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    if o.send_as is .Some(w) { .Some(Client.input_peer(w)?) } else { .None }
+}
+
+/// Sends a text and returns the message as it now stands in the chat.
+pub fn Client.send_message(chat: Who, text: str, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let peer = Client.input_peer(chat)?
+    let t = read_text(text, o.markup)?
+    let id = random_id()?
+    let answer = bloodgram.tl.Api.messages_send_message(bloodgram.tl.MessagesSendMessage {
+        no_webpage: o.no_preview, silent: o.silent, noforwards: o.protect, invert_media: o.text_first, peer: peer.clone(), reply_to: reply_of(o), message: t.text.clone(), random_id: id,
+        reply_markup: o.keyboard.clone(), entities: t.entities.clone(), schedule_date: o.at, send_as: sender_of(o)?, effect: o.effect, allow_paid_stars: o.pay_stars,
+    })?
+    first_message(answer, peer, t)?
+}
+
+/// The messages that the answer to a sending query brought.
+priv fn sent_messages(u: bloodgram.tl.Updates) -> Vec<bloodgram.tl.Message> needs { Client } {
+    Client.answered(u)
+    let out: Vec<bloodgram.tl.Message> = []
+    match u {
+        .Updates { updates, .. } | .Combined { updates, .. } => for x in updates { if message_of(x) is .Some(m) { out.push(m) } },
+        .UpdateShort { update, .. } => if message_of(update) is .Some(m) { out.push(m) },
+        _ => {},
+    }
+    out
+}
+
+/// The message in an update about a new, scheduled or edited one.
+pub fn message_of(u: bloodgram.tl.Update) -> Option<bloodgram.tl.Message> {
+    match u {
+        .NewMessage { message, .. } => .Some(message.clone()),
+        .NewChannelMessage { message, .. } => .Some(message.clone()),
+        .NewScheduledMessage { message } => .Some(message.clone()),
+        .EditMessage { message, .. } => .Some(message.clone()),
+        .EditChannelMessage { message, .. } => .Some(message.clone()),
+        _ => .None,
+    }
+}
+
+/// The one message a query sent. In private chats Telegram answers shortly, so the text is filled in here.
+priv fn first_message(u: bloodgram.tl.Updates, to: bloodgram.tl.InputPeer, t: Text) -> bloodgram.tl.Message needs { Client } fails { bloodgram.tl.ApiError } {
+    let found = sent_messages(u)
+    if !found.is_empty() { return found[0].clone() }
+    let .UpdateShortSentMessage(d) = u else { fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no message" } }
+    .Message(bloodgram.tl.MessageData {
+        out: true, id: d.id, from_id: .Some(.User { user_id: Client.me() }), peer_id: plain_peer(to), date: d.date, message: t.text.clone(), media: d.media.clone(),
+        entities: if d.entities is .Some(e) { .Some(e.clone()) } else { t.entities.clone() }, ttl_period: d.ttl_period,
+    })
+}
+
+priv fn plain_peer(p: bloodgram.tl.InputPeer) -> bloodgram.tl.Peer needs { Client } {
+    match p {
+        .Chat { chat_id } => .Chat { chat_id },
+        .User { user_id, .. } | .UserFromMessage { user_id, .. } => .User { user_id },
+        .Channel { channel_id, .. } | .ChannelFromMessage { channel_id, .. } => .Channel { channel_id },
+        .Me | .Empty => .User { user_id: Client.me() },
+    }
+}
+
+/// Changes the text of a message.
+pub fn Client.edit_message_text(chat: Who, id: i32, text: str, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let peer = Client.input_peer(chat)?
+    let t = read_text(text, o.markup)?
+    let answer = bloodgram.tl.Api.messages_edit_message(bloodgram.tl.MessagesEditMessage {
+        no_webpage: o.no_preview, invert_media: o.text_first, peer: peer.clone(), id, message: .Some(t.text.clone()), reply_markup: o.keyboard.clone(), entities: t.entities.clone(), schedule_date: o.at,
+    })?
+    first_message(answer, peer, t)?
+}
+
+/// Changes the text under a photo or another file.
+pub fn Client.edit_message_caption(chat: Who, id: i32, caption: str, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.edit_message_text(chat, id, caption, o)?
+}
+
+/// Changes the buttons under a message; `.None` removes them.
+pub fn Client.edit_message_reply_markup(chat: Who, id: i32, keyboard: Option<bloodgram.tl.ReplyMarkup>) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let peer = Client.input_peer(chat)?
+    let answer = bloodgram.tl.Api.messages_edit_message(bloodgram.tl.MessagesEditMessage { peer: peer.clone(), id, reply_markup: keyboard.clone() })?
+    first_message(answer, peer, Text { text: "", entities: .None })?
+}
+
+/// Deletes messages and returns how many went. `for_all` also takes them from the other side;
+/// in supergroups and channels that is always so.
+pub fn Client.delete_messages(chat: Who, ids: Vec<i32>, for_all: bool = true) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let gone = match Client.input_peer(chat)? {
+        .Channel { channel_id, access_hash } => bloodgram.tl.Api.channels_delete_messages(bloodgram.tl.ChannelsDeleteMessages { channel: .InputChannel { channel_id, access_hash }, id: ids.clone() })?,
+        _ => bloodgram.tl.Api.messages_delete_messages(bloodgram.tl.MessagesDeleteMessages { revoke: for_all, id: ids.clone() })?,
+    }
+    gone.pts_count
+}
+
+/// Forwards messages from the chat `from` to the chat `to`.
+pub fn Client.forward_messages(to: Who, from: Who, ids: Vec<i32>, hide_sender: bool = false, hide_captions: bool = false, o: Send = Send {}) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let numbers: Vec<i64> = []
+    for _ in 0..ids.len() { numbers.push(random_id()?) }
+    sent_messages(bloodgram.tl.Api.messages_forward_messages(bloodgram.tl.MessagesForwardMessages {
+        silent: o.silent, drop_author: hide_sender || hide_captions, drop_media_captions: hide_captions, noforwards: o.protect, from_peer: Client.input_peer(from)?, id: ids.clone(), random_id: numbers,
+        to_peer: Client.input_peer(to)?, top_msg_id: o.topic, reply_to: if o.reply_to is .Some(_) { reply_of(o) } else { .None }, schedule_date: o.at, send_as: sender_of(o)?, effect: o.effect, allow_paid_stars: o.pay_stars,
+    })?)
+}
+
+/// Sends a copy of a message, without a word about where it came from.
+pub fn Client.copy_message(to: Who, from: Who, id: i32, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let sent = Client.forward_messages(to, from, [id], true, false, o)?
+    if sent.is_empty() { fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no message" } }
+    sent[0].clone()
+}
+
+/// Reads the messages out of an answer and remembers whom they mention.
+priv fn read_messages(m: bloodgram.tl.MessagesMessages) -> Vec<bloodgram.tl.Message> needs { Client } {
+    match m {
+        .Messages { messages, users, chats, .. } => {
+            Client.learn(users, chats)
+            messages.clone()
+        },
+        .Slice(d) => {
+            Client.learn(d.users, d.chats)
+            d.messages.clone()
+        },
+        .ChannelMessages(d) => {
+            Client.learn(d.users, d.chats)
+            d.messages.clone()
+        },
+        .NotModified { .. } => [],
+    }
+}
+
+/// How many messages there are in all, of which the answer holds a part.
+priv fn count_messages(m: bloodgram.tl.MessagesMessages) -> i32 {
+    match m {
+        .Messages { messages, .. } => messages.len().to_i32(),
+        .Slice(d) => d.count,
+        .ChannelMessages(d) => d.count,
+        .NotModified { count } => count,
+    }
+}
+
+/// Fetches messages by ID. Those that do not exist come back as `.Empty`.
+pub fn Client.get_messages(chat: Who, ids: Vec<i32>) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let wanted: Vec<bloodgram.tl.InputMessage> = []
+    for id in ids { wanted.push(.ID { id }) }
+    fetch_messages(Client.input_peer(chat)?, wanted)?
+}
+
+priv fn fetch_messages(peer: bloodgram.tl.InputPeer, wanted: Vec<bloodgram.tl.InputMessage>) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    read_messages(match peer {
+        .Channel { channel_id, access_hash } => bloodgram.tl.Api.channels_get_messages(bloodgram.tl.ChannelsGetMessages { channel: .InputChannel { channel_id, access_hash }, id: wanted.clone() })?,
+        _ => bloodgram.tl.Api.messages_get_messages(bloodgram.tl.MessagesGetMessages { id: wanted.clone() })?,
+    })
+}
+
+/// The message that message `id` answers; `.None` if there is none.
+pub fn Client.get_replied_message(chat: Who, id: i32) -> Option<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let found = fetch_messages(Client.input_peer(chat)?, [.ReplyTo { id }])?
+    if found.is_empty() || found[0] is .Empty { .. } { .None } else { .Some(found[0].clone()) }
+}
+
+/// Up to 100 messages of a chat, newest first. For the next ones, give the ID of the last as `before`.
+pub fn Client.get_chat_history(chat: Who, limit: i32 = 100, before: i32 = 0, until_date: i32 = 0) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    read_messages(bloodgram.tl.Api.messages_get_history(bloodgram.tl.MessagesGetHistory { peer: Client.input_peer(chat)?, offset_id: before, offset_date: until_date, add_offset: 0, limit, max_id: 0, min_id: 0, hash: 0 })?)
+}
+
+pub fn Client.get_chat_history_count(chat: Who) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    count_messages(bloodgram.tl.Api.messages_get_history(bloodgram.tl.MessagesGetHistory { peer: Client.input_peer(chat)?, offset_id: 0, offset_date: 0, add_offset: 0, limit: 1, max_id: 0, min_id: 0, hash: 0 })?)
+}
+
+/// What to look for in a chat.
+pub struct Search {
+    pub text: str = ""
+    pub filter: bloodgram.tl.MessagesFilter = .Empty
+    /// Only messages of this sender.
+    pub from: Option<Who> = .None
+    pub topic: Option<i32> = .None
+    pub limit: i32 = 100
+    /// Only messages with a smaller ID, to go on where the last answer ended.
+    pub before: i32 = 0
+    pub min_date: i32 = 0
+    pub max_date: i32 = 0
+}
+
+priv fn search(chat: Who, s: Search, limit: i32) -> bloodgram.tl.MessagesMessages needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_search(bloodgram.tl.MessagesSearch {
+        peer: Client.input_peer(chat)?, q: s.text.clone(), from_id: if s.from is .Some(w) { .Some(Client.input_peer(w)?) } else { .None }, top_msg_id: s.topic, filter: s.filter.clone(),
+        min_date: s.min_date, max_date: s.max_date, offset_id: s.before, add_offset: 0, limit, max_id: 0, min_id: 0, hash: 0,
+    })?
+}
+
+/// Messages of one chat that fit `s`, newest first.
+pub fn Client.search_messages(chat: Who, s: Search = Search {}) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_messages(search(chat, s, s.limit)?) }
+
+pub fn Client.search_messages_count(chat: Who, s: Search = Search {}) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { count_messages(search(chat, s, 1)?) }
+
+/// Marks a chat as read up to message `up_to`, or all of it.
+pub fn Client.read_chat_history(chat: Who, up_to: i32 = 0) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match Client.input_peer(chat)? {
+        .Channel { channel_id, access_hash } => { let _ = bloodgram.tl.Api.channels_read_history(bloodgram.tl.ChannelsReadHistory { channel: .InputChannel { channel_id, access_hash }, max_id: up_to })? },
+        p => { let _ = bloodgram.tl.Api.messages_read_history(bloodgram.tl.MessagesReadHistory { peer: p, max_id: up_to })? },
+    }
+}
+
+/// Pins a message. `both_sides` matters in private chats only.
+pub fn Client.pin_chat_message(chat: Who, id: i32, silent: bool = false, both_sides: bool = true) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_update_pinned_message(bloodgram.tl.MessagesUpdatePinnedMessage { silent, pm_oneside: !both_sides, peer: Client.input_peer(chat)?, id })?)
+}
+
+pub fn Client.unpin_chat_message(chat: Who, id: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_update_pinned_message(bloodgram.tl.MessagesUpdatePinnedMessage { unpin: true, peer: Client.input_peer(chat)?, id })?)
+}
+
+/// Shows "typing" and the like. It vanishes after some seconds, or with the next message.
+pub fn Client.send_chat_action(chat: Who, action: bloodgram.tl.SendMessageAction = .Typing, topic: Option<i32> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.messages_set_typing(bloodgram.tl.MessagesSetTyping { peer: Client.input_peer(chat)?, top_msg_id: topic, action: action.clone() })?
+}
+
+/// Reacts to a message. An empty list takes the reactions back.
+pub fn Client.send_reaction(chat: Who, id: i32, reactions: Vec<bloodgram.tl.Reaction>, big: bool = false) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_send_reaction(bloodgram.tl.MessagesSendReaction { big, add_to_recent: true, peer: Client.input_peer(chat)?, msg_id: id, reaction: .Some(reactions.clone()) })?)
+}
