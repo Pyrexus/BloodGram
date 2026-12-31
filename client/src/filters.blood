@@ -1,0 +1,181 @@
+/// Filters for a client's updates: plain values, combined with `and`, `or` and `not`.
+namespace bloodgram.client
+
+pub enum ClientFilter {
+    Any,
+    /// `/name` and its arguments, which `ctx.command` then holds.
+    Command { names: Vec<str>, prefixes: str },
+    /// Text or caption, data of a button, text of an inline query.
+    Text { how: bloodgram.TextMatch, value: str, ignore_case: bool },
+    Regex(regex.Matcher),
+    /// A pattern that did not compile; starting the client reports it.
+    BadRegex(str),
+    /// Written by someone else.
+    Incoming,
+    /// Written by the account itself, also on its other devices.
+    Outgoing,
+    Private,
+    /// Basic groups and supergroups.
+    Group,
+    /// Broadcast channels.
+    Channel,
+    Chat(Vec<i64>),
+    From(Vec<i64>),
+    /// The message carries any of these.
+    Media(Vec<MediaKind>),
+    Reply,
+    Forwarded,
+    Mentioned,
+    ViaBot,
+    /// Part of an album.
+    Album,
+    Kind(Vec<Kind>),
+    /// A function of your own. It can only read the context.
+    Check(fn(ClientContext) -> bool),
+    Not(ClientFilter),
+    All(Vec<ClientFilter>),
+    OneOf(Vec<ClientFilter>),
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum MediaKind { Photo, Document, Video, VideoNote, Animation, Audio, Voice, Sticker, Contact, Location, Venue, Poll, Dice, Game, Invoice, WebPage, Story, Checklist, PaidMedia, Giveaway, Other }
+
+/// What a message carries; `.None` for a plain text.
+pub fn media_kind(m: bloodgram.tl.MessageData) -> Option<MediaKind> {
+    let media = m.media ?? return .None
+    match media {
+        .Empty => .None,
+        .Photo { .. } => .Some(.Photo),
+        .Document(d) => .Some(document_kind(d)),
+        .Contact { .. } => .Some(.Contact),
+        .Geo { .. } | .GeoLive { .. } => .Some(.Location),
+        .Venue { .. } => .Some(.Venue),
+        .Poll { .. } => .Some(.Poll),
+        .Dice { .. } => .Some(.Dice),
+        .Game { .. } => .Some(.Game),
+        .Invoice(_) => .Some(.Invoice),
+        .WebPage { .. } => .Some(.WebPage),
+        .Story { .. } => .Some(.Story),
+        .PaidMedia { .. } => .Some(.PaidMedia),
+        _ => .Some(.Other),
+    }
+}
+
+priv fn document_kind(d: bloodgram.tl.MessageMediaDocumentData) -> MediaKind {
+    let .Some(.Document(x)) = d.document else { return .Document }
+    let kind: MediaKind = .Document
+    for a in x.attributes {
+        match a {
+            .Sticker { .. } | .CustomEmoji { .. } => return .Sticker,
+            .Animated => return .Animation,
+            .Video(v) => kind = if v.round_message { .VideoNote } else { .Video },
+            .Audio { voice, .. } => kind = if voice { .Voice } else { .Audio },
+            _ => {},
+        }
+    }
+    kind
+}
+
+pub fn ClientFilter.command(name: str) -> ClientFilter { .Command { names: [name.clone()], prefixes: "/" } }
+
+/// Commands with other signs in front, such as `.` or `!`, as accounts of people use them.
+pub fn ClientFilter.commands(names: Vec<str>, prefixes: str = "/") -> ClientFilter { .Command { names: names.clone(), prefixes: prefixes.clone() } }
+
+pub fn ClientFilter.text(value: str) -> ClientFilter { .Text { how: .Equals, value: value.clone(), ignore_case: false } }
+
+pub fn ClientFilter.contains(value: str) -> ClientFilter { .Text { how: .Contains, value: value.clone(), ignore_case: false } }
+
+pub fn ClientFilter.prefix(value: str) -> ClientFilter { .Text { how: .Prefix, value: value.clone(), ignore_case: false } }
+
+/// Matches anywhere in the text; anchor with `^` and `$`.
+pub fn ClientFilter.regex(pattern: str) -> ClientFilter {
+    let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions {})
+    match move compiled {
+        .Ok(m) => .Regex(m),
+        .Err(_) => .BadRegex(pattern.clone()),
+    }
+}
+
+pub fn ClientFilter.media(kind: MediaKind) -> ClientFilter { .Media([kind]) }
+
+pub fn ClientFilter.chat(id: i64) -> ClientFilter { .Chat([id]) }
+
+pub fn ClientFilter.from(id: i64) -> ClientFilter { .From([id]) }
+
+pub fn ClientFilter.and(move a: ClientFilter, move b: ClientFilter) -> ClientFilter { .All([a, b]) }
+
+pub fn ClientFilter.or(move a: ClientFilter, move b: ClientFilter) -> ClientFilter { .OneOf([a, b]) }
+
+pub fn ClientFilter.not(move f: ClientFilter) -> ClientFilter { .Not(f) }
+
+/// Whether the filter takes the update in `ctx`. A command or pattern that matched is left there.
+pub fn ClientFilter.accepts(f: ClientFilter, mut ctx: ClientContext) -> bool {
+    match f {
+        .Any => true,
+        .Command { names, prefixes } => {
+            let c = bloodgram.parse_command(ctx.text(), prefixes) ?? return false
+            if !names.contains(c.name) { return false }
+            ctx.command = .Some(c)
+            true
+        },
+        .Text { how, value, ignore_case } => {
+            let text = if ignore_case { std.text.ascii_lower_str(ctx.text()) } else { ctx.text() }
+            let want = if ignore_case { std.text.ascii_lower_str(value) } else { value.clone() }
+            match how {
+                .Equals => text == want,
+                .Prefix => text.starts_with(want),
+                .Suffix => text.ends_with(want),
+                .Contains => text.contains(want),
+            }
+        },
+        .Regex(m) => {
+            ctx.matches = bloodgram.regex_groups(m, ctx.text()) ?? return false
+            true
+        },
+        .BadRegex(_) => false,
+        .Incoming => if ctx.message() is .Some(m) { !m.out } else { true },
+        .Outgoing => if ctx.message() is .Some(m) { m.out } else { false },
+        .Private => ctx.chat_id() > 0,
+        .Group => ctx.chat_id() < 0 && !in_channel(ctx),
+        .Channel => in_channel(ctx),
+        .Chat(ids) => ids.contains(ctx.chat_id()),
+        .From(ids) => ids.contains(ctx.sender_id()),
+        .Media(kinds) => {
+            let m = ctx.message() ?? return false
+            let kind = media_kind(m) ?? return false
+            kinds.contains(kind)
+        },
+        .Reply => if ctx.message() is .Some(m) { m.reply_to is .Some(.MessageReplyHeader(_)) } else { false },
+        .Forwarded => if ctx.message() is .Some(m) { m.fwd_from is .Some(_) } else { false },
+        .Mentioned => if ctx.message() is .Some(m) { m.mentioned } else { false },
+        .ViaBot => if ctx.message() is .Some(m) { m.via_bot_id is .Some(_) } else { false },
+        .Album => if ctx.message() is .Some(m) { m.grouped_id is .Some(_) } else { false },
+        .Kind(kinds) => kinds.contains(ctx.kind),
+        .Check(ask) => ask(ctx),
+        .Not(inner) => !inner.accepts(mut ctx),
+        .All(fs) => {
+            for x in fs { if !x.accepts(mut ctx) { return false } }
+            true
+        },
+        .OneOf(fs) => {
+            for x in fs { if x.accepts(mut ctx) { return true } }
+            false
+        },
+    }
+}
+
+/// Posts of broadcast channels are marked as such; everything else in a supergroup is not.
+priv fn in_channel(ctx: ClientContext) -> bool { if ctx.message() is .Some(m) { m.post } else { false } }
+
+/// The first pattern in `f` that did not compile.
+priv fn bad_pattern(f: ClientFilter) -> Option<str> {
+    match f {
+        .BadRegex(p) => .Some(p.clone()),
+        .Not(x) => bad_pattern(x),
+        .All(xs) | .OneOf(xs) => {
+            for x in xs { if bad_pattern(x) is .Some(p) { return .Some(p) } }
+            .None
+        },
+        _ => .None,
+    }
+}

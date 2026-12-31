@@ -1,0 +1,217 @@
+/// How an update of the client finds its handler. It works as in the bot framework: routes are data,
+/// and one function handles what they take.
+namespace bloodgram.client
+
+/// What you write for a client: its routes and the handler for the updates they take.
+pub shareable service ClientApp {
+    /// Called once, at the start. The first route that accepts an update takes it.
+    fn routes() -> Vec<ClientRoute>;
+    /// `ctx.route` names the route that took the update.
+    fn handle(mut ctx: ClientContext) fails { bloodgram.tl.ApiError, PeerError, TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip };
+}
+
+/// Moments around the handlers. The default, `ClientHooks.None`, only prints errors to stderr.
+pub shareable service ClientHooks default ClientHooks.None {
+    /// Sees every update first. `false` drops it.
+    fn before(mut ctx: ClientContext) -> bool;
+    fn after(ctx: ClientContext, handled: bool);
+    /// A handler failed, or missed updates could not be fetched; then `ctx.route` is `""`.
+    fn failed(ctx: ClientContext, why: str);
+}
+
+pub layer ClientHooks.None: ClientHooks needs { std.sys.Stdio } {
+    fn before(mut ctx: ClientContext) -> bool { true }
+    fn after(ctx: ClientContext, handled: bool) {}
+    fn failed(ctx: ClientContext, why: str) { std.sys.Stdio.eprintln("bloodgram: route '${ctx.route}' failed: $why") }
+}
+
+/// The kinds of updates that routes can wait for.
+@derive(std.Eq, std.Show, Copy)
+pub enum Kind {
+    Message, EditedMessage, DeletedMessages, CallbackQuery, InlineQuery, ChosenInlineResult, ChatMember, ChatJoinRequest, MessageReaction, MessageReactionCount,
+    Poll, PollVote, PreCheckoutQuery, ShippingQuery, UserStatus, Typing, Story, ChatBoost, BusinessConnection, BusinessMessage, EditedBusinessMessage,
+    DeletedBusinessMessages, PurchasedPaidMedia, ManagedBot, GuestMessage, BotStopped, WidgetQuery,
+    /// Anything else in Telegram's schema.
+    Other,
+}
+
+/// The kind of an update.
+pub fn kind_of(u: bloodgram.tl.Update) -> Kind {
+    match u {
+        .NewMessage { .. } | .NewChannelMessage { .. } => .Message,
+        .EditMessage { .. } | .EditChannelMessage { .. } => .EditedMessage,
+        .DeleteMessages { .. } | .DeleteChannelMessages { .. } => .DeletedMessages,
+        .BotCallbackQuery(_) | .InlineBotCallbackQuery { .. } | .BusinessBotCallbackQuery(_) | .EphemeralBotCallbackQuery(_) => .CallbackQuery,
+        .BotInlineQuery { .. } => .InlineQuery,
+        .BotInlineSend { .. } => .ChosenInlineResult,
+        .ChatParticipant(_) | .ChannelParticipant(_) => .ChatMember,
+        .BotChatInviteRequester(_) | .PendingJoinRequests { .. } => .ChatJoinRequest,
+        .BotMessageReaction(_) => .MessageReaction,
+        .BotMessageReactions { .. } | .MessageReactions { .. } => .MessageReactionCount,
+        .MessagePoll { .. } => .Poll,
+        .MessagePollVote { .. } => .PollVote,
+        .BotPrecheckoutQuery(_) => .PreCheckoutQuery,
+        .BotShippingQuery { .. } => .ShippingQuery,
+        .UserStatus { .. } => .UserStatus,
+        .UserTyping { .. } | .ChatUserTyping { .. } | .ChannelUserTyping { .. } => .Typing,
+        .Story { .. } => .Story,
+        .BotChatBoost { .. } => .ChatBoost,
+        .BotBusinessConnect { .. } => .BusinessConnection,
+        .BotNewBusinessMessage { .. } => .BusinessMessage,
+        .BotEditBusinessMessage { .. } => .EditedBusinessMessage,
+        .BotDeleteBusinessMessage { .. } => .DeletedBusinessMessages,
+        .BotPurchasedPaidMedia { .. } => .PurchasedPaidMedia,
+        .ManagedBot { .. } => .ManagedBot,
+        .BotGuestChatQuery { .. } => .GuestMessage,
+        .BotStopped { .. } => .BotStopped,
+        .BotWidgetQuery(_) | .InlineBotWidgetQuery(_) | .BotWidgetCopyQuery { .. } | .BotProfileWidgetQuery { .. } => .WidgetQuery,
+        _ => .Other,
+    }
+}
+
+/// Sends updates of some kinds that pass a filter to the handler, under a name.
+pub struct ClientRoute {
+    pub name: str
+    /// Empty for all kinds.
+    pub kinds: Vec<Kind>
+    pub filter: ClientFilter
+}
+
+pub fn ClientRoute.on(kind: Kind, name: str, move filter: ClientFilter) -> ClientRoute { ClientRoute { name: name.clone(), kinds: [kind], filter } }
+
+pub fn ClientRoute.message(name: str, move filter: ClientFilter) -> ClientRoute { ClientRoute.on(.Message, name, move filter) }
+
+pub fn ClientRoute.edited_message(name: str, move filter: ClientFilter) -> ClientRoute { ClientRoute.on(.EditedMessage, name, move filter) }
+
+pub fn ClientRoute.callback(name: str, move filter: ClientFilter) -> ClientRoute { ClientRoute.on(.CallbackQuery, name, move filter) }
+
+/// Any update at all, in Telegram's own form.
+pub fn ClientRoute.any(name: str, move filter: ClientFilter) -> ClientRoute { ClientRoute { name: name.clone(), kinds: [], filter } }
+
+/// Puts the routes of one part of a program behind a shared filter.
+pub fn client_guard(shared: ClientFilter, move routes: Vec<ClientRoute>) -> Vec<ClientRoute> {
+    let out: Vec<ClientRoute> = []
+    for r in move routes {
+        let ClientRoute { name, kinds, filter } = move r
+        out.push(ClientRoute { name, kinds, filter: .All([shared.clone(), filter]) })
+    }
+    out
+}
+
+/// What the handler gets.
+pub struct ClientContext {
+    pub update: bloodgram.tl.Update
+    pub kind: Kind
+    /// The name of the route that took the update.
+    pub route: str = ""
+    /// The command that `ClientFilter.command` found.
+    pub command: Option<bloodgram.Command> = .None
+    /// The groups that `ClientFilter.regex` found, the whole match first.
+    pub matches: Vec<str> = []
+}
+
+pub fn ClientContext.new(move update: bloodgram.tl.Update) -> ClientContext {
+    let kind = kind_of(update)
+    ClientContext { update, kind }
+}
+
+/// The message the update brings.
+pub fn ClientContext.message(ctx: ClientContext) -> Option<bloodgram.tl.MessageData> {
+    let found: Option<bloodgram.tl.Message> = match ctx.update {
+        .BotNewBusinessMessage { message, .. } => .Some(message.clone()),
+        .BotEditBusinessMessage { message, .. } => .Some(message.clone()),
+        .BotGuestChatQuery { message, .. } => .Some(message.clone()),
+        u => message_of(u),
+    }
+    if found is .Some(.Message(d)) { .Some(d.clone()) } else { .None }
+}
+
+/// The Bot API ID of the chat the update is about; 0 if it is about none.
+pub fn ClientContext.chat_id(ctx: ClientContext) -> i64 {
+    match ctx.update {
+        .NewMessage { message, .. } => message_chat(message),
+        .NewChannelMessage { message, .. } => message_chat(message),
+        .EditMessage { message, .. } => message_chat(message),
+        .EditChannelMessage { message, .. } => message_chat(message),
+        .BotNewBusinessMessage { message, .. } => message_chat(message),
+        .BotEditBusinessMessage { message, .. } => message_chat(message),
+        .BotGuestChatQuery { message, .. } => message_chat(message),
+        .BotCallbackQuery(d) => peer_id(d.peer),
+        .DeleteChannelMessages { channel_id: id, .. } => channel_id(id),
+        .ChatParticipant(d) => group_id(d.chat_id),
+        .ChannelParticipant(d) => channel_id(d.channel_id),
+        .BotChatInviteRequester(d) => peer_id(d.peer),
+        .BotMessageReaction(d) => peer_id(d.peer),
+        .BotMessageReactions { peer, .. } => peer_id(peer),
+        .MessageReactions { peer, .. } => peer_id(peer),
+        .Story { peer, .. } => peer_id(peer),
+        .UserTyping { user_id, .. } => user_id,
+        .ChatUserTyping { chat_id, .. } => group_id(chat_id),
+        .ChannelUserTyping { channel_id: id, .. } => channel_id(id),
+        _ => 0,
+    }
+}
+
+priv fn message_chat(m: bloodgram.tl.Message) -> i64 {
+    match m {
+        .Message(d) => peer_id(d.peer_id),
+        .Service(d) => peer_id(d.peer_id),
+        .Empty { .. } => 0,
+    }
+}
+
+/// The Bot API ID of whoever caused the update: a user, or a channel that writes in its own name. 0 if unknown.
+pub fn ClientContext.sender_id(ctx: ClientContext) -> i64 {
+    match ctx.update {
+        .BotCallbackQuery(d) => d.user_id,
+        .InlineBotCallbackQuery { user_id, .. } => user_id,
+        .BotInlineQuery { user_id, .. } => user_id,
+        .BotInlineSend { user_id, .. } => user_id,
+        .BotPrecheckoutQuery(d) => d.user_id,
+        .BotShippingQuery { user_id, .. } => user_id,
+        .UserStatus { user_id, .. } => user_id,
+        .UserTyping { user_id, .. } => user_id,
+        .ChatParticipant(d) => d.actor_id,
+        .ChannelParticipant(d) => d.actor_id,
+        .BotChatInviteRequester(d) => d.user_id,
+        .BotMessageReaction(d) => peer_id(d.actor),
+        .BotStopped { user_id, .. } => user_id,
+        .BotPurchasedPaidMedia { user_id, .. } => user_id,
+        _ => if ctx.message() is .Some(m) { if m.from_id is .Some(p) { peer_id(p) } else { peer_id(m.peer_id) } } else { 0 },
+    }
+}
+
+/// Text or caption of the message, data of a pressed button, or text of an inline query.
+pub fn ClientContext.text(ctx: ClientContext) -> str {
+    match ctx.update {
+        .BotCallbackQuery(d) => data_text(d.data),
+        .InlineBotCallbackQuery { data, .. } => data_text(data),
+        .BotInlineQuery { query, .. } => query.clone(),
+        .BotInlineSend { query, .. } => query.clone(),
+        _ => if ctx.message() is .Some(m) { m.message.clone() } else { "" },
+    }
+}
+
+priv fn data_text(d: Option<bloodgram.tl.Blob>) -> str { if d is .Some(b) { std.text.from_utf8_lossy(b.data) } else { "" } }
+
+/// Writes to the chat the update came from.
+pub fn ClientContext.answer(ctx: ClientContext, text: str, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_message(.Id(ctx.chat_id()), text, o)?
+}
+
+/// Writes to the chat as an answer to the message, in its forum topic if it has one.
+pub fn ClientContext.reply(ctx: ClientContext, text: str, markup: Markup = .Plain) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let id: Option<i32> = if ctx.message() is .Some(m) { .Some(m.id) } else { .None }
+    Client.send_message(.Id(ctx.chat_id()), text, Send { markup, reply_to: id })?
+}
+
+/// Ends the loading sign of the pressed button, and shows `text` if there is one.
+pub fn ClientContext.answer_callback(ctx: ClientContext, text: Option<str> = .None, alert: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let id: i64 = match ctx.update {
+        .BotCallbackQuery(d) => d.query_id,
+        .InlineBotCallbackQuery { query_id, .. } => query_id,
+        .BusinessBotCallbackQuery(d) => d.query_id,
+        _ => return,
+    }
+    Client.answer_callback_query(id, text, alert)?
+}
