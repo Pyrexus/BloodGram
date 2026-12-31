@@ -42,6 +42,9 @@ pub shareable service Network {
     fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { CallError };
     /// What happened since the last time; waits up to `wait_ms` if there is nothing yet.
     fn events(wait_ms: u64) -> Vec<NetworkEvent>;
+    /// Makes a data center known that is not built in, such as a content server. An older entry for
+    /// the same number is replaced; a connection that is already open stays as it is.
+    fn add_center(center: ExtraDcConfig) {}
     /// The keys in use, to save them.
     fn keys() -> Vec<DcKey>;
     /// Ends all connections. Waiting calls fail with `Closed`.

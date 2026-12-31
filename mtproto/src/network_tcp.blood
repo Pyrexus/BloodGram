@@ -1414,6 +1414,7 @@ priv fn make_network_tcp_state(
         keys_store: std.sync.Shared.new_mutex(move copied),
         workers: std.sync.Shared.new_mutex<Vec<DcWorkerHandle>>([]),
         hub_tx: move hub_tx,
+        added: std.sync.Shared.new_mutex<Vec<ExtraDcConfig>>([]),
         gate: std.sync.Shared.new_mutex<bool>(false),
         hub: std.sync.Shared.new_mutex(move hubs),
     })
@@ -1448,6 +1449,8 @@ priv struct NetworkTcpState {
     keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>
     workers: std.sync.Shared<std.sync.Mutex<Vec<DcWorkerHandle>>>
     hub_tx: std.sync.Sink<DcWorkerArgs>
+    /// Data centers that became known on the way.
+    added: std.sync.Shared<std.sync.Mutex<Vec<ExtraDcConfig>>>
     /// Held while a worker is looked up or started.
     gate: std.sync.Shared<std.sync.Mutex<bool>>
     /// The hub's thread, until somebody has waited for its end.
@@ -1455,10 +1458,11 @@ priv struct NetworkTcpState {
 }
 
 priv fn drop_network_tcp_state(move st: NetworkTcpState) {
-    let NetworkTcpState { closed, event_q, event_notify_ch, event_notify_tx, keys_store, workers, hub_tx, hub, gate, .. } = move st
+    let NetworkTcpState { closed, event_q, event_notify_ch, event_notify_tx, keys_store, workers, hub_tx, hub, gate, added, .. } = move st
     event_notify_tx.release()
     event_notify_ch.release()
     hub_tx.release()
+    added.release_mutex()
     gate.release_mutex()
     hub.release_mutex_with(|move hs| { hs.drain_with(|move t| { t.join() }) })
     workers.release_mutex_with(|move ws| {
@@ -1506,8 +1510,10 @@ priv fn network_tcp_call_impl(
     query: Vec<u8>,
 ) -> Vec<u8> needs { std.sys.Clock } fails { CallError } {
     let (cfg, closed, workers, event_q, event_notify_tx, keys_store, hub_tx, gate) = state.with(|st| {
+        let cfg = st.cfg.clone()
+        for c in st.added.with_mutex(|mut a| a.clone()) { cfg.extra_dcs.push(c.clone()) }
         (
-            st.cfg.clone(),
+            cfg,
             st.closed.share(),
             st.workers.share(),
             st.event_q.share(),
@@ -1633,6 +1639,16 @@ pub layer Network.Tcp(move started: StartedNetwork): Network needs { std.sys.Clo
             }
             let _ = st.event_notify_ch.recv_timeout(wait_ms * 1_000_000u64)
             st.event_q.with_mutex(|mut q| q.drain())
+        })
+    }
+
+    fn add_center(center: ExtraDcConfig) {
+        own.state.with(|st| {
+            st.added.with_mutex(|mut a| {
+                let rest: Vec<ExtraDcConfig> = [center.clone()]
+                for c in a { if c.dc_id != center.dc_id { rest.push(c.clone()) } }
+                a = rest
+            })
         })
     }
 
