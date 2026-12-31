@@ -2,12 +2,12 @@
 
 ## CURRENT STATE
 
-- **Phase:** 0, planning (no library code allowed until the owner approves)
-- **Work in progress:** repo setup, then research
-- **Active sub-agents:** none (lead agent working alone)
-- **Blockers:** none
-- **Last commit:** none yet
-- **Exact next step:** initialise git, create the public GitHub repo, push this file, then read the Blood docs
+- **Phase:** 0, planning: finished, waiting for owner approval
+- **Work in progress:** none
+- **Active sub-agents:** none (the lead worked alone)
+- **Blockers:** owner approval and the questions at the end of plan.md
+- **Last commit:** the newest commit on `main` (`git log -1`); it contains all planning docs
+- **Exact next step:** after approval, record the owner's answers here, then start phase 1 in plan.md. Write no library code before that
 
 ## LOG
 
@@ -16,7 +16,25 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 
 | ID | Date and time | Agent | Action | Path | Reason | Result | Commit |
 |---|---|---|---|---|---|---|---|
-| T001 | 2026-12-31 15:38 | lead | create | docs/timeline.md | The brief requires the timeline before anything else | done | pending |
-| T002 | 2026-12-31 15:38 | lead | git init, create public repo, push | GitHub: BloodGram | The brief asks for a public repo with docs pushed as we go | PLANNED | pending |
-| T003 | 2026-12-31 15:45 | lead | decision | git config (repo-local) | Commits are public; use the GitHub noreply address so no private email is published | done | pending |
-| T004 | 2026-12-31 15:45 | lead | clone references | ../_bloodgram-lab/src (outside the repo) | Study Blood, aiogram and Kurigram; experiments stay isolated from the repo | in progress; the shallow clone passed 400 s and moved to the background | n/a |
+| T001 | 2026-12-31 15:38 | lead | create | docs/timeline.md | The brief requires the timeline before anything else | done | 666ab50 |
+| T002 | 2026-12-31 15:38 | lead | git init, create public repo, push | GitHub: BloodGram | The brief asks for a public repo with docs pushed as we go | done: https://github.com/Pyrexus/BloodGram (account active in gh) | 666ab50 |
+| T003 | 2026-12-31 15:45 | lead | decision | git config (repo-local) | Commits are public; use the GitHub noreply address so no private email is published | done | 666ab50 |
+| T004 | 2026-12-31 15:45 | lead | clone references | ../_bloodgram-lab/src (outside the repo) | Study Blood, aiogram and Kurigram; experiments stay isolated from the repo | done: blood 8dfe7ac, aiogram 5071b9b, kurigram 3b7d136 | n/a |
+| T005 | 2026-12-31 15:51 | lead | download | ../_bloodgram-lab/dl-win, dl-linux | Need the Blood 0.0.28 toolchains to run experiments | done; both SHA-256 hashes match the release notes | n/a |
+| T006 | 2026-12-31 15:51 | lead | download | ../_bloodgram-lab/tg | Telegram docs, changelog and TL schemas are the source of truth | done: Bot API 10.5, official TL page is layer 225, TDLib is 238 | n/a |
+| T007 | 2026-12-31 15:51 | lead | experiment | ../_bloodgram-lab/exp | Find out whether Blood's VM engine runs on this desktop without Clang | done: yes, 2 to 8 s per run | n/a |
+| T008 | 2026-12-31 16:06 | lead | experiment | mt, gen, misc, net, fast, rec, h1, h2 in ../_bloodgram-lab/exp | Prove what Blood can and cannot do | done: see research.md. Bugs met: BigInt has no modexp; derived JSON refuses recursion; stored handlers with needs are refused | n/a |
+| T009 | 2026-12-31 16:06 | lead | create branch | experiments/phase0 | Native builds need Linux CI; keeps experiment code away from main | done, never merge | branch only |
+| T010 | 2026-12-31 16:06 | lead | test run | GitHub Actions, first run | Native checks | mt, fast, import passed. net failed (socket not closed on every path), misc failed (recursive JSON, untyped literal); gen job was green but its check had not run (store bound to another folder) | branch only |
+| T011 | 2026-12-31 16:06 | lead | test run | GitHub Actions, second run | Recheck after fixes | net and gen passed. misc is red only because one test needs --engine vm; all 4 of its tests pass on the desktop that way | branch only |
+| T012 | 2026-12-31 16:06 | lead | decision | docs/architecture.md D1 | Blood cannot store service-using handlers | App service with routes as data | this commit |
+| T013 | 2026-12-31 16:06 | lead | decision | docs/architecture.md D4 | Official schema page is 13 layers behind; tdesktop is GPL | use the TDLib schema, layer 238 | this commit |
+| T014 | 2026-12-31 16:06 | lead | decision | docs/plan.md | The owner asked for faster work and fewer tokens | stopped further experiments; untested areas are listed in research.md | this commit |
+| T015 | 2026-12-31 16:06 | lead | create | docs/plan.md | Required by the brief | done | this commit |
+| T016 | 2026-12-31 16:06 | lead | create | docs/architecture.md | Required by the brief | done | this commit |
+| T017 | 2026-12-31 16:06 | lead | create | docs/agents.md | Required by the brief | done | this commit |
+| T018 | 2026-12-31 16:06 | lead | create | docs/parity.md | Required by the brief; generated by script from the sources | done: 194 methods, 426 types, 2,716 TL items, 476 client methods | this commit |
+| T019 | 2026-12-31 16:06 | lead | create | docs/research.md | Required by the brief | done | this commit |
+
+T008 to T019 were logged together at the end of the session, so their times are the logging time.
+"This commit" is the commit titled "docs: complete phase 0 planning documents".
