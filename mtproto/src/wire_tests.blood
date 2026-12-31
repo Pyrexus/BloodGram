@@ -1,0 +1,253 @@
+namespace bloodgram.mtproto
+
+test "wire reader and writer primitives, bytes short/long, and vectors" {
+    let w = TlWriter.new()
+    w.write_i32(-42i32)
+    w.write_u32(0x1234_5678u32)
+    w.write_u64(0x1122_3344_5566_7788u64)
+    let i128: [u8; 16] = [1u8; 16]
+    let i256: [u8; 32] = [2u8; 32]
+    w.write_int128(i128)
+    w.write_int256(i256)
+    // Short bytes (0, 1, 2, 3, 253 bytes)
+    w.write_bytes([])?
+    w.write_bytes([0xabu8])?
+    w.write_bytes([0x01u8, 0x02u8])?
+    w.write_bytes([0x01u8, 0x02u8, 0x03u8])?
+    let b253 = Vec.filled(253, 0x33u8)
+    w.write_bytes(b253)?
+    // Long bytes (>= 254 -> 0xfe + 3-byte LE)
+    let b300 = Vec.filled(300, 0x77u8)
+    w.write_bytes(b300)?
+    // Boxed and bare vectors
+    w.write_vector_u64([10u64, 20u64, 30u64])
+    w.write_bare_vector_u64([40u64, 50u64])
+
+    let raw = w.into_bytes()
+    assert raw.len() % 4 == 0
+
+    let r = TlReader.new(raw)
+    assert r.read_i32()? == -42i32
+    assert r.read_u32()? == 0x1234_5678u32
+    assert r.read_u64()? == 0x1122_3344_5566_7788u64
+    assert r.read_int128()? == i128
+    assert r.read_int256()? == i256
+    assert r.read_bytes()? == Vec.new()
+    assert r.read_bytes()? == [0xabu8].to_vec()
+    assert r.read_bytes()? == [0x01u8, 0x02u8].to_vec()
+    assert r.read_bytes()? == [0x01u8, 0x02u8, 0x03u8].to_vec()
+    assert r.read_bytes()? == b253
+    assert r.read_bytes()? == b300
+    assert r.read_vector_u64()? == [10u64, 20u64, 30u64].to_vec()
+    assert r.read_bare_vector_u64()? == [40u64, 50u64].to_vec()
+    r.expect_eof()?
+}
+
+test "wire handshake types round-trip" {
+    let n1: [u8; 16] = [0x11u8; 16]
+    let n2: [u8; 16] = [0x22u8; 16]
+    let nn: [u8; 32] = [0x33u8; 32]
+    let h1: [u8; 16] = [0x44u8; 16]
+
+    let req = ReqPqMulti { nonce: n1 }
+    assert ReqPqMulti.decode(req.encode())? == req
+
+    let resp = ResPq {
+        nonce: n1,
+        server_nonce: n2,
+        pq: [0x17u8, 0xedu8, 0x48u8, 0x94u8, 0x1au8, 0x08u8, 0xf9u8, 0x81u8].to_vec(),
+        server_public_key_fingerprints: [TELEGRAM_PROD_RSA_FINGERPRINT].to_vec(),
+    }
+    assert ResPq.decode(resp.encode()?)? == resp
+
+    let inner_dc = PqInnerData.Dc {
+        pq: [1u8, 2u8].to_vec(),
+        p: [3u8].to_vec(),
+        q: [4u8].to_vec(),
+        nonce: n1,
+        server_nonce: n2,
+        new_nonce: nn,
+        dc: 2i32,
+    }
+    assert PqInnerData.decode(inner_dc.encode()?)? == inner_dc
+
+    let inner_temp = PqInnerData.TempDc {
+        pq: [1u8, 2u8].to_vec(),
+        p: [3u8].to_vec(),
+        q: [4u8].to_vec(),
+        nonce: n1,
+        server_nonce: n2,
+        new_nonce: nn,
+        dc: 10002i32,
+        expires_in: 86400i32,
+    }
+    assert PqInnerData.decode(inner_temp.encode()?)? == inner_temp
+
+    let rdh = ReqDhParams {
+        nonce: n1,
+        server_nonce: n2,
+        p: [3u8].to_vec(),
+        q: [4u8].to_vec(),
+        public_key_fingerprint: TELEGRAM_TEST_RSA_FINGERPRINT,
+        encrypted_data: Vec.filled(256, 0x5au8),
+    }
+    assert ReqDhParams.decode(rdh.encode()?)? == rdh
+
+    let sdh_ok = ServerDhParams.Ok { nonce: n1, server_nonce: n2, encrypted_answer: Vec.filled(64, 0x99u8) }
+    assert ServerDhParams.decode(sdh_ok.encode()?)? == sdh_ok
+    let sdh_fail = ServerDhParams.Fail { nonce: n1, server_nonce: n2, new_nonce_hash: h1 }
+    assert ServerDhParams.decode(sdh_fail.encode()?)? == sdh_fail
+
+    let sdi = ServerDhInnerData {
+        nonce: n1,
+        server_nonce: n2,
+        g: 3i32,
+        dh_prime: Vec.filled(256, 0xc7u8),
+        g_a: Vec.filled(256, 0x85u8),
+        server_time: 1700000000i32,
+    }
+    assert ServerDhInnerData.decode(sdi.encode()?)? == sdi
+
+    let cdi = ClientDhInnerData { nonce: n1, server_nonce: n2, retry_id: 7u64, g_b: Vec.filled(256, 0x42u8) }
+    let (cdi2, consumed) = ClientDhInnerData.decode_prefix(cdi.encode()?)?
+    assert cdi2 == cdi && consumed == cdi.encode()?.len()
+
+    let scd = SetClientDhParams { nonce: n1, server_nonce: n2, encrypted_data: Vec.filled(320, 0x12u8) }
+    assert SetClientDhParams.decode(scd.encode()?)? == scd
+
+    let ans_ok = SetClientDhParamsAnswer.Ok { nonce: n1, server_nonce: n2, new_nonce_hash1: h1 }
+    assert SetClientDhParamsAnswer.decode(ans_ok.encode())? == ans_ok
+    let ans_retry = SetClientDhParamsAnswer.Retry { nonce: n1, server_nonce: n2, new_nonce_hash2: h1 }
+    assert SetClientDhParamsAnswer.decode(ans_retry.encode())? == ans_retry
+    let ans_fail = SetClientDhParamsAnswer.Fail { nonce: n1, server_nonce: n2, new_nonce_hash3: h1 }
+    assert SetClientDhParamsAnswer.decode(ans_fail.encode())? == ans_fail
+
+    let bind = BindAuthKeyInner {
+        nonce: 1u64,
+        temp_auth_key_id: 2u64,
+        perm_auth_key_id: 3u64,
+        temp_session_id: 4u64,
+        expires_at: 1700086400i32,
+    }
+    assert BindAuthKeyInner.decode(bind.encode())? == bind
+}
+
+test "wire service messages round-trip" {
+    let rr = RpcResult { req_msg_id: 100u64, result: [1u8, 2u8, 3u8, 4u8].to_vec() }
+    assert decode_mtproto_message(rr.encode())? == MtprotoMessage.RpcResult(rr)
+
+    let re = RpcError { error_code: 400i32, error_message: "AUTH_KEY_UNREGISTERED" }
+    assert decode_mtproto_message(re.encode()?)? == MtprotoMessage.RpcError(re)
+
+    assert decode_mtproto_message(RpcDropAnswer.Unknown.encode())? == MtprotoMessage.RpcDropAnswer(RpcDropAnswer.Unknown)
+    assert decode_mtproto_message(RpcDropAnswer.DroppedRunning.encode())? == MtprotoMessage.RpcDropAnswer(RpcDropAnswer.DroppedRunning)
+    let dr = RpcDropAnswer.Dropped { msg_id: 50u64, seq_no: 3u32, bytes: 16u32 }
+    assert decode_mtproto_message(dr.encode())? == MtprotoMessage.RpcDropAnswer(dr)
+
+    let fs = FutureSalts {
+        req_msg_id: 200u64,
+        now: 1700000000i32,
+        salts: [
+            FutureSalt { valid_since: 1700000000i32, valid_until: 1700003600i32, salt: 0xaa55u64 },
+            FutureSalt { valid_since: 1700003600i32, valid_until: 1700007200i32, salt: 0xbb66u64 },
+        ].to_vec(),
+    }
+    assert decode_mtproto_message(fs.encode())? == MtprotoMessage.FutureSalts(fs)
+
+    let pg = Pong { msg_id: 300u64, ping_id: 999u64 }
+    assert decode_mtproto_message(pg.encode())? == MtprotoMessage.Pong(pg)
+
+    let dso = DestroySessionRes.Ok { session_id: 777u64 }
+    assert decode_mtproto_message(dso.encode())? == MtprotoMessage.DestroySessionRes(dso)
+    let dsn = DestroySessionRes.None { session_id: 888u64 }
+    assert decode_mtproto_message(dsn.encode())? == MtprotoMessage.DestroySessionRes(dsn)
+
+    assert decode_mtproto_message(DestroyAuthKeyRes.Ok.encode())? == MtprotoMessage.DestroyAuthKeyRes(DestroyAuthKeyRes.Ok)
+    assert decode_mtproto_message(DestroyAuthKeyRes.None.encode())? == MtprotoMessage.DestroyAuthKeyRes(DestroyAuthKeyRes.None)
+    assert decode_mtproto_message(DestroyAuthKeyRes.Fail.encode())? == MtprotoMessage.DestroyAuthKeyRes(DestroyAuthKeyRes.Fail)
+
+    let nsc = NewSessionCreated { first_msg_id: 4u64, unique_id: 5u64, server_salt: 6u64 }
+    assert decode_mtproto_message(nsc.encode())? == MtprotoMessage.NewSessionCreated(nsc)
+
+    let mc = MsgContainer {
+        messages: [
+            ContainerMessage { msg_id: 10u64, seq_no: 1u32, body: Pong { msg_id: 1u64, ping_id: 2u64 }.encode() },
+            ContainerMessage { msg_id: 14u64, seq_no: 2u32, body: MsgsAck { msg_ids: [1u64].to_vec() }.encode() },
+        ].to_vec(),
+    }
+    assert decode_mtproto_message(mc.encode())? == MtprotoMessage.MsgContainer(mc)
+
+    let gz = GzipPacked { packed_data: [0x1fu8, 0x8bu8, 0x08u8].to_vec() }
+    assert decode_mtproto_message(gz.encode()?)? == MtprotoMessage.GzipPacked(gz)
+
+    let ack = MsgsAck { msg_ids: [10u64, 20u64].to_vec() }
+    assert decode_mtproto_message(ack.encode())? == MtprotoMessage.MsgsAck(ack)
+
+    let bm = BadMsgNotification.BadMsg { bad_msg_id: 12u64, bad_msg_seqno: 1u32, error_code: 16i32 }
+    assert decode_mtproto_message(bm.encode())? == MtprotoMessage.BadMsgNotification(bm)
+    let bs = BadMsgNotification.BadServerSalt { bad_msg_id: 16u64, bad_msg_seqno: 3u32, error_code: 48i32, new_server_salt: 0xdeadbeefu64 }
+    assert decode_mtproto_message(bs.encode())? == MtprotoMessage.BadMsgNotification(bs)
+
+    let mrr = MsgResendReq { msg_ids: [42u64].to_vec() }
+    assert decode_mtproto_message(mrr.encode())? == MtprotoMessage.MsgResendReq(mrr)
+    let msr = MsgsStateReq { msg_ids: [43u64].to_vec() }
+    assert decode_mtproto_message(msr.encode())? == MtprotoMessage.MsgsStateReq(msr)
+    let msi = MsgsStateInfo { req_msg_id: 44u64, info: [0x01u8, 0x04u8].to_vec() }
+    assert decode_mtproto_message(msi.encode()?)? == MtprotoMessage.MsgsStateInfo(msi)
+    let mai = MsgsAllInfo { msg_ids: [45u64].to_vec(), info: [0x02u8].to_vec() }
+    assert decode_mtproto_message(mai.encode()?)? == MtprotoMessage.MsgsAllInfo(mai)
+    let mdi = MsgDetailedInfo.Detailed { msg_id: 1u64, answer_msg_id: 2u64, bytes: 100u32, status: 0i32 }
+    assert decode_mtproto_message(mdi.encode())? == MtprotoMessage.MsgDetailedInfo(mdi)
+    let mndi = MsgDetailedInfo.NewDetailed { answer_msg_id: 3u64, bytes: 200u32, status: 1i32 }
+    assert decode_mtproto_message(mndi.encode())? == MtprotoMessage.MsgDetailedInfo(mndi)
+
+    let hw = HttpWait { max_delay: 100i32, wait_after: 50i32, max_wait: 25000i32 }
+    assert HttpWait.decode(hw.encode())? == hw
+
+    // Unknown API constructor stays Raw
+    let api_raw: Vec<u8> = [0xefu8, 0xbeu8, 0xadu8, 0xdeu8, 0x01u8, 0x02u8, 0x03u8, 0x04u8].to_vec()
+    assert decode_mtproto_message(api_raw)? == MtprotoMessage.Raw(api_raw)
+}
+
+test "wire rejects false vector counts, huge lengths, bad padding, and deep nesting" {
+    // Huge vector count (0x7fffffff) in msgs_ack must fail immediately without allocating
+    let bad_vec: Vec<u8> = []
+    bad_vec.push_u32_le(TL_MSGS_ACK)
+    bad_vec.push_u32_le(TL_VECTOR_ID)
+    bad_vec.push_u32_le(0x7fff_ffffu32)
+    let r_vec = try { let _ = decode_mtproto_message(bad_vec)?; false } catch { WireError.VectorTooLarge { .. } => true, _ => false }
+    assert r_vec
+
+    // Vector count within MAX_TL_VECTOR_LEN (100) but larger than remaining bytes
+    let bad_vec2: Vec<u8> = []
+    bad_vec2.push_u32_le(TL_MSGS_ACK)
+    bad_vec2.push_u32_le(TL_VECTOR_ID)
+    bad_vec2.push_u32_le(100u32)
+    let r_vec2 = try { let _ = decode_mtproto_message(bad_vec2)?; false } catch { WireError.VectorTooLarge { .. } => true, _ => false }
+    assert r_vec2
+
+    // Huge TL bytes length (0xfe + 0xffffff) on 8-byte buffer
+    let bad_len: Vec<u8> = [0xfeu8, 0xffu8, 0xffu8, 0xffu8, 0u8, 0u8, 0u8, 0u8].to_vec()
+    let r_len = try { let r = TlReader.new(bad_len); let _ = r.read_bytes()?; false } catch { WireError.LengthOutOfBounds { .. } => true, _ => false }
+    assert r_len
+
+    // Non-zero padding byte rejected
+    let bad_pad: Vec<u8> = [0x01u8, 0x41u8, 0x00u8, 0x01u8].to_vec()
+    let r_pad = try { let r = TlReader.new(bad_pad); let _ = r.read_bytes()?; false } catch { WireError.NonZeroPadding => true, _ => false }
+    assert r_pad
+
+    // Deep nesting rejected
+    let mc = MsgContainer { messages: [] }.encode()
+    let r_depth = try { let _ = decode_mtproto_message_depth(mc, MAX_TL_DEPTH)?; false } catch { WireError.NestingTooDeep => true, _ => false }
+    assert r_depth
+
+    // Container message claiming more bytes than remaining
+    let bad_c: Vec<u8> = []
+    bad_c.push_u32_le(TL_MSG_CONTAINER)
+    bad_c.push_u32_le(1u32)
+    bad_c.push_u64_le(1u64)
+    bad_c.push_u32_le(0u32)
+    bad_c.push_u32_le(999999u32)
+    let r_c = try { let _ = decode_mtproto_message(bad_c)?; false } catch { WireError.LengthOutOfBounds { .. } => true, _ => false }
+    assert r_c
+}

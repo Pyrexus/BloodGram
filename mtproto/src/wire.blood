@@ -1,0 +1,1418 @@
+namespace bloodgram.mtproto
+
+// TL constructor IDs from td_mtproto.tl
+pub const TL_VECTOR_ID: u32 = 0x1cb5_c415u32
+
+pub const TL_REQ_PQ_MULTI: u32 = 0xbe7e_8ef1u32
+pub const TL_RES_PQ: u32 = 0x0516_2463u32
+pub const TL_P_Q_INNER_DATA_DC: u32 = 0xa9f5_5f95u32
+pub const TL_P_Q_INNER_DATA_TEMP_DC: u32 = 0x56fd_df88u32
+pub const TL_REQ_DH_PARAMS: u32 = 0xd712_e4beu32
+pub const TL_SERVER_DH_PARAMS_OK: u32 = 0xd0e8_075cu32
+pub const TL_SERVER_DH_PARAMS_FAIL: u32 = 0x79cb_045du32
+pub const TL_SERVER_DH_INNER_DATA: u32 = 0xb589_0dbau32
+pub const TL_CLIENT_DH_INNER_DATA: u32 = 0x6643_b654u32
+pub const TL_SET_CLIENT_DH_PARAMS: u32 = 0xf504_5f1fu32
+pub const TL_DH_GEN_OK: u32 = 0x3bcb_f734u32
+pub const TL_DH_GEN_RETRY: u32 = 0x46dc_1fb9u32
+pub const TL_DH_GEN_FAIL: u32 = 0xa69d_ae02u32
+pub const TL_BIND_AUTH_KEY_INNER: u32 = 0x75a3_f765u32
+
+pub const TL_RPC_RESULT: u32 = 0xf35c_6d01u32
+pub const TL_RPC_ERROR: u32 = 0x2144_ca19u32
+pub const TL_RPC_DROP_ANSWER: u32 = 0x58e4_a740u32
+pub const TL_RPC_ANSWER_UNKNOWN: u32 = 0x5e2a_d36eu32
+pub const TL_RPC_ANSWER_DROPPED_RUNNING: u32 = 0xcd78_e586u32
+pub const TL_RPC_ANSWER_DROPPED: u32 = 0xa43a_d8b7u32
+
+pub const TL_GET_FUTURE_SALTS: u32 = 0xb921_bd04u32
+pub const TL_FUTURE_SALT: u32 = 0x0949_d9dcu32
+pub const TL_FUTURE_SALTS: u32 = 0xae50_0895u32
+
+pub const TL_PING: u32 = 0x7abe_77ecu32
+pub const TL_PING_DELAY_DISCONNECT: u32 = 0xf342_7b8cu32
+pub const TL_PONG: u32 = 0x3477_73c5u32
+
+pub const TL_DESTROY_SESSION: u32 = 0xe751_2126u32
+pub const TL_DESTROY_SESSION_OK: u32 = 0xe220_45fcu32
+pub const TL_DESTROY_SESSION_NONE: u32 = 0x62d3_50c9u32
+
+pub const TL_NEW_SESSION_CREATED: u32 = 0x9ec2_0908u32
+pub const TL_MSG_CONTAINER: u32 = 0x73f1_f8dcu32
+pub const TL_MSG_COPY: u32 = 0xe060_46b2u32
+pub const TL_GZIP_PACKED: u32 = 0x3072_cfa1u32
+pub const TL_MSGS_ACK: u32 = 0x62d6_b459u32
+pub const TL_BAD_MSG_NOTIFICATION: u32 = 0xa7ef_f811u32
+pub const TL_BAD_SERVER_SALT: u32 = 0xedab_447bu32
+
+pub const TL_MSG_RESEND_REQ: u32 = 0x7d86_1a08u32
+pub const TL_MSGS_STATE_REQ: u32 = 0xda69_fb52u32
+pub const TL_MSGS_STATE_INFO: u32 = 0x04de_b57du32
+pub const TL_MSGS_ALL_INFO: u32 = 0x8cc0_d131u32
+pub const TL_MSG_DETAILED_INFO: u32 = 0x276d_3ec6u32
+pub const TL_MSG_NEW_DETAILED_INFO: u32 = 0x809d_b6dfu32
+
+pub const TL_DESTROY_AUTH_KEY: u32 = 0xd143_5160u32
+pub const TL_DESTROY_AUTH_KEY_OK: u32 = 0xf660_e1d4u32
+pub const TL_DESTROY_AUTH_KEY_NONE: u32 = 0x0a9f_2259u32
+pub const TL_DESTROY_AUTH_KEY_FAIL: u32 = 0xea10_9b13u32
+
+pub const TL_HTTP_WAIT: u32 = 0x9299_359fu32
+
+/// Maximum TL nesting depth enforced while decoding containers and wrappers.
+pub const MAX_TL_DEPTH: u32 = 16u32
+
+/// Maximum vector element count permitted by `TlReader` to prevent excessive allocation.
+pub const MAX_TL_VECTOR_LEN: u64 = 16384
+
+/// Maximum single TL byte-string length (`2^24 - 1`).
+pub const MAX_TL_BYTES_LEN: u64 = 0x00ff_ffffu64
+
+/// Errors returned by MTProto TL serialization and deserialization.
+@derive(Copy, Eq, Show)
+pub enum WireError {
+    /// Input buffer ended before the expected field could be read.
+    UnexpectedEof,
+    /// Constructor ID did not match the expected TL type.
+    UnexpectedConstructor { got: u32 },
+    /// Trailing unconsumed bytes remained where an exact object was expected.
+    TrailingBytes { remaining: u64 },
+    /// TL byte-string or container length exceeds limits or available input.
+    LengthOutOfBounds { len: u64 },
+    /// TL byte-string padding bytes were non-zero.
+    NonZeroPadding,
+    /// TL vector count exceeds `MAX_TL_VECTOR_LEN` or available input.
+    VectorTooLarge { count: u64 },
+    /// Invalid UTF-8 in a TL `string` field.
+    InvalidUtf8,
+    /// Container or wrapper nesting exceeded `MAX_TL_DEPTH`.
+    NestingTooDeep,
+    /// Output byte-string exceeds `MAX_TL_BYTES_LEN` (`0xffffff`).
+    BytesTooLong { len: u64 },
+}
+
+/// Low-level TL binary writer.
+pub struct TlWriter {
+    priv buf: Vec<u8>
+}
+
+/// Creates an empty `TlWriter`.
+pub fn TlWriter.new() -> TlWriter {
+    TlWriter { buf: [] }
+}
+
+/// Creates a `TlWriter` with pre-allocated capacity.
+pub fn TlWriter.with_capacity(cap: u64) -> TlWriter {
+    TlWriter { buf: Vec.with_capacity(cap) }
+}
+
+/// Returns the written bytes, consuming nothing (clones or exposes view via `as_bytes`).
+pub fn TlWriter.as_bytes(w: TlWriter) -> [u8] {
+    w.buf.view_of()
+}
+
+/// Finishes writing and returns the serialized `Vec<u8>`.
+pub fn TlWriter.into_bytes(w: TlWriter) -> Vec<u8> {
+    w.buf.clone()
+}
+
+/// Writes a 32-bit unsigned integer (little-endian).
+pub fn TlWriter.write_u32(mut w: TlWriter, v: u32) {
+    w.buf.push_u32_le(v)
+}
+
+/// Writes a 32-bit signed integer (little-endian).
+pub fn TlWriter.write_i32(mut w: TlWriter, v: i32) {
+    w.buf.push_u32_le(v.to_u32())
+}
+
+/// Writes a 64-bit unsigned integer (little-endian).
+pub fn TlWriter.write_u64(mut w: TlWriter, v: u64) {
+    w.buf.push_u64_le(v)
+}
+
+/// Writes a 64-bit signed integer (little-endian).
+pub fn TlWriter.write_i64(mut w: TlWriter, v: i64) {
+    w.buf.push_u64_le(v.to_u64())
+}
+
+/// Writes a 128-bit value (`int128`, 16 raw bytes).
+pub fn TlWriter.write_int128(mut w: TlWriter, v: [u8; 16]) {
+    w.buf.push_bytes(v)
+}
+
+/// Writes a 256-bit value (`int256`, 32 raw bytes).
+pub fn TlWriter.write_int256(mut w: TlWriter, v: [u8; 32]) {
+    w.buf.push_bytes(v)
+}
+
+/// Writes raw bytes without length prefix or padding.
+pub fn TlWriter.write_raw(mut w: TlWriter, b: [u8]) {
+    w.buf.push_bytes(b)
+}
+
+/// Writes a TL `bytes` / `string` with 1-byte (`< 254`) or 4-byte (`0xfe` + 3-byte LE) length prefix
+/// and zero padding to a 4-byte boundary.
+pub fn TlWriter.write_bytes(mut w: TlWriter, b: [u8]) fails { WireError } {
+    let l = b.len()
+    if l > MAX_TL_BYTES_LEN { fail WireError.BytesTooLong { len: l } }
+    let hdr_len: u64 = if l <= 253 {
+        w.buf.push(l.to_u8())
+        1
+    } else {
+        w.buf.push(0xfeu8)
+        w.buf.push((l & 0xff).to_u8())
+        w.buf.push(((l >> 8) & 0xff).to_u8())
+        w.buf.push(((l >> 16) & 0xff).to_u8())
+        4
+    }
+    w.buf.push_bytes(b)
+    let rem = (hdr_len + l) % 4
+    if rem != 0 {
+        for _ in 0..(4 - rem) { w.buf.push(0u8) }
+    }
+}
+
+/// Writes a UTF-8 TL `string`.
+pub fn TlWriter.write_str(mut w: TlWriter, s: str) fails { WireError } {
+    w.write_bytes(std.bytes.of_str(s))?
+}
+
+/// Writes a boxed `Vector<long>` (`0x1cb5c415`, count, elements).
+pub fn TlWriter.write_vector_u64(mut w: TlWriter, items: [u64]) {
+    w.write_u32(TL_VECTOR_ID)
+    w.write_u32(items.len().to_u32())
+    for x in items { w.write_u64(x) }
+}
+
+/// Writes a bare `vector<long>` (count, elements).
+pub fn TlWriter.write_bare_vector_u64(mut w: TlWriter, items: [u64]) {
+    w.write_u32(items.len().to_u32())
+    for x in items { w.write_u64(x) }
+}
+
+/// Bounds-checked TL binary reader that never over-allocates on untrusted counts or lengths.
+pub struct TlReader {
+    priv data: Vec<u8>
+    priv pos: u64
+    priv depth: u32
+}
+
+/// Creates a new `TlReader` over `data`.
+pub fn TlReader.new(data: [u8]) -> TlReader {
+    TlReader { data: data.to_vec(), pos: 0, depth: 0u32 }
+}
+
+/// Returns the number of unread bytes remaining.
+pub fn TlReader.remaining(r: TlReader) -> u64 {
+    r.data.len() - r.pos
+}
+
+/// Ensures no trailing bytes remain in the reader.
+pub fn TlReader.expect_eof(r: TlReader) fails { WireError } {
+    let rem = r.remaining()
+    if rem != 0 { fail WireError.TrailingBytes { remaining: rem } }
+}
+
+/// Reads a 32-bit unsigned integer (little-endian).
+pub fn TlReader.read_u32(mut r: TlReader) -> u32 fails { WireError } {
+    if r.remaining() < 4 { fail WireError.UnexpectedEof }
+    let v = std.bytes.load_u32_le(r.data, r.pos)
+    r.pos += 4
+    v
+}
+
+/// Peeks the next 32-bit constructor ID without advancing.
+pub fn TlReader.peek_u32(r: TlReader) -> u32 fails { WireError } {
+    if r.remaining() < 4 { fail WireError.UnexpectedEof }
+    std.bytes.load_u32_le(r.data, r.pos)
+}
+
+priv fn wire_u32_to_i32(v: u32) -> i32 {
+    if v >= 0x8000_0000u32 {
+        let mag = (0u32.wrapping_sub(v)).to_i64()
+        (0i64 - mag).to_i32()
+    } else {
+        v.to_i32()
+    }
+}
+
+/// Reads a 32-bit signed integer (little-endian).
+pub fn TlReader.read_i32(mut r: TlReader) -> i32 fails { WireError } {
+    wire_u32_to_i32(r.read_u32()?)
+}
+
+/// Reads a 64-bit unsigned integer (little-endian).
+pub fn TlReader.read_u64(mut r: TlReader) -> u64 fails { WireError } {
+    if r.remaining() < 8 { fail WireError.UnexpectedEof }
+    let v = std.bytes.load_u64_le(r.data, r.pos)
+    r.pos += 8
+    v
+}
+
+/// Reads a 64-bit signed integer (little-endian).
+pub fn TlReader.read_i64(mut r: TlReader) -> i64 fails { WireError } {
+    r.read_u64()?.to_i64()
+}
+
+/// Reads a 128-bit value (`int128`).
+pub fn TlReader.read_int128(mut r: TlReader) -> [u8; 16] fails { WireError } {
+    if r.remaining() < 16 { fail WireError.UnexpectedEof }
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16 { out[i] = r.data[r.pos + i] }
+    r.pos += 16
+    out
+}
+
+/// Reads a 256-bit value (`int256`).
+pub fn TlReader.read_int256(mut r: TlReader) -> [u8; 32] fails { WireError } {
+    if r.remaining() < 32 { fail WireError.UnexpectedEof }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = r.data[r.pos + i] }
+    r.pos += 32
+    out
+}
+
+/// Reads exactly `n` raw bytes (checking `n <= remaining` before allocating).
+pub fn TlReader.read_raw(mut r: TlReader, n: u64) -> Vec<u8> fails { WireError } {
+    if n > r.remaining() { fail WireError.UnexpectedEof }
+    let out = r.data.view_of()[r.pos..r.pos + n].to_vec()
+    r.pos += n
+    out
+}
+
+/// Reads all remaining unread bytes.
+pub fn TlReader.read_rest(mut r: TlReader) -> Vec<u8> {
+    let out = r.data.view_of()[r.pos..r.data.len()].to_vec()
+    r.pos = r.data.len()
+    out
+}
+
+/// Reads a TL `bytes` / `string` with 1-byte or `0xfe` + 3-byte LE length prefix and verifies
+/// zero padding to a 4-byte boundary. Rejects truncated, oversized, or non-zero-padded inputs.
+pub fn TlReader.read_bytes(mut r: TlReader) -> Vec<u8> fails { WireError } {
+    if r.remaining() < 4 { fail WireError.UnexpectedEof }
+    let first = r.data[r.pos]
+    let hdr_len: u64 = 0
+    let len: u64 = 0
+    if first == 0xffu8 {
+        fail WireError.LengthOutOfBounds { len: 0xffu64 }
+    } else if first == 0xfeu8 {
+        hdr_len = 4
+        len = r.data[r.pos + 1].to_u64()
+            | (r.data[r.pos + 2].to_u64() << 8)
+            | (r.data[r.pos + 3].to_u64() << 16)
+    } else {
+        hdr_len = 1
+        len = first.to_u64()
+    }
+    let rem_pad = (hdr_len + len) % 4
+    let pad = if rem_pad == 0 { 0 } else { 4 - rem_pad }
+    let total = hdr_len + len + pad
+    if total > r.remaining() { fail WireError.LengthOutOfBounds { len } }
+    for i in 0..pad {
+        if r.data[r.pos + hdr_len + len + i] != 0u8 {
+            fail WireError.NonZeroPadding
+        }
+    }
+    let out = r.data.view_of()[r.pos + hdr_len..r.pos + hdr_len + len].to_vec()
+    r.pos += total
+    out
+}
+
+/// Reads a UTF-8 TL `string`.
+pub fn TlReader.read_str(mut r: TlReader) -> str fails { WireError } {
+    let b = r.read_bytes()?
+    try { std.bytes.to_str(b)? } catch { _ => fail WireError.InvalidUtf8 }
+}
+
+/// Reads a vector count, rejecting counts exceeding `MAX_TL_VECTOR_LEN` or what `remaining`
+/// can hold given `min_elem_bytes`.
+pub fn TlReader.read_vector_count(mut r: TlReader, min_elem_bytes: u64) -> u64 fails { WireError } {
+    let count = r.read_u32()?.to_u64()
+    if count > MAX_TL_VECTOR_LEN { fail WireError.VectorTooLarge { count } }
+    if min_elem_bytes > 0 && count > r.remaining() / min_elem_bytes {
+        fail WireError.VectorTooLarge { count }
+    }
+    count
+}
+
+/// Reads a boxed `Vector<long>` (`0x1cb5c415` + count + `u64` elements).
+pub fn TlReader.read_vector_u64(mut r: TlReader) -> Vec<u64> fails { WireError } {
+    let cid = r.read_u32()?
+    if cid != TL_VECTOR_ID { fail WireError.UnexpectedConstructor { got: cid } }
+    r.read_bare_vector_u64()?
+}
+
+/// Reads a bare `vector<long>` (count + `u64` elements).
+pub fn TlReader.read_bare_vector_u64(mut r: TlReader) -> Vec<u64> fails { WireError } {
+    let count = r.read_vector_count(8)?
+    let cap = if count < 1024 { count } else { 1024 }
+    let out: Vec<u64> = Vec.with_capacity(cap)
+    for _ in 0..count {
+        out.push(r.read_u64()?)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Handshake / Auth-key TL types (td_mtproto.tl)
+// ---------------------------------------------------------------------------
+
+/// `req_pq_multi#be7e8ef1 nonce:int128 = ResPQ`
+@derive(Copy, Eq, Show)
+pub struct ReqPqMulti {
+    pub nonce: [u8; 16]
+}
+
+/// `resPQ#05162463 nonce:int128 server_nonce:int128 pq:string server_public_key_fingerprints:Vector<long>`
+@derive(Eq, Show)
+pub struct ResPq {
+    pub nonce: [u8; 16]
+    pub server_nonce: [u8; 16]
+    pub pq: Vec<u8>
+    pub server_public_key_fingerprints: Vec<u64>
+}
+
+/// `p_q_inner_data_dc#a9f55f95` (permanent key) or `p_q_inner_data_temp_dc#56fddf88` (temporary key).
+@derive(Eq, Show)
+pub enum PqInnerData {
+    Dc {
+        pq: Vec<u8>,
+        p: Vec<u8>,
+        q: Vec<u8>,
+        nonce: [u8; 16],
+        server_nonce: [u8; 16],
+        new_nonce: [u8; 32],
+        dc: i32,
+    },
+    TempDc {
+        pq: Vec<u8>,
+        p: Vec<u8>,
+        q: Vec<u8>,
+        nonce: [u8; 16],
+        server_nonce: [u8; 16],
+        new_nonce: [u8; 32],
+        dc: i32,
+        expires_in: i32,
+    },
+}
+
+/// `req_DH_params#d712e4be`
+@derive(Eq, Show)
+pub struct ReqDhParams {
+    pub nonce: [u8; 16]
+    pub server_nonce: [u8; 16]
+    pub p: Vec<u8>
+    pub q: Vec<u8>
+    pub public_key_fingerprint: u64
+    pub encrypted_data: Vec<u8>
+}
+
+/// `server_DH_params_ok#d0e8075c` or `server_DH_params_fail#79cb045d`
+@derive(Eq, Show)
+pub enum ServerDhParams {
+    Ok {
+        nonce: [u8; 16],
+        server_nonce: [u8; 16],
+        encrypted_answer: Vec<u8>,
+    },
+    Fail {
+        nonce: [u8; 16],
+        server_nonce: [u8; 16],
+        new_nonce_hash: [u8; 16],
+    },
+}
+
+/// `server_DH_inner_data#b5890dba`
+@derive(Eq, Show)
+pub struct ServerDhInnerData {
+    pub nonce: [u8; 16]
+    pub server_nonce: [u8; 16]
+    pub g: i32
+    pub dh_prime: Vec<u8>
+    pub g_a: Vec<u8>
+    pub server_time: i32
+}
+
+/// `client_DH_inner_data#6643b654`
+@derive(Eq, Show)
+pub struct ClientDhInnerData {
+    pub nonce: [u8; 16]
+    pub server_nonce: [u8; 16]
+    pub retry_id: u64
+    pub g_b: Vec<u8>
+}
+
+/// `set_client_DH_params#f5045f1f`
+@derive(Eq, Show)
+pub struct SetClientDhParams {
+    pub nonce: [u8; 16]
+    pub server_nonce: [u8; 16]
+    pub encrypted_data: Vec<u8>
+}
+
+/// `dh_gen_ok#3bcbf734`, `dh_gen_retry#46dc1fb9`, `dh_gen_fail#a69dae02`
+@derive(Copy, Eq, Show)
+pub enum SetClientDhParamsAnswer {
+    Ok { nonce: [u8; 16], server_nonce: [u8; 16], new_nonce_hash1: [u8; 16] },
+    Retry { nonce: [u8; 16], server_nonce: [u8; 16], new_nonce_hash2: [u8; 16] },
+    Fail { nonce: [u8; 16], server_nonce: [u8; 16], new_nonce_hash3: [u8; 16] },
+}
+
+/// `bind_auth_key_inner#75a3f765`
+@derive(Copy, Eq, Show)
+pub struct BindAuthKeyInner {
+    pub nonce: u64
+    pub temp_auth_key_id: u64
+    pub perm_auth_key_id: u64
+    pub temp_session_id: u64
+    pub expires_at: i32
+}
+
+// ---------------------------------------------------------------------------
+// Service / Session TL types (td_mtproto.tl)
+// ---------------------------------------------------------------------------
+
+/// `rpc_result#f35c6d01 req_msg_id:long result:Object` (body stays raw TL bytes).
+@derive(Eq, Show)
+pub struct RpcResult {
+    pub req_msg_id: u64
+    pub result: Vec<u8>
+}
+
+/// `rpc_error#2144ca19 error_code:int error_message:string`
+@derive(Eq, Show)
+pub struct RpcError {
+    pub error_code: i32
+    pub error_message: str
+}
+
+/// `rpc_drop_answer#58e4a740 req_msg_id:long`
+@derive(Copy, Eq, Show)
+pub struct RpcDropAnswerReq {
+    pub req_msg_id: u64
+}
+
+/// `RpcDropAnswer` responses.
+@derive(Copy, Eq, Show)
+pub enum RpcDropAnswer {
+    Unknown,
+    DroppedRunning,
+    Dropped { msg_id: u64, seq_no: u32, bytes: u32 },
+}
+
+/// `future_salt#0949d9dc valid_since:int valid_until:int salt:long`
+@derive(Copy, Eq, Show)
+pub struct FutureSalt {
+    pub valid_since: i32
+    pub valid_until: i32
+    pub salt: u64
+}
+
+/// `future_salts#ae500895 req_msg_id:long now:int salts:vector<future_salt>`
+@derive(Eq, Show)
+pub struct FutureSalts {
+    pub req_msg_id: u64
+    pub now: i32
+    pub salts: Vec<FutureSalt>
+}
+
+/// `get_future_salts#b921bd04 num:int`
+@derive(Copy, Eq, Show)
+pub struct GetFutureSalts {
+    pub num: i32
+}
+
+/// `ping#7abe77ec ping_id:long`
+@derive(Copy, Eq, Show)
+pub struct Ping {
+    pub ping_id: u64
+}
+
+/// `ping_delay_disconnect#f3427b8c ping_id:long disconnect_delay:int`
+@derive(Copy, Eq, Show)
+pub struct PingDelayDisconnect {
+    pub ping_id: u64
+    pub disconnect_delay: i32
+}
+
+/// `pong#347773c5 msg_id:long ping_id:long`
+@derive(Copy, Eq, Show)
+pub struct Pong {
+    pub msg_id: u64
+    pub ping_id: u64
+}
+
+/// `destroy_session#e7512126 session_id:long`
+@derive(Copy, Eq, Show)
+pub struct DestroySession {
+    pub session_id: u64
+}
+
+/// `destroy_session_ok#e22045fc` / `destroy_session_none#62d350c9`
+@derive(Copy, Eq, Show)
+pub enum DestroySessionRes {
+    Ok { session_id: u64 },
+    None { session_id: u64 },
+}
+
+/// `destroy_auth_key_ok#f660e1d4` / `destroy_auth_key_none#0a9f2259` / `destroy_auth_key_fail#ea109b13`
+@derive(Copy, Eq, Show)
+pub enum DestroyAuthKeyRes {
+    Ok,
+    None,
+    Fail,
+}
+
+/// `new_session_created#9ec20908 first_msg_id:long unique_id:long server_salt:long`
+@derive(Copy, Eq, Show)
+pub struct NewSessionCreated {
+    pub first_msg_id: u64
+    pub unique_id: u64
+    pub server_salt: u64
+}
+
+/// Bare `message msg_id:long seqno:int bytes:int body:Object` inside `msg_container` / `msg_copy`.
+@derive(Eq, Show)
+pub struct ContainerMessage {
+    pub msg_id: u64
+    pub seq_no: u32
+    pub body: Vec<u8>
+}
+
+/// `msg_container#73f1f8dc messages:vector<%Message>`
+@derive(Eq, Show)
+pub struct MsgContainer {
+    pub messages: Vec<ContainerMessage>
+}
+
+/// `gzip_packed#3072cfa1 packed_data:string`
+@derive(Eq, Show)
+pub struct GzipPacked {
+    pub packed_data: Vec<u8>
+}
+
+/// `msgs_ack#62d6b459 msg_ids:Vector<long>`
+@derive(Eq, Show)
+pub struct MsgsAck {
+    pub msg_ids: Vec<u64>
+}
+
+/// `bad_msg_notification#a7eff811` or `bad_server_salt#edab447b`
+@derive(Copy, Eq, Show)
+pub enum BadMsgNotification {
+    BadMsg { bad_msg_id: u64, bad_msg_seqno: u32, error_code: i32 },
+    BadServerSalt { bad_msg_id: u64, bad_msg_seqno: u32, error_code: i32, new_server_salt: u64 },
+}
+
+/// `msg_resend_req#7d861a08 msg_ids:Vector<long>`
+@derive(Eq, Show)
+pub struct MsgResendReq {
+    pub msg_ids: Vec<u64>
+}
+
+/// `msgs_state_req#da69fb52 msg_ids:Vector<long>`
+@derive(Eq, Show)
+pub struct MsgsStateReq {
+    pub msg_ids: Vec<u64>
+}
+
+/// `msgs_state_info#04deb57d req_msg_id:long info:string`
+@derive(Eq, Show)
+pub struct MsgsStateInfo {
+    pub req_msg_id: u64
+    pub info: Vec<u8>
+}
+
+/// `msgs_all_info#8cc0d131 msg_ids:Vector<long> info:string`
+@derive(Eq, Show)
+pub struct MsgsAllInfo {
+    pub msg_ids: Vec<u64>
+    pub info: Vec<u8>
+}
+
+/// `msg_detailed_info#276d3ec6` or `msg_new_detailed_info#809db6df`
+@derive(Copy, Eq, Show)
+pub enum MsgDetailedInfo {
+    Detailed { msg_id: u64, answer_msg_id: u64, bytes: u32, status: i32 },
+    NewDetailed { answer_msg_id: u64, bytes: u32, status: i32 },
+}
+
+/// `http_wait#9299359f max_delay:int wait_after:int max_wait:int`
+@derive(Copy, Eq, Show)
+pub struct HttpWait {
+    pub max_delay: i32
+    pub wait_after: i32
+    pub max_wait: i32
+}
+
+/// Decoded MTProto service message (unknown/API constructors are returned as `Raw`).
+@derive(Eq, Show)
+pub enum MtprotoMessage {
+    RpcResult(RpcResult),
+    RpcError(RpcError),
+    RpcDropAnswer(RpcDropAnswer),
+    FutureSalts(FutureSalts),
+    Pong(Pong),
+    DestroySessionRes(DestroySessionRes),
+    DestroyAuthKeyRes(DestroyAuthKeyRes),
+    NewSessionCreated(NewSessionCreated),
+    MsgContainer(MsgContainer),
+    MsgCopy(ContainerMessage),
+    GzipPacked(GzipPacked),
+    MsgsAck(MsgsAck),
+    BadMsgNotification(BadMsgNotification),
+    MsgResendReq(MsgResendReq),
+    MsgsStateReq(MsgsStateReq),
+    MsgsStateInfo(MsgsStateInfo),
+    MsgsAllInfo(MsgsAllInfo),
+    MsgDetailedInfo(MsgDetailedInfo),
+    /// Any non-MTProto (API layer) TL object kept as raw bytes.
+    Raw(Vec<u8>),
+}
+
+// ---------------------------------------------------------------------------
+// Encoders & Decoders: Handshake types
+// ---------------------------------------------------------------------------
+
+pub fn ReqPqMulti.encode(m: ReqPqMulti) -> Vec<u8> {
+    let w = TlWriter.with_capacity(20)
+    w.write_u32(TL_REQ_PQ_MULTI)
+    w.write_int128(m.nonce)
+    w.into_bytes()
+}
+
+pub fn ReqPqMulti.decode(data: [u8]) -> ReqPqMulti fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_REQ_PQ_MULTI { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_int128()?
+    r.expect_eof()?
+    ReqPqMulti { nonce }
+}
+
+pub fn ResPq.encode(m: ResPq) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_RES_PQ)
+    w.write_int128(m.nonce)
+    w.write_int128(m.server_nonce)
+    w.write_bytes(m.pq)?
+    w.write_vector_u64(m.server_public_key_fingerprints)
+    w.into_bytes()
+}
+
+pub fn ResPq.decode(data: [u8]) -> ResPq fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_RES_PQ { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let pq = r.read_bytes()?
+    let fps = r.read_vector_u64()?
+    r.expect_eof()?
+    ResPq { nonce, server_nonce, pq, server_public_key_fingerprints: fps }
+}
+
+pub fn PqInnerData.encode(m: PqInnerData) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    match m {
+        PqInnerData.Dc { pq, p, q, nonce, server_nonce, new_nonce, dc } => {
+            w.write_u32(TL_P_Q_INNER_DATA_DC)
+            w.write_bytes(pq)?
+            w.write_bytes(p)?
+            w.write_bytes(q)?
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_int256(new_nonce)
+            w.write_i32(dc)
+        },
+        PqInnerData.TempDc { pq, p, q, nonce, server_nonce, new_nonce, dc, expires_in } => {
+            w.write_u32(TL_P_Q_INNER_DATA_TEMP_DC)
+            w.write_bytes(pq)?
+            w.write_bytes(p)?
+            w.write_bytes(q)?
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_int256(new_nonce)
+            w.write_i32(dc)
+            w.write_i32(expires_in)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn PqInnerData.decode(data: [u8]) -> PqInnerData fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_P_Q_INNER_DATA_DC && cid != TL_P_Q_INNER_DATA_TEMP_DC {
+        fail WireError.UnexpectedConstructor { got: cid }
+    }
+    let pq = r.read_bytes()?
+    let p = r.read_bytes()?
+    let q = r.read_bytes()?
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let new_nonce = r.read_int256()?
+    let dc = r.read_i32()?
+    if cid == TL_P_Q_INNER_DATA_DC {
+        r.expect_eof()?
+        PqInnerData.Dc { pq, p, q, nonce, server_nonce, new_nonce, dc }
+    } else {
+        let expires_in = r.read_i32()?
+        r.expect_eof()?
+        PqInnerData.TempDc { pq, p, q, nonce, server_nonce, new_nonce, dc, expires_in }
+    }
+}
+
+pub fn ReqDhParams.encode(m: ReqDhParams) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_REQ_DH_PARAMS)
+    w.write_int128(m.nonce)
+    w.write_int128(m.server_nonce)
+    w.write_bytes(m.p)?
+    w.write_bytes(m.q)?
+    w.write_u64(m.public_key_fingerprint)
+    w.write_bytes(m.encrypted_data)?
+    w.into_bytes()
+}
+
+pub fn ReqDhParams.decode(data: [u8]) -> ReqDhParams fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_REQ_DH_PARAMS { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let p = r.read_bytes()?
+    let q = r.read_bytes()?
+    let public_key_fingerprint = r.read_u64()?
+    let encrypted_data = r.read_bytes()?
+    r.expect_eof()?
+    ReqDhParams { nonce, server_nonce, p, q, public_key_fingerprint, encrypted_data }
+}
+
+pub fn ServerDhParams.encode(m: ServerDhParams) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    match m {
+        ServerDhParams.Ok { nonce, server_nonce, encrypted_answer } => {
+            w.write_u32(TL_SERVER_DH_PARAMS_OK)
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_bytes(encrypted_answer)?
+        },
+        ServerDhParams.Fail { nonce, server_nonce, new_nonce_hash } => {
+            w.write_u32(TL_SERVER_DH_PARAMS_FAIL)
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_int128(new_nonce_hash)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn ServerDhParams.decode(data: [u8]) -> ServerDhParams fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    match cid {
+        TL_SERVER_DH_PARAMS_OK => {
+            let nonce = r.read_int128()?
+            let server_nonce = r.read_int128()?
+            let encrypted_answer = r.read_bytes()?
+            r.expect_eof()?
+            ServerDhParams.Ok { nonce, server_nonce, encrypted_answer }
+        },
+        TL_SERVER_DH_PARAMS_FAIL => {
+            let nonce = r.read_int128()?
+            let server_nonce = r.read_int128()?
+            let new_nonce_hash = r.read_int128()?
+            r.expect_eof()?
+            ServerDhParams.Fail { nonce, server_nonce, new_nonce_hash }
+        },
+        _ => fail WireError.UnexpectedConstructor { got: cid },
+    }
+}
+
+pub fn ServerDhInnerData.encode(m: ServerDhInnerData) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_SERVER_DH_INNER_DATA)
+    w.write_int128(m.nonce)
+    w.write_int128(m.server_nonce)
+    w.write_i32(m.g)
+    w.write_bytes(m.dh_prime)?
+    w.write_bytes(m.g_a)?
+    w.write_i32(m.server_time)
+    w.into_bytes()
+}
+
+/// Decodes `server_DH_inner_data` from a prefix of `data` (returning `(parsed, consumed_bytes)`),
+/// because in `req_DH_params` the decrypted buffer contains trailing 0..15 padding bytes.
+pub fn ServerDhInnerData.decode_prefix(data: [u8]) -> (ServerDhInnerData, u64) fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_SERVER_DH_INNER_DATA { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let g = r.read_i32()?
+    let dh_prime = r.read_bytes()?
+    let g_a = r.read_bytes()?
+    let server_time = r.read_i32()?
+    (ServerDhInnerData { nonce, server_nonce, g, dh_prime, g_a, server_time }, r.pos)
+}
+
+pub fn ServerDhInnerData.decode(data: [u8]) -> ServerDhInnerData fails { WireError } {
+    let (v, consumed) = ServerDhInnerData.decode_prefix(data)?
+    if consumed != data.len() {
+        fail WireError.TrailingBytes { remaining: data.len() - consumed }
+    }
+    v
+}
+
+pub fn ClientDhInnerData.encode(m: ClientDhInnerData) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_CLIENT_DH_INNER_DATA)
+    w.write_int128(m.nonce)
+    w.write_int128(m.server_nonce)
+    w.write_u64(m.retry_id)
+    w.write_bytes(m.g_b)?
+    w.into_bytes()
+}
+
+pub fn ClientDhInnerData.decode_prefix(data: [u8]) -> (ClientDhInnerData, u64) fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_CLIENT_DH_INNER_DATA { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let retry_id = r.read_u64()?
+    let g_b = r.read_bytes()?
+    (ClientDhInnerData { nonce, server_nonce, retry_id, g_b }, r.pos)
+}
+
+pub fn SetClientDhParams.encode(m: SetClientDhParams) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_SET_CLIENT_DH_PARAMS)
+    w.write_int128(m.nonce)
+    w.write_int128(m.server_nonce)
+    w.write_bytes(m.encrypted_data)?
+    w.into_bytes()
+}
+
+pub fn SetClientDhParams.decode(data: [u8]) -> SetClientDhParams fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_SET_CLIENT_DH_PARAMS { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let encrypted_data = r.read_bytes()?
+    r.expect_eof()?
+    SetClientDhParams { nonce, server_nonce, encrypted_data }
+}
+
+pub fn SetClientDhParamsAnswer.encode(m: SetClientDhParamsAnswer) -> Vec<u8> {
+    let w = TlWriter.with_capacity(52)
+    match m {
+        SetClientDhParamsAnswer.Ok { nonce, server_nonce, new_nonce_hash1 } => {
+            w.write_u32(TL_DH_GEN_OK)
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_int128(new_nonce_hash1)
+        },
+        SetClientDhParamsAnswer.Retry { nonce, server_nonce, new_nonce_hash2 } => {
+            w.write_u32(TL_DH_GEN_RETRY)
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_int128(new_nonce_hash2)
+        },
+        SetClientDhParamsAnswer.Fail { nonce, server_nonce, new_nonce_hash3 } => {
+            w.write_u32(TL_DH_GEN_FAIL)
+            w.write_int128(nonce)
+            w.write_int128(server_nonce)
+            w.write_int128(new_nonce_hash3)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn SetClientDhParamsAnswer.decode(data: [u8]) -> SetClientDhParamsAnswer fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    let nonce = r.read_int128()?
+    let server_nonce = r.read_int128()?
+    let h = r.read_int128()?
+    r.expect_eof()?
+    match cid {
+        TL_DH_GEN_OK => SetClientDhParamsAnswer.Ok { nonce, server_nonce, new_nonce_hash1: h },
+        TL_DH_GEN_RETRY => SetClientDhParamsAnswer.Retry { nonce, server_nonce, new_nonce_hash2: h },
+        TL_DH_GEN_FAIL => SetClientDhParamsAnswer.Fail { nonce, server_nonce, new_nonce_hash3: h },
+        _ => fail WireError.UnexpectedConstructor { got: cid },
+    }
+}
+
+pub fn BindAuthKeyInner.encode(m: BindAuthKeyInner) -> Vec<u8> {
+    let w = TlWriter.with_capacity(40)
+    w.write_u32(TL_BIND_AUTH_KEY_INNER)
+    w.write_u64(m.nonce)
+    w.write_u64(m.temp_auth_key_id)
+    w.write_u64(m.perm_auth_key_id)
+    w.write_u64(m.temp_session_id)
+    w.write_i32(m.expires_at)
+    w.into_bytes()
+}
+
+pub fn BindAuthKeyInner.decode(data: [u8]) -> BindAuthKeyInner fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_BIND_AUTH_KEY_INNER { fail WireError.UnexpectedConstructor { got: cid } }
+    let nonce = r.read_u64()?
+    let temp_auth_key_id = r.read_u64()?
+    let perm_auth_key_id = r.read_u64()?
+    let temp_session_id = r.read_u64()?
+    let expires_at = r.read_i32()?
+    r.expect_eof()?
+    BindAuthKeyInner { nonce, temp_auth_key_id, perm_auth_key_id, temp_session_id, expires_at }
+}
+
+// ---------------------------------------------------------------------------
+// Encoders & Decoders: Service / Session types
+// ---------------------------------------------------------------------------
+
+pub fn RpcResult.encode(m: RpcResult) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12 + m.result.len())
+    w.write_u32(TL_RPC_RESULT)
+    w.write_u64(m.req_msg_id)
+    w.write_raw(m.result)
+    w.into_bytes()
+}
+
+pub fn RpcError.encode(m: RpcError) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_RPC_ERROR)
+    w.write_i32(m.error_code)
+    w.write_str(m.error_message)?
+    w.into_bytes()
+}
+
+pub fn RpcError.decode(data: [u8]) -> RpcError fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_RPC_ERROR { fail WireError.UnexpectedConstructor { got: cid } }
+    let error_code = r.read_i32()?
+    let error_message = r.read_str()?
+    r.expect_eof()?
+    RpcError { error_code, error_message }
+}
+
+pub fn RpcDropAnswerReq.encode(m: RpcDropAnswerReq) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12)
+    w.write_u32(TL_RPC_DROP_ANSWER)
+    w.write_u64(m.req_msg_id)
+    w.into_bytes()
+}
+
+pub fn RpcDropAnswer.encode(m: RpcDropAnswer) -> Vec<u8> {
+    let w = TlWriter.with_capacity(20)
+    match m {
+        RpcDropAnswer.Unknown => w.write_u32(TL_RPC_ANSWER_UNKNOWN),
+        RpcDropAnswer.DroppedRunning => w.write_u32(TL_RPC_ANSWER_DROPPED_RUNNING),
+        RpcDropAnswer.Dropped { msg_id, seq_no, bytes } => {
+            w.write_u32(TL_RPC_ANSWER_DROPPED)
+            w.write_u64(msg_id)
+            w.write_u32(seq_no)
+            w.write_u32(bytes)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn GetFutureSalts.encode(m: GetFutureSalts) -> Vec<u8> {
+    let w = TlWriter.with_capacity(8)
+    w.write_u32(TL_GET_FUTURE_SALTS)
+    w.write_i32(m.num)
+    w.into_bytes()
+}
+
+pub fn FutureSalts.encode(m: FutureSalts) -> Vec<u8> {
+    let w = TlWriter.with_capacity(20 + m.salts.len() * 16)
+    w.write_u32(TL_FUTURE_SALTS)
+    w.write_u64(m.req_msg_id)
+    w.write_i32(m.now)
+    w.write_u32(m.salts.len().to_u32())
+    for s in m.salts {
+        w.write_i32(s.valid_since)
+        w.write_i32(s.valid_until)
+        w.write_u64(s.salt)
+    }
+    w.into_bytes()
+}
+
+pub fn Ping.encode(m: Ping) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12)
+    w.write_u32(TL_PING)
+    w.write_u64(m.ping_id)
+    w.into_bytes()
+}
+
+pub fn PingDelayDisconnect.encode(m: PingDelayDisconnect) -> Vec<u8> {
+    let w = TlWriter.with_capacity(16)
+    w.write_u32(TL_PING_DELAY_DISCONNECT)
+    w.write_u64(m.ping_id)
+    w.write_i32(m.disconnect_delay)
+    w.into_bytes()
+}
+
+pub fn Pong.encode(m: Pong) -> Vec<u8> {
+    let w = TlWriter.with_capacity(20)
+    w.write_u32(TL_PONG)
+    w.write_u64(m.msg_id)
+    w.write_u64(m.ping_id)
+    w.into_bytes()
+}
+
+pub fn DestroySession.encode(m: DestroySession) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12)
+    w.write_u32(TL_DESTROY_SESSION)
+    w.write_u64(m.session_id)
+    w.into_bytes()
+}
+
+pub fn DestroySessionRes.encode(m: DestroySessionRes) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12)
+    match m {
+        DestroySessionRes.Ok { session_id } => {
+            w.write_u32(TL_DESTROY_SESSION_OK)
+            w.write_u64(session_id)
+        },
+        DestroySessionRes.None { session_id } => {
+            w.write_u32(TL_DESTROY_SESSION_NONE)
+            w.write_u64(session_id)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn encode_destroy_auth_key() -> Vec<u8> {
+    let w = TlWriter.with_capacity(4)
+    w.write_u32(TL_DESTROY_AUTH_KEY)
+    w.into_bytes()
+}
+
+pub fn DestroyAuthKeyRes.encode(m: DestroyAuthKeyRes) -> Vec<u8> {
+    let w = TlWriter.with_capacity(4)
+    match m {
+        DestroyAuthKeyRes.Ok => w.write_u32(TL_DESTROY_AUTH_KEY_OK),
+        DestroyAuthKeyRes.None => w.write_u32(TL_DESTROY_AUTH_KEY_NONE),
+        DestroyAuthKeyRes.Fail => w.write_u32(TL_DESTROY_AUTH_KEY_FAIL),
+    }
+    w.into_bytes()
+}
+
+pub fn NewSessionCreated.encode(m: NewSessionCreated) -> Vec<u8> {
+    let w = TlWriter.with_capacity(28)
+    w.write_u32(TL_NEW_SESSION_CREATED)
+    w.write_u64(m.first_msg_id)
+    w.write_u64(m.unique_id)
+    w.write_u64(m.server_salt)
+    w.into_bytes()
+}
+
+pub fn MsgContainer.encode(m: MsgContainer) -> Vec<u8> {
+    let w = TlWriter.new()
+    w.write_u32(TL_MSG_CONTAINER)
+    w.write_u32(m.messages.len().to_u32())
+    for item in m.messages {
+        w.write_u64(item.msg_id)
+        w.write_u32(item.seq_no)
+        w.write_u32(item.body.len().to_u32())
+        w.write_raw(item.body)
+    }
+    w.into_bytes()
+}
+
+pub fn GzipPacked.encode(m: GzipPacked) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_GZIP_PACKED)
+    w.write_bytes(m.packed_data)?
+    w.into_bytes()
+}
+
+pub fn MsgsAck.encode(m: MsgsAck) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12 + m.msg_ids.len() * 8)
+    w.write_u32(TL_MSGS_ACK)
+    w.write_vector_u64(m.msg_ids)
+    w.into_bytes()
+}
+
+pub fn BadMsgNotification.encode(m: BadMsgNotification) -> Vec<u8> {
+    let w = TlWriter.with_capacity(28)
+    match m {
+        BadMsgNotification.BadMsg { bad_msg_id, bad_msg_seqno, error_code } => {
+            w.write_u32(TL_BAD_MSG_NOTIFICATION)
+            w.write_u64(bad_msg_id)
+            w.write_u32(bad_msg_seqno)
+            w.write_i32(error_code)
+        },
+        BadMsgNotification.BadServerSalt { bad_msg_id, bad_msg_seqno, error_code, new_server_salt } => {
+            w.write_u32(TL_BAD_SERVER_SALT)
+            w.write_u64(bad_msg_id)
+            w.write_u32(bad_msg_seqno)
+            w.write_i32(error_code)
+            w.write_u64(new_server_salt)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn MsgResendReq.encode(m: MsgResendReq) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12 + m.msg_ids.len() * 8)
+    w.write_u32(TL_MSG_RESEND_REQ)
+    w.write_vector_u64(m.msg_ids)
+    w.into_bytes()
+}
+
+pub fn MsgsStateReq.encode(m: MsgsStateReq) -> Vec<u8> {
+    let w = TlWriter.with_capacity(12 + m.msg_ids.len() * 8)
+    w.write_u32(TL_MSGS_STATE_REQ)
+    w.write_vector_u64(m.msg_ids)
+    w.into_bytes()
+}
+
+pub fn MsgsStateInfo.encode(m: MsgsStateInfo) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_MSGS_STATE_INFO)
+    w.write_u64(m.req_msg_id)
+    w.write_bytes(m.info)?
+    w.into_bytes()
+}
+
+pub fn MsgsAllInfo.encode(m: MsgsAllInfo) -> Vec<u8> fails { WireError } {
+    let w = TlWriter.new()
+    w.write_u32(TL_MSGS_ALL_INFO)
+    w.write_vector_u64(m.msg_ids)
+    w.write_bytes(m.info)?
+    w.into_bytes()
+}
+
+pub fn MsgDetailedInfo.encode(m: MsgDetailedInfo) -> Vec<u8> {
+    let w = TlWriter.with_capacity(28)
+    match m {
+        MsgDetailedInfo.Detailed { msg_id, answer_msg_id, bytes, status } => {
+            w.write_u32(TL_MSG_DETAILED_INFO)
+            w.write_u64(msg_id)
+            w.write_u64(answer_msg_id)
+            w.write_u32(bytes)
+            w.write_i32(status)
+        },
+        MsgDetailedInfo.NewDetailed { answer_msg_id, bytes, status } => {
+            w.write_u32(TL_MSG_NEW_DETAILED_INFO)
+            w.write_u64(answer_msg_id)
+            w.write_u32(bytes)
+            w.write_i32(status)
+        },
+    }
+    w.into_bytes()
+}
+
+pub fn HttpWait.encode(m: HttpWait) -> Vec<u8> {
+    let w = TlWriter.with_capacity(16)
+    w.write_u32(TL_HTTP_WAIT)
+    w.write_i32(m.max_delay)
+    w.write_i32(m.wait_after)
+    w.write_i32(m.max_wait)
+    w.into_bytes()
+}
+
+pub fn HttpWait.decode(data: [u8]) -> HttpWait fails { WireError } {
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    if cid != TL_HTTP_WAIT { fail WireError.UnexpectedConstructor { got: cid } }
+    let max_delay = r.read_i32()?
+    let wait_after = r.read_i32()?
+    let max_wait = r.read_i32()?
+    r.expect_eof()?
+    HttpWait { max_delay, wait_after, max_wait }
+}
+
+priv fn read_container_message(mut r: TlReader) -> ContainerMessage fails { WireError } {
+    let msg_id = r.read_u64()?
+    let seq_no = r.read_u32()?
+    let bytes = r.read_u32()?.to_u64()
+    if bytes > r.remaining() { fail WireError.LengthOutOfBounds { len: bytes } }
+    let body = r.read_raw(bytes)?
+    ContainerMessage { msg_id, seq_no, body }
+}
+
+/// Decodes an MTProto service message with explicit nesting depth tracking (rejects `depth > MAX_TL_DEPTH`).
+/// Unknown constructor IDs are returned as `MtprotoMessage.Raw(data.to_vec())`.
+pub fn decode_mtproto_message_depth(data: [u8], depth: u32) -> MtprotoMessage fails { WireError } {
+    if depth > MAX_TL_DEPTH { fail WireError.NestingTooDeep }
+    let r = TlReader.new(data)
+    let cid = r.read_u32()?
+    match cid {
+        TL_RPC_RESULT => {
+            let req_msg_id = r.read_u64()?
+            let result = r.read_rest()
+            MtprotoMessage.RpcResult(RpcResult { req_msg_id, result })
+        },
+        TL_RPC_ERROR => {
+            let error_code = r.read_i32()?
+            let error_message = r.read_str()?
+            r.expect_eof()?
+            MtprotoMessage.RpcError(RpcError { error_code, error_message })
+        },
+        TL_RPC_ANSWER_UNKNOWN => {
+            r.expect_eof()?
+            MtprotoMessage.RpcDropAnswer(RpcDropAnswer.Unknown)
+        },
+        TL_RPC_ANSWER_DROPPED_RUNNING => {
+            r.expect_eof()?
+            MtprotoMessage.RpcDropAnswer(RpcDropAnswer.DroppedRunning)
+        },
+        TL_RPC_ANSWER_DROPPED => {
+            let msg_id = r.read_u64()?
+            let seq_no = r.read_u32()?
+            let bytes = r.read_u32()?
+            r.expect_eof()?
+            MtprotoMessage.RpcDropAnswer(RpcDropAnswer.Dropped { msg_id, seq_no, bytes })
+        },
+        TL_FUTURE_SALTS => {
+            let req_msg_id = r.read_u64()?
+            let now = r.read_i32()?
+            let count = r.read_vector_count(16)?
+            let cap = if count < 1024 { count } else { 1024 }
+            let salts: Vec<FutureSalt> = Vec.with_capacity(cap)
+            for _ in 0..count {
+                let valid_since = r.read_i32()?
+                let valid_until = r.read_i32()?
+                let salt = r.read_u64()?
+                salts.push(FutureSalt { valid_since, valid_until, salt })
+            }
+            r.expect_eof()?
+            MtprotoMessage.FutureSalts(FutureSalts { req_msg_id, now, salts })
+        },
+        TL_PONG => {
+            let msg_id = r.read_u64()?
+            let ping_id = r.read_u64()?
+            r.expect_eof()?
+            MtprotoMessage.Pong(Pong { msg_id, ping_id })
+        },
+        TL_DESTROY_SESSION_OK => {
+            let session_id = r.read_u64()?
+            r.expect_eof()?
+            MtprotoMessage.DestroySessionRes(DestroySessionRes.Ok { session_id })
+        },
+        TL_DESTROY_SESSION_NONE => {
+            let session_id = r.read_u64()?
+            r.expect_eof()?
+            MtprotoMessage.DestroySessionRes(DestroySessionRes.None { session_id })
+        },
+        TL_DESTROY_AUTH_KEY_OK => {
+            r.expect_eof()?
+            MtprotoMessage.DestroyAuthKeyRes(DestroyAuthKeyRes.Ok)
+        },
+        TL_DESTROY_AUTH_KEY_NONE => {
+            r.expect_eof()?
+            MtprotoMessage.DestroyAuthKeyRes(DestroyAuthKeyRes.None)
+        },
+        TL_DESTROY_AUTH_KEY_FAIL => {
+            r.expect_eof()?
+            MtprotoMessage.DestroyAuthKeyRes(DestroyAuthKeyRes.Fail)
+        },
+        TL_NEW_SESSION_CREATED => {
+            let first_msg_id = r.read_u64()?
+            let unique_id = r.read_u64()?
+            let server_salt = r.read_u64()?
+            r.expect_eof()?
+            MtprotoMessage.NewSessionCreated(NewSessionCreated { first_msg_id, unique_id, server_salt })
+        },
+        TL_MSG_CONTAINER => {
+            if depth >= MAX_TL_DEPTH { fail WireError.NestingTooDeep }
+            let count = r.read_vector_count(16)?
+            let cap = if count < 1024 { count } else { 1024 }
+            let messages: Vec<ContainerMessage> = Vec.with_capacity(cap)
+            for _ in 0..count {
+                messages.push(read_container_message(mut r)?)
+            }
+            r.expect_eof()?
+            MtprotoMessage.MsgContainer(MsgContainer { messages })
+        },
+        TL_MSG_COPY => {
+            if depth >= MAX_TL_DEPTH { fail WireError.NestingTooDeep }
+            let orig = read_container_message(mut r)?
+            r.expect_eof()?
+            MtprotoMessage.MsgCopy(orig)
+        },
+        TL_GZIP_PACKED => {
+            let packed_data = r.read_bytes()?
+            r.expect_eof()?
+            MtprotoMessage.GzipPacked(GzipPacked { packed_data })
+        },
+        TL_MSGS_ACK => {
+            let msg_ids = r.read_vector_u64()?
+            r.expect_eof()?
+            MtprotoMessage.MsgsAck(MsgsAck { msg_ids })
+        },
+        TL_BAD_MSG_NOTIFICATION => {
+            let bad_msg_id = r.read_u64()?
+            let bad_msg_seqno = r.read_u32()?
+            let error_code = r.read_i32()?
+            r.expect_eof()?
+            MtprotoMessage.BadMsgNotification(BadMsgNotification.BadMsg { bad_msg_id, bad_msg_seqno, error_code })
+        },
+        TL_BAD_SERVER_SALT => {
+            let bad_msg_id = r.read_u64()?
+            let bad_msg_seqno = r.read_u32()?
+            let error_code = r.read_i32()?
+            let new_server_salt = r.read_u64()?
+            r.expect_eof()?
+            MtprotoMessage.BadMsgNotification(BadMsgNotification.BadServerSalt {
+                bad_msg_id,
+                bad_msg_seqno,
+                error_code,
+                new_server_salt,
+            })
+        },
+        TL_MSG_RESEND_REQ => {
+            let msg_ids = r.read_vector_u64()?
+            r.expect_eof()?
+            MtprotoMessage.MsgResendReq(MsgResendReq { msg_ids })
+        },
+        TL_MSGS_STATE_REQ => {
+            let msg_ids = r.read_vector_u64()?
+            r.expect_eof()?
+            MtprotoMessage.MsgsStateReq(MsgsStateReq { msg_ids })
+        },
+        TL_MSGS_STATE_INFO => {
+            let req_msg_id = r.read_u64()?
+            let info = r.read_bytes()?
+            r.expect_eof()?
+            MtprotoMessage.MsgsStateInfo(MsgsStateInfo { req_msg_id, info })
+        },
+        TL_MSGS_ALL_INFO => {
+            let msg_ids = r.read_vector_u64()?
+            let info = r.read_bytes()?
+            r.expect_eof()?
+            MtprotoMessage.MsgsAllInfo(MsgsAllInfo { msg_ids, info })
+        },
+        TL_MSG_DETAILED_INFO => {
+            let msg_id = r.read_u64()?
+            let answer_msg_id = r.read_u64()?
+            let bytes = r.read_u32()?
+            let status = r.read_i32()?
+            r.expect_eof()?
+            MtprotoMessage.MsgDetailedInfo(MsgDetailedInfo.Detailed { msg_id, answer_msg_id, bytes, status })
+        },
+        TL_MSG_NEW_DETAILED_INFO => {
+            let answer_msg_id = r.read_u64()?
+            let bytes = r.read_u32()?
+            let status = r.read_i32()?
+            r.expect_eof()?
+            MtprotoMessage.MsgDetailedInfo(MsgDetailedInfo.NewDetailed { answer_msg_id, bytes, status })
+        },
+        _ => MtprotoMessage.Raw(data.to_vec()),
+    }
+}
+
+/// Decodes an MTProto service message (at nesting depth 0).
+pub fn decode_mtproto_message(data: [u8]) -> MtprotoMessage fails { WireError } {
+    decode_mtproto_message_depth(data, 0u32)?
+}
