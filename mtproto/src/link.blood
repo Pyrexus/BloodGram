@@ -1,0 +1,1184 @@
+/// MTProto 2.0 network link layer over `std.sys.{Net, Dns, Poll, Clock, Random}`.
+///
+/// Provides:
+/// - Telegram production and test data center address tables (sourced from TDLib
+///   `td/telegram/net/ConnectionCreator.cpp`, lines 1279–1313).
+/// - IPv4 and IPv6 TCP dialing with shared timeouts.
+/// - Proxy tunnels: SOCKS5 (RFC 1928 + RFC 1929 user/pass), SOCKS4/4a, HTTP CONNECT
+///   (with optional Basic auth), and MTProxy (`plain`, `dd` padded intermediate, `ee` Fake-TLS).
+/// - All MTProto transport modes (`Abridged`, `Intermediate`, `PaddedIntermediate`, `Full`),
+///   with or without obfuscated2 encryption.
+/// - Linear socket ownership (`MtprotoLink`) ensuring descriptors are closed on every path.
+/// - End-to-end `connect_and_create_auth_key` bridging `link.blood` and `handshake.blood`.
+namespace bloodgram.mtproto;
+
+priv const LINK_READ_CHUNK: u64 = 16_384;
+priv const MAX_HTTP_HEADER_BYTES: u64 = 16_384;
+priv const MAX_FAKE_TLS_HELLO_BYTES: u64 = 16_384;
+priv const POLL_SLICE_NS: u64 = 100_000_000;
+
+/// Standard Telegram MTProto TCP ports (TDLib `td/telegram/net/ConnectionCreator.cpp`).
+pub const DC_DEFAULT_PORTS: [u16; 3] = [443u16, 80u16, 5222u16];
+
+/// A Telegram data center endpoint.
+@derive(Eq, Show)
+pub struct DcAddress {
+    /// Data center ID (`1..=5` for production, `1..=3` for test).
+    pub dc_id: i16
+    /// True for Telegram's test environment, false for production.
+    pub is_test: bool
+    /// True for an IPv6 literal, false for IPv4.
+    pub is_ipv6: bool
+    /// Canonical IPv4 or IPv6 address literal.
+    pub host: str
+    /// Default TCP port (`443`).
+    pub port: u16
+}
+
+/// Returns Telegram's production data center addresses (DC 1–5, IPv4 and IPv6).
+///
+/// Sourced from TDLib `td/telegram/net/ConnectionCreator.cpp` (lines 1301–1313).
+pub fn prod_dc_addresses() -> Vec<DcAddress> {
+    [
+        DcAddress { dc_id: 1i16, is_test: false, is_ipv6: false, host: "149.154.175.50", port: 443u16 },
+        DcAddress { dc_id: 2i16, is_test: false, is_ipv6: false, host: "149.154.167.51", port: 443u16 },
+        DcAddress { dc_id: 2i16, is_test: false, is_ipv6: false, host: "95.161.76.100", port: 443u16 },
+        DcAddress { dc_id: 3i16, is_test: false, is_ipv6: false, host: "149.154.175.100", port: 443u16 },
+        DcAddress { dc_id: 4i16, is_test: false, is_ipv6: false, host: "149.154.167.91", port: 443u16 },
+        DcAddress { dc_id: 5i16, is_test: false, is_ipv6: false, host: "149.154.171.5", port: 443u16 },
+        DcAddress { dc_id: 1i16, is_test: false, is_ipv6: true, host: "2001:b28:f23d:f001::a", port: 443u16 },
+        DcAddress { dc_id: 2i16, is_test: false, is_ipv6: true, host: "2001:67c:4e8:f002::a", port: 443u16 },
+        DcAddress { dc_id: 3i16, is_test: false, is_ipv6: true, host: "2001:b28:f23d:f003::a", port: 443u16 },
+        DcAddress { dc_id: 4i16, is_test: false, is_ipv6: true, host: "2001:67c:4e8:f004::a", port: 443u16 },
+        DcAddress { dc_id: 5i16, is_test: false, is_ipv6: true, host: "2001:b28:f23f:f005::a", port: 443u16 },
+    ]
+}
+
+/// Returns Telegram's test data center addresses (DC 1–3, IPv4 and IPv6).
+///
+/// Sourced from TDLib `td/telegram/net/ConnectionCreator.cpp` (lines 1293–1300).
+pub fn test_dc_addresses() -> Vec<DcAddress> {
+    [
+        DcAddress { dc_id: 1i16, is_test: true, is_ipv6: false, host: "149.154.175.10", port: 443u16 },
+        DcAddress { dc_id: 2i16, is_test: true, is_ipv6: false, host: "149.154.167.40", port: 443u16 },
+        DcAddress { dc_id: 3i16, is_test: true, is_ipv6: false, host: "149.154.175.117", port: 443u16 },
+        DcAddress { dc_id: 1i16, is_test: true, is_ipv6: true, host: "2001:b28:f23d:f001::e", port: 443u16 },
+        DcAddress { dc_id: 2i16, is_test: true, is_ipv6: true, host: "2001:67c:4e8:f002::e", port: 443u16 },
+        DcAddress { dc_id: 3i16, is_test: true, is_ipv6: true, host: "2001:b28:f23d:f003::e", port: 443u16 },
+    ]
+}
+
+/// Looks up the primary Telegram data center address matching `(dc_id, is_test, ipv6)`.
+pub fn dc_address(dc_id: i16, is_test: bool, ipv6: bool) -> Option<DcAddress> {
+    let table = if is_test { test_dc_addresses() } else { prod_dc_addresses() }
+    for entry in table {
+        if entry.dc_id == dc_id && entry.is_ipv6 == ipv6 {
+            return .Some(DcAddress {
+                dc_id: entry.dc_id,
+                is_test: entry.is_test,
+                is_ipv6: entry.is_ipv6,
+                host: entry.host.clone(),
+                port: entry.port,
+            })
+        }
+    }
+    .None
+}
+
+/// Proxy configuration for `MtprotoLink.connect`.
+@derive(Eq, Show)
+pub enum ProxyConfig {
+    /// Direct TCP connection to the target host and port.
+    None,
+    /// SOCKS5 proxy (RFC 1928) with optional username/password authentication (RFC 1929).
+    Socks5 {
+        host: str,
+        port: u16,
+        username: Option<str>,
+        password: Option<str>,
+    },
+    /// SOCKS4 / SOCKS4a proxy.
+    Socks4 {
+        host: str,
+        port: u16,
+        user_id: str,
+    },
+    /// HTTP CONNECT tunnel proxy with optional Basic authentication.
+    HttpConnect {
+        host: str,
+        port: u16,
+        username: Option<str>,
+        password: Option<str>,
+    },
+    /// Telegram MTProxy (`plain`, `dd` padded intermediate, or `ee` Fake-TLS).
+    MtProxy {
+        host: str,
+        port: u16,
+        secret: MtProxySecret,
+    },
+}
+
+/// Connection configuration for `MtprotoLink.connect`.
+@derive(Eq, Show)
+pub struct LinkConfig {
+    /// Target Telegram DC host (IPv4/IPv6 literal or hostname).
+    pub host: str
+    /// Target Telegram DC port (typically `443`).
+    pub port: u16
+    /// MTProto transport framing mode.
+    pub mode: TransportMode
+    /// Whether to wrap the stream in obfuscated2 encryption (always enabled for MTProxy).
+    pub obfuscated: bool
+    /// Optional DC ID written into the obfuscated2 header (e.g. `2` prod, `10002` test).
+    pub dc_id: Option<i16>
+    /// Optional proxy configuration.
+    pub proxy: ProxyConfig
+    /// Connect + proxy + transport handshake timeout in milliseconds (`0` = no timeout).
+    pub connect_timeout_ms: u64
+    /// Per-frame send/receive timeout in milliseconds (`0` = no timeout).
+    pub io_timeout_ms: u64
+    /// Maximum incoming transport frame length in bytes (`0` uses `DEFAULT_MAX_FRAME_LEN`).
+    pub max_frame_bytes: u64
+}
+
+/// Errors returned by `MtprotoLink` and `connect_and_create_auth_key`.
+@derive(Eq, Show)
+pub enum LinkError {
+    InvalidConfig(str),
+    DnsFailed(str),
+    Timeout(str),
+    Io(str),
+    ProxyFailed(str),
+    Transport(TransportError),
+    Handshake(HandshakeError),
+    TransportErrorCode(i32),
+    Closed,
+}
+
+/// Linear wrapper around a live MTProto TCP/proxy connection.
+///
+/// Because `MtprotoLink` is `linear`, the caller must always call `MtprotoLink.close(move link)`.
+pub linear struct MtprotoLink {
+    priv fd: std.os.Fd
+    priv mode: TransportMode
+    priv io_timeout_ms: u64
+    priv encoder: TransportEncoder
+    priv decoder: TransportDecoder
+    priv obf_tx: Option<Ctr>
+    priv obf_rx: Option<Ctr>
+    priv tls_active: bool
+    priv tls_tx: FakeTlsEncoder
+    priv tls_rx: FakeTlsDecoder
+    priv raw_rx: Vec<u8>
+}
+
+// ---------------------------------------------------------------------------
+// Deadline, polling, and socket I/O helpers
+// ---------------------------------------------------------------------------
+
+priv fn compute_deadline_ns(timeout_ms: u64) -> u64 needs { std.sys.Clock } {
+    if timeout_ms == 0u64 {
+        std.u64.MAX
+    } else {
+        std.u64.saturating_add(std.sys.Clock.now(), std.u64.saturating_mul(timeout_ms, 1_000_000u64))
+    }
+}
+
+priv fn deadline_expired(deadline_ns: u64) -> bool needs { std.sys.Clock } {
+    deadline_ns != std.u64.MAX && std.sys.Clock.now() >= deadline_ns
+}
+
+priv fn remaining_connect_timeout(
+    deadline_ns: u64,
+) -> Option<std.os.Timespec> needs { std.sys.Clock } fails { LinkError } {
+    if deadline_ns == std.u64.MAX { return .None }
+    let now = std.sys.Clock.now()
+    if now >= deadline_ns { fail LinkError.Timeout("connect timed out") }
+    let ms = (deadline_ns - now - 1u64) / 1_000_000u64 + 1u64
+    .Some(std.os.Timespec { sec: (ms / 1000u64).to_i64(), nsec: ((ms % 1000u64) * 1_000_000u64).to_i64() })
+}
+
+priv fn is_would_block(err: std.sys.IoError) -> bool {
+    if err.kind is .WouldBlock { return true }
+    if err.kind is .Other { code } { return code == std.os.EAGAIN }
+    false
+}
+
+priv fn close_poller_quiet(mut poll: std.sys.Poller) needs { std.sys.Poll } {
+    std.sys.Poll.close(mut poll) ?? ()
+}
+
+priv fn open_poller_for(
+    fd: std.os.BorrowedFd,
+    want: std.sys.Interest,
+) -> std.sys.Poller needs { std.sys.Poll } fails { LinkError } {
+    let poll: std.sys.Poller = try { std.sys.Poll.open()? } catch {
+        err => fail LinkError.Io(std.text.show(err))
+    }
+    let reg_err: Option<std.sys.IoError> = try {
+        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: 1u64 }, want)?
+        .None
+    } catch { err => .Some(err) }
+    if reg_err is .Some(err) {
+        close_poller_quiet(mut poll)
+        fail LinkError.Io(std.text.show(err))
+    }
+    poll
+}
+
+priv fn poll_wait_ready(
+    fd: std.os.BorrowedFd,
+    mut poll: std.sys.Poller,
+    mut events: Vec<std.sys.PollEvent>,
+    want: std.sys.Interest,
+    deadline_ns: u64,
+    timeout_msg: str,
+) needs { std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    if deadline_expired(deadline_ns) { fail LinkError.Timeout(timeout_msg.clone()) }
+    try {
+        std.sys.Poll.modify_fd(mut poll, fd, std.sys.Token { raw: 1u64 }, want)?
+    } catch {
+        err => fail LinkError.Io(std.text.show(err))
+    }
+    while true {
+        let timeout: Option<u64> = if deadline_ns == std.u64.MAX {
+            .None
+        } else {
+            let now = std.sys.Clock.now()
+            if now >= deadline_ns { fail LinkError.Timeout(timeout_msg.clone()) }
+            let rem = deadline_ns - now
+            .Some(if rem > POLL_SLICE_NS { POLL_SLICE_NS } else { rem })
+        }
+        events.clear()
+        let res: Option<u64> = try {
+            .Some(std.sys.Poll.wait(mut poll, mut events, timeout)?)
+        } catch {
+            err => if err.is_interrupted() { .None } else { fail LinkError.Io(std.text.show(err)) }
+        }
+        if res is .Some(ready) {
+            if ready > 0u64 { return }
+            if deadline_expired(deadline_ns) { fail LinkError.Timeout(timeout_msg.clone()) }
+        }
+    }
+}
+
+priv fn io_write_all(
+    fd: std.os.Fd,
+    data: [u8],
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    if data.len() == 0u64 { return }
+    if deadline_ns == std.u64.MAX {
+        try { std.sys.Net.send(fd, data)? } catch {
+            err => fail LinkError.Io(std.text.show(err))
+        }
+        return
+    }
+    if deadline_expired(deadline_ns) { fail LinkError.Timeout("write timed out") }
+    try { std.sys.Net.set_nonblocking(fd, true)? } catch {
+        err => fail LinkError.Io(std.text.show(err))
+    }
+    let res: Result<(), LinkError> = try {
+        let poll = open_poller_for(fd.borrow(), std.sys.Interest.of(.Writable))?
+        defer close_poller_quiet(mut poll)
+        let events: Vec<std.sys.PollEvent> = []
+        let empty: [u8; 0] = []
+        let at: u64 = 0u64
+        while at < data.len() {
+            if deadline_expired(deadline_ns) { fail LinkError.Timeout("write timed out") }
+            let n = try {
+                std.sys.Net.send_vectored2(fd, data[at..], empty)?
+            } catch {
+                err => {
+                    if err.is_interrupted() { continue }
+                    if is_would_block(err) {
+                        poll_wait_ready(fd.borrow(), mut poll, mut events, std.sys.Interest.of(.Writable), deadline_ns, "write timed out")?
+                        continue
+                    }
+                    fail LinkError.Io(std.text.show(err))
+                }
+            }
+            if n == 0u64 { fail LinkError.Io("socket write made no progress") }
+            at += n
+        }
+        .Ok(())
+    } catch { err => .Err(err) }
+    let restore: Result<(), LinkError> = try {
+        std.sys.Net.set_nonblocking(fd, false)?
+        .Ok(())
+    } catch { err => .Err(LinkError.Io(std.text.show(err))) }
+    match move res {
+        .Err(e) => fail e,
+        .Ok(()) => {
+            if restore is .Err(e) { fail e }
+        },
+    }
+}
+
+priv fn io_read_some(
+    fd: std.os.Fd,
+    mut dst: std.bytes.Bytes,
+    max_bytes: u64,
+    deadline_ns: u64,
+) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    if deadline_ns == std.u64.MAX {
+        while true {
+            let n = try {
+                std.sys.Net.recv_upto(fd, mut dst, max_bytes)?
+            } catch {
+                err => {
+                    if err.is_interrupted() { continue }
+                    fail LinkError.Io(std.text.show(err))
+                }
+            }
+            return n
+        }
+        return 0u64
+    }
+    if deadline_expired(deadline_ns) { fail LinkError.Timeout("read timed out") }
+    try { std.sys.Net.set_nonblocking(fd, true)? } catch {
+        err => fail LinkError.Io(std.text.show(err))
+    }
+    let res: Result<u64, LinkError> = try {
+        let poll = open_poller_for(fd.borrow(), std.sys.Interest.of(.Readable))?
+        defer close_poller_quiet(mut poll)
+        let events: Vec<std.sys.PollEvent> = []
+        loop {
+            if deadline_expired(deadline_ns) { fail LinkError.Timeout("read timed out") }
+            let n = try {
+                std.sys.Net.recv_upto(fd, mut dst, max_bytes)?
+            } catch {
+                err => {
+                    if err.is_interrupted() { continue }
+                    if is_would_block(err) {
+                        poll_wait_ready(fd.borrow(), mut poll, mut events, std.sys.Interest.of(.Readable), deadline_ns, "read timed out")?
+                        continue
+                    }
+                    fail LinkError.Io(std.text.show(err))
+                }
+            }
+            break .Ok(n)
+        }
+    } catch { err => .Err(err) }
+    let restore: Result<(), LinkError> = try {
+        std.sys.Net.set_nonblocking(fd, false)?
+        .Ok(())
+    } catch { err => .Err(LinkError.Io(std.text.show(err))) }
+    match move res {
+        .Err(e) => fail e,
+        .Ok(n) => {
+            if restore is .Err(e) { fail e }
+            n
+        },
+    }
+}
+
+priv fn io_read_exact(
+    fd: std.os.Fd,
+    count: u64,
+    deadline_ns: u64,
+) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    let buf = std.bytes.Bytes.with_capacity(count)
+    while buf.len() < count {
+        let need = count - buf.len()
+        let n = io_read_some(fd, mut buf, need, deadline_ns)?
+        if n == 0u64 { fail LinkError.Closed }
+    }
+    buf.view_of().to_vec()
+}
+
+priv fn dial_host_deadline(
+    host: str,
+    port: u16,
+    deadline_ns: u64,
+) -> std.os.Fd needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { LinkError } {
+    if host.len() == 0u64 || port == 0u16 {
+        fail LinkError.InvalidConfig("empty host or zero port")
+    }
+    // Fast path: IPv4 or IPv6 literal requires no DNS lookup.
+    let literal: Option<std.sys.SocketAddr> = try {
+        .Some(std.sys.SocketAddr.parse_ip(host, port)?)
+    } catch { _ => .None }
+    if literal is .Some(addr) {
+        let timeout = remaining_connect_timeout(deadline_ns)?
+        return try { std.sys.Net.connect(addr, timeout)? } catch {
+            err => {
+                if err.kind is .TimedOut { fail LinkError.Timeout("connect timed out") }
+                fail LinkError.Io(std.text.show(err))
+            }
+        }
+    }
+    let resolved = try { std.sys.Dns.resolve(host)? } catch {
+        err => fail LinkError.DnsFailed(std.text.show(err))
+    }
+    let addrs = try { std.sys.SocketAddr.from_dns(resolved, port)? } catch {
+        _ => fail LinkError.DnsFailed("resolver returned malformed IP address")
+    }
+    if addrs.len() == 0u64 {
+        fail LinkError.DnsFailed("no addresses returned for host")
+    }
+    let last_err: LinkError = LinkError.Io("connect failed")
+    for addr in addrs {
+        let timeout = remaining_connect_timeout(deadline_ns)?
+        let res: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Net.connect(addr, timeout)?)
+        } catch { err => .Err(err) }
+        match move res {
+            .Ok(fd) => return fd,
+            .Err(err) => {
+                if err.kind is .TimedOut {
+                    last_err = LinkError.Timeout("connect timed out")
+                } else if !(last_err is .Timeout(_)) {
+                    last_err = LinkError.Io(std.text.show(err))
+                }
+            },
+        }
+    }
+    fail last_err
+}
+
+priv fn random_bytes_checked(n: u64) -> Vec<u8> needs { std.sys.Random } fails { LinkError } {
+    let out = try { std.sys.Random.bytes(n)? } catch {
+        _ => fail LinkError.Io("random source failed")
+    }
+    if out.len() != n {
+        fail LinkError.Io("random source returned short byte count")
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Proxy negotiation helpers
+// ---------------------------------------------------------------------------
+
+priv fn has_crlf(s: str) -> bool {
+    let bs = std.bytes.of_str(s)
+    for b in bs {
+        if b == 13u8 || b == 10u8 || b == 0u8 { return true }
+    }
+    false
+}
+
+priv fn base64_encode(data: [u8]) -> str {
+    let alphabet = std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < data.len() {
+        let b0 = data[i].to_u32()
+        let has1 = i + 1u64 < data.len()
+        let has2 = i + 2u64 < data.len()
+        let b1 = if has1 { data[i + 1u64].to_u32() } else { 0u32 }
+        let b2 = if has2 { data[i + 2u64].to_u32() } else { 0u32 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push(alphabet[((triple >> 18) & 0x3Fu32).to_u64()])
+        out.push(alphabet[((triple >> 12) & 0x3Fu32).to_u64()])
+        out.push(if has1 { alphabet[((triple >> 6) & 0x3Fu32).to_u64()] } else { '=' })
+        out.push(if has2 { alphabet[(triple & 0x3Fu32).to_u64()] } else { '=' })
+        i += 3u64
+    }
+    try { std.text.from_utf8(out)? } catch { _ => "" }
+}
+
+/// Pure helper: builds a SOCKS5 RFC 1928 CONNECT request packet for `target_host:target_port`.
+pub fn socks5_build_connect_request(target_host: str, target_port: u16) -> Vec<u8> fails { LinkError } {
+    let req: Vec<u8> = [0x05u8, 0x01u8, 0x00u8]
+    let ip_opt: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(target_host)?) } catch { _ => .None }
+    match ip_opt {
+        .Some(.V4(ip4)) => {
+            req.push(0x01u8)
+            let octs = ip4.octets()
+            for i in 0..4 { req.push(octs[i]) }
+        },
+        .Some(.V6(ip6)) => {
+            req.push(0x04u8)
+            let octs = ip6.octets()
+            for i in 0..16 { req.push(octs[i]) }
+        },
+        .None => {
+            let hb = std.bytes.of_str(target_host)
+            if hb.len() == 0u64 || hb.len() > 255u64 {
+                fail LinkError.InvalidConfig("SOCKS5 target hostname invalid length")
+            }
+            req.push(0x03u8)
+            req.push(hb.len().to_u8())
+            for b in hb { req.push(b) }
+        },
+    }
+    req.push((target_port >> 8).to_u8())
+    req.push((target_port & 0xFFu16).to_u8())
+    req
+}
+
+/// Pure helper: builds a SOCKS4 / SOCKS4a CONNECT request packet for `target_host:target_port`.
+pub fn socks4_build_connect_request(target_host: str, target_port: u16, user_id: str) -> Vec<u8> fails { LinkError } {
+    if has_crlf(user_id) {
+        fail LinkError.InvalidConfig("SOCKS4 user_id contains NUL or CRLF")
+    }
+    let req: Vec<u8> = [0x04u8, 0x01u8, (target_port >> 8).to_u8(), (target_port & 0xFFu16).to_u8()]
+    let ip_opt: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(target_host)?) } catch { _ => .None }
+    let use_4a = false
+    match ip_opt {
+        .Some(.V4(ip4)) => {
+            let octs = ip4.octets()
+            for i in 0..4 { req.push(octs[i]) }
+        },
+        .Some(.V6(_)) => {
+            fail LinkError.ProxyFailed("SOCKS4 does not support IPv6 targets")
+        },
+        .None => {
+            req.push(0u8)
+            req.push(0u8)
+            req.push(0u8)
+            req.push(1u8)
+            use_4a = true
+        },
+    }
+    for b in std.bytes.of_str(user_id) { req.push(b) }
+    req.push(0u8)
+    if use_4a {
+        if has_crlf(target_host) {
+            fail LinkError.InvalidConfig("SOCKS4a target host contains NUL or CRLF")
+        }
+        for b in std.bytes.of_str(target_host) { req.push(b) }
+        req.push(0u8)
+    }
+    req
+}
+
+/// Pure helper: builds an HTTP CONNECT request string with optional Basic `Proxy-Authorization`.
+pub fn http_connect_build_request(
+    target_host: str,
+    target_port: u16,
+    username: Option<str>,
+    password: Option<str>,
+) -> str fails { LinkError } {
+    if has_crlf(target_host) {
+        fail LinkError.InvalidConfig("HTTP CONNECT target host contains CRLF")
+    }
+    let ip_opt: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(target_host)?) } catch { _ => .None }
+    let authority = match ip_opt {
+        .Some(.V6(_)) => "[${target_host}]:${target_port}",
+        _ => "${target_host}:${target_port}",
+    }
+    let auth_hdr = match username {
+        .Some(u) => {
+            let p = match password { .Some(pw) => pw, .None => "" }
+            if has_crlf(u) || has_crlf(p) {
+                fail LinkError.InvalidConfig("HTTP proxy credentials contain CRLF")
+            }
+            let creds = "${u}:${p}"
+            let b64 = base64_encode(std.bytes.of_str(creds))
+            "Proxy-Authorization: Basic ${b64}\r\n"
+        },
+        .None => "",
+    }
+    "CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth_hdr}\r\n"
+}
+
+priv fn socks5_handshake(
+    fd: std.os.Fd,
+    target_host: str,
+    target_port: u16,
+    username: Option<str>,
+    password: Option<str>,
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    let has_auth = username is .Some(_) || password is .Some(_)
+    let greet: Vec<u8> = if has_auth {
+        [0x05u8, 0x02u8, 0x00u8, 0x02u8]
+    } else {
+        [0x05u8, 0x01u8, 0x00u8]
+    }
+    io_write_all(fd, greet, deadline_ns)?
+    let method_reply = io_read_exact(fd, 2u64, deadline_ns)?
+    if method_reply[0] != 0x05u8 {
+        fail LinkError.ProxyFailed("SOCKS5 invalid version in greeting reply")
+    }
+    if method_reply[1] == 0x02u8 {
+        if !has_auth {
+            fail LinkError.ProxyFailed("SOCKS5 server requested auth but no credentials provided")
+        }
+        let u = match username { .Some(s) => s, .None => "" }
+        let p = match password { .Some(s) => s, .None => "" }
+        let ub = std.bytes.of_str(u)
+        let pb = std.bytes.of_str(p)
+        if ub.len() > 255u64 || pb.len() > 255u64 {
+            fail LinkError.InvalidConfig("SOCKS5 username or password exceeds 255 bytes")
+        }
+        let auth_req: Vec<u8> = [0x01u8, ub.len().to_u8()]
+        for b in ub { auth_req.push(b) }
+        auth_req.push(pb.len().to_u8())
+        for b in pb { auth_req.push(b) }
+        io_write_all(fd, auth_req, deadline_ns)?
+        let auth_reply = io_read_exact(fd, 2u64, deadline_ns)?
+        if auth_reply[0] != 0x01u8 || auth_reply[1] != 0x00u8 {
+            fail LinkError.ProxyFailed("SOCKS5 username/password authentication failed")
+        }
+    } else if method_reply[1] != 0x00u8 {
+        fail LinkError.ProxyFailed("SOCKS5 no acceptable authentication method")
+    }
+
+    // Build CONNECT request
+    let req = socks5_build_connect_request(target_host, target_port)?
+    io_write_all(fd, req, deadline_ns)?
+
+    let hdr = io_read_exact(fd, 4u64, deadline_ns)?
+    if hdr[0] != 0x05u8 || hdr[1] != 0x00u8 {
+        fail LinkError.ProxyFailed("SOCKS5 connect request rejected")
+    }
+    let atyp = hdr[3]
+    if atyp == 0x01u8 {
+        let _ = io_read_exact(fd, 6u64, deadline_ns)?
+    } else if atyp == 0x04u8 {
+        let _ = io_read_exact(fd, 18u64, deadline_ns)?
+    } else if atyp == 0x03u8 {
+        let lb = io_read_exact(fd, 1u64, deadline_ns)?
+        let _ = io_read_exact(fd, lb[0].to_u64() + 2u64, deadline_ns)?
+    } else {
+        fail LinkError.ProxyFailed("SOCKS5 unknown ATYP in reply")
+    }
+}
+
+priv fn socks4_handshake(
+    fd: std.os.Fd,
+    target_host: str,
+    target_port: u16,
+    user_id: str,
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    let req = socks4_build_connect_request(target_host, target_port, user_id)?
+    io_write_all(fd, req, deadline_ns)?
+    let reply = io_read_exact(fd, 8u64, deadline_ns)?
+    if reply[1] != 0x5Au8 {
+        fail LinkError.ProxyFailed("SOCKS4 connect request rejected")
+    }
+}
+
+priv fn find_http_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len() < 4u64 { return .None }
+    for i in 0..(buf.len() - 3u64) {
+        if buf[i] == 13u8 && buf[i + 1u64] == 10u8 && buf[i + 2u64] == 13u8 && buf[i + 3u64] == 10u8 {
+            return .Some(i + 4u64)
+        }
+    }
+    .None
+}
+
+priv fn http_connect_handshake(
+    fd: std.os.Fd,
+    target_host: str,
+    target_port: u16,
+    username: Option<str>,
+    password: Option<str>,
+    deadline_ns: u64,
+    mut leftover: Vec<u8>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    let req_str = http_connect_build_request(target_host, target_port, username, password)?
+    io_write_all(fd, std.bytes.of_str(req_str), deadline_ns)?
+
+    let acc = std.bytes.Bytes.with_capacity(256u64)
+    let end_pos: Option<u64> = .None
+    while end_pos is .None {
+        if acc.len() >= MAX_HTTP_HEADER_BYTES {
+            fail LinkError.ProxyFailed("HTTP CONNECT response headers too large")
+        }
+        let room = MAX_HTTP_HEADER_BYTES - acc.len()
+        let n = io_read_some(fd, mut acc, if room > 1024u64 { 1024u64 } else { room }, deadline_ns)?
+        if n == 0u64 { fail LinkError.Closed }
+        end_pos = find_http_header_end(acc.view_of())
+    }
+    let hdr_end = match end_pos { .Some(p) => p, .None => 0u64 }
+    let raw = acc.view_of()
+    // Require "HTTP/1.x 200"
+    if hdr_end < 12u64 {
+        fail LinkError.ProxyFailed("HTTP CONNECT response too short")
+    }
+    let is_http1 = raw[0] == 'H' && raw[1] == 'T' && raw[2] == 'T' && raw[3] == 'P' &&
+        raw[4] == '/' && raw[5] == '1' && raw[6] == '.' &&
+        (raw[7] == '0' || raw[7] == '1') && raw[8] == ' '
+    let is_200 = raw[9] == '2' && raw[10] == '0' && raw[11] == '0'
+    if !is_http1 || !is_200 {
+        fail LinkError.ProxyFailed("HTTP CONNECT proxy returned non-200 status")
+    }
+    for i in hdr_end..raw.len() {
+        leftover.push(raw[i])
+    }
+}
+
+priv fn build_obf2_init_random(
+    mode: TransportMode,
+    dc_id: Option<i16>,
+    proxy_secret: Option<[u8; 16]>,
+) -> Obfuscated2Init needs { std.sys.Random } fails { LinkError } {
+    for _ in 0..32 {
+        let r = random_bytes_checked(64u64)?
+        if !obfuscated2_is_forbidden(r) {
+            return try { obfuscated2_init(r, mode, dc_id, proxy_secret)? } catch {
+                e => fail LinkError.Transport(e)
+            }
+        }
+    }
+    fail LinkError.Io("failed to generate valid obfuscated2 random header")
+}
+
+// ---------------------------------------------------------------------------
+// MtprotoLink public API
+// ---------------------------------------------------------------------------
+
+/// Opens a TCP connection (optionally through a proxy), performs any Fake-TLS / obfuscated2 /
+/// transport initialization handshake, and returns a linear `MtprotoLink`.
+///
+/// Guarantees that the underlying socket descriptor is closed on every failure path.
+pub fn MtprotoLink.connect(
+    cfg: LinkConfig,
+) -> MtprotoLink needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+    let deadline_ns = compute_deadline_ns(cfg.connect_timeout_ms)
+    let (dial_host, dial_port) = match cfg.proxy {
+        .None => (cfg.host.clone(), cfg.port),
+        .Socks5 { host, port, .. } => (host.clone(), port),
+        .Socks4 { host, port, .. } => (host.clone(), port),
+        .HttpConnect { host, port, .. } => (host.clone(), port),
+        .MtProxy { host, port, .. } => (host.clone(), port),
+    }
+    let fd = dial_host_deadline(dial_host, dial_port, deadline_ns)?
+
+    // Run proxy & transport setup without moving `fd`; on error, close `fd` before failing.
+    let setup_res: Result<(TransportMode, Option<Ctr>, Option<Ctr>, bool, FakeTlsEncoder, FakeTlsDecoder, Vec<u8>), LinkError> = try {
+        let raw_rx: Vec<u8> = []
+        let tls_active = false
+        let tls_tx = FakeTlsEncoder.new()
+        let tls_rx = FakeTlsDecoder.new()
+        let obf_tx: Option<Ctr> = .None
+        let obf_rx: Option<Ctr> = .None
+        let effective_mode = cfg.mode
+        let use_obf = cfg.obfuscated
+        let proxy_secret_opt: Option<[u8; 16]> = .None
+
+        match cfg.proxy {
+            .None => {},
+            .Socks5 { username, password, .. } => {
+                socks5_handshake(fd, cfg.host, cfg.port, username.clone(), password.clone(), deadline_ns)?
+            },
+            .Socks4 { user_id, .. } => {
+                socks4_handshake(fd, cfg.host, cfg.port, user_id, deadline_ns)?
+            },
+            .HttpConnect { username, password, .. } => {
+                http_connect_handshake(fd, cfg.host, cfg.port, username.clone(), password.clone(), deadline_ns, mut raw_rx)?
+            },
+            .MtProxy { secret, .. } => {
+                use_obf = true
+                match secret {
+                    .Plain { secret: s16 } => {
+                        proxy_secret_opt = .Some(s16)
+                    },
+                    .Secure { secret: s16 } => {
+                        effective_mode = TransportMode.PaddedIntermediate
+                        proxy_secret_opt = .Some(s16)
+                    },
+                    .FakeTls { secret: s16, domain } => {
+                        effective_mode = TransportMode.PaddedIntermediate
+                        proxy_secret_opt = .Some(s16)
+                        let sid = random_bytes_checked(32u64)?
+                        let xpub = random_bytes_checked(32u64)?
+                        xpub[31] = xpub[31] & 0x7Fu8
+                        let now_secs = (std.sys.Clock.wall().ns / 1_000_000_000i64).to_u32()
+                        let ch = try {
+                            fake_tls_build_client_hello(s16, domain, sid, xpub, now_secs)?
+                        } catch { e => fail LinkError.Transport(e) }
+                        io_write_all(fd, ch.packet, deadline_ns)?
+
+                        let acc = std.bytes.Bytes.with_capacity(512u64)
+                        let sh_len_opt: Option<u64> = .None
+                        while sh_len_opt is .None {
+                            if acc.len() >= MAX_FAKE_TLS_HELLO_BYTES {
+                                fail LinkError.ProxyFailed("Fake-TLS ServerHello exceeds size limit")
+                            }
+                            let room = MAX_FAKE_TLS_HELLO_BYTES - acc.len()
+                            let n = io_read_some(fd, mut acc, if room > 4096u64 { 4096u64 } else { room }, deadline_ns)?
+                            if n == 0u64 { fail LinkError.Closed }
+                            sh_len_opt = try { fake_tls_server_hello_len(acc.view_of())? } catch {
+                                e => fail LinkError.Transport(e)
+                            }
+                        }
+                        let sh_len = match sh_len_opt { .Some(v) => v, .None => 0u64 }
+                        let acc_v = acc.view_of()
+                        try {
+                            fake_tls_verify_server_hello(s16, ch.client_random, acc_v[0..sh_len])?
+                        } catch { e => fail LinkError.Transport(e) }
+                        for i in sh_len..acc_v.len() {
+                            raw_rx.push(acc_v[i])
+                        }
+                        tls_active = true
+                    },
+                }
+            },
+        }
+
+        if use_obf {
+            let init = build_obf2_init_random(effective_mode, cfg.dc_id, proxy_secret_opt)?
+            let wire_init: Vec<u8> = if tls_active {
+                tls_tx.encode(init.init_packet)
+            } else {
+                init.init_packet.to_vec()
+            }
+            io_write_all(fd, wire_init, deadline_ns)?
+            obf_tx = .Some(init.encryptor)
+            obf_rx = .Some(init.decryptor)
+        } else {
+            let hdr = transport_init_header(effective_mode)
+            if hdr.len() > 0u64 {
+                io_write_all(fd, hdr, deadline_ns)?
+            }
+        }
+
+        .Ok((effective_mode, obf_tx, obf_rx, tls_active, tls_tx, tls_rx, raw_rx))
+    } catch { err => .Err(err) }
+
+    match move setup_res {
+        .Ok((effective_mode, obf_tx, obf_rx, tls_active, tls_tx, tls_rx, raw_rx)) => {
+            let max_len = if cfg.max_frame_bytes == 0u64 { DEFAULT_MAX_FRAME_LEN } else { cfg.max_frame_bytes }
+            MtprotoLink {
+                fd,
+                mode: effective_mode,
+                io_timeout_ms: cfg.io_timeout_ms,
+                encoder: TransportEncoder.new(effective_mode),
+                decoder: TransportDecoder.with_max_frame_len(effective_mode, max_len),
+                obf_tx,
+                obf_rx,
+                tls_active,
+                tls_tx,
+                tls_rx,
+                raw_rx,
+            }
+        },
+        .Err(err) => {
+            std.sys.Net.close_quiet(move fd)
+            fail err
+        },
+    }
+}
+
+/// Sends one MTProto payload frame over `link`, applying transport framing, obfuscated2,
+/// and Fake-TLS record wrapping as configured.
+pub fn MtprotoLink.send_frame(
+    mut link: MtprotoLink,
+    payload: [u8],
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+    let padding: Vec<u8> = if link.mode is .PaddedIntermediate {
+        let len_b = random_bytes_checked(1u64)?
+        let pad_len = (len_b[0] & 0x0Fu8).to_u64()
+        if pad_len > 0u64 { random_bytes_checked(pad_len)? } else { [] }
+    } else {
+        []
+    }
+    let framed = try { link.encoder.encode(payload, padding, false)? } catch {
+        e => fail LinkError.Transport(e)
+    }
+    let obf_bytes = match link.obf_tx {
+        .Some(ctr) => {
+            let c = ctr
+            let out = c.process(framed)
+            link.obf_tx = .Some(c)
+            out
+        },
+        .None => framed,
+    }
+    let wire_bytes = if link.tls_active {
+        link.tls_tx.encode(obf_bytes)
+    } else {
+        obf_bytes
+    }
+    let deadline_ns = compute_deadline_ns(link.io_timeout_ms)
+    io_write_all(link.fd, wire_bytes, deadline_ns)?
+}
+
+/// Receives the next complete MTProto transport frame from `link`.
+pub fn MtprotoLink.recv_frame(
+    mut link: MtprotoLink,
+) -> TransportFrame needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    let deadline_ns = compute_deadline_ns(link.io_timeout_ms)
+    while true {
+        let next_opt = try { link.decoder.next_frame()? } catch {
+            e => fail LinkError.Transport(e)
+        }
+        if next_opt is .Some(frame) { return frame }
+
+        // Pull chunk from leftover buffer first, otherwise from the socket.
+        let chunk: Vec<u8> = if link.raw_rx.len() > 0u64 {
+            let c = link.raw_rx.clone()
+            link.raw_rx = []
+            c
+        } else {
+            let tmp = std.bytes.Bytes.with_capacity(LINK_READ_CHUNK)
+            let n = io_read_some(link.fd, mut tmp, LINK_READ_CHUNK, deadline_ns)?
+            if n == 0u64 { fail LinkError.Closed }
+            tmp.view_of().to_vec()
+        }
+
+        // Unwrap Fake-TLS records if active.
+        let post_tls: Vec<u8> = if link.tls_active {
+            link.tls_rx.feed(chunk)
+            let acc: Vec<u8> = []
+            while true {
+                let rec_opt = try { link.tls_rx.next_record()? } catch {
+                    e => fail LinkError.Transport(e)
+                }
+                match rec_opt {
+                    .Some(rec) => {
+                        for b in rec { acc.push(b) }
+                    },
+                    .None => break,
+                }
+            }
+            acc
+        } else {
+            chunk
+        }
+
+        // Decrypt obfuscated2 stream if active.
+        let plain: Vec<u8> = if post_tls.len() == 0u64 {
+            []
+        } else {
+            match link.obf_rx {
+                .Some(ctr) => {
+                    let c = ctr
+                    let out = c.process(post_tls)
+                    link.obf_rx = .Some(c)
+                    out
+                },
+                .None => post_tls,
+            }
+        }
+
+        if plain.len() > 0u64 {
+            link.decoder.feed(plain)
+        }
+    }
+    fail LinkError.Closed
+}
+
+/// Closes the underlying socket descriptor, consuming `link`.
+pub fn MtprotoLink.close(move link: MtprotoLink) needs { std.sys.Net } {
+    let MtprotoLink { fd, .. } = move link
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Borrows the underlying socket descriptor for registration with `std.sys.Poll`.
+pub fn MtprotoLink.borrow_fd(link: view MtprotoLink) -> std.os.BorrowedFd from { link } {
+    link.fd.borrow()
+}
+
+/// Toggles non-blocking mode on the underlying socket descriptor.
+pub fn MtprotoLink.set_nonblocking(link: MtprotoLink, on: bool) needs { std.sys.Net } fails { LinkError } {
+    try { std.sys.Net.set_nonblocking(link.fd, on)? } catch {
+        err => fail LinkError.Io(std.text.show(err))
+    }
+}
+
+/// Encodes one MTProto payload into ready-to-send wire bytes (applying transport framing,
+/// obfuscated2 encryption, and Fake-TLS wrapping) without performing socket I/O.
+pub fn MtprotoLink.encode_frame(
+    mut link: MtprotoLink,
+    payload: [u8],
+) -> Vec<u8> needs { std.sys.Random } fails { LinkError } {
+    let padding: Vec<u8> = if link.mode is .PaddedIntermediate {
+        let len_b = random_bytes_checked(1u64)?
+        let pad_len = (len_b[0] & 0x0Fu8).to_u64()
+        if pad_len > 0u64 { random_bytes_checked(pad_len)? } else { [] }
+    } else {
+        []
+    }
+    let framed = try { link.encoder.encode(payload, padding, false)? } catch {
+        e => fail LinkError.Transport(e)
+    }
+    let obf_bytes = match link.obf_tx {
+        .Some(ctr) => {
+            let c = ctr
+            let out = c.process(framed)
+            link.obf_tx = .Some(c)
+            out
+        },
+        .None => framed,
+    }
+    if link.tls_active {
+        link.tls_tx.encode(obf_bytes)
+    } else {
+        obf_bytes
+    }
+}
+
+/// Performs one non-blocking write of `data` to `link`'s socket.
+/// Returns the number of bytes accepted (`0` when the socket would block).
+pub fn MtprotoLink.try_write_nb(
+    link: MtprotoLink,
+    data: [u8],
+) -> u64 needs { std.sys.Net } fails { LinkError } {
+    if data.len() == 0u64 { return 0u64 }
+    let empty: [u8; 0] = []
+    while true {
+        let n = try {
+            std.sys.Net.send_vectored2(link.fd, data, empty)?
+        } catch {
+            err => {
+                if err.is_interrupted() { continue }
+                if is_would_block(err) { return 0u64 }
+                fail LinkError.Io(std.text.show(err))
+            }
+        }
+        if n == 0u64 { fail LinkError.Io("socket write made no progress") }
+        return n
+    }
+    0u64
+}
+
+/// Non-blockingly drains available bytes from `link` and returns the next complete
+/// `TransportFrame`, or `.None` if no complete frame is available yet.
+/// Fails with `LinkError.Closed` on peer EOF.
+pub fn MtprotoLink.try_recv_frame_nb(
+    mut link: MtprotoLink,
+) -> Option<TransportFrame> needs { std.sys.Net } fails { LinkError } {
+    while true {
+        let next_opt = try { link.decoder.next_frame()? } catch {
+            e => fail LinkError.Transport(e)
+        }
+        if next_opt is .Some(frame) { return .Some(frame) }
+
+        let chunk: Vec<u8> = if link.raw_rx.len() > 0u64 {
+            let c = link.raw_rx.clone()
+            link.raw_rx = []
+            c
+        } else {
+            let tmp = std.bytes.Bytes.with_capacity(LINK_READ_CHUNK)
+            let got: Option<u64> = try {
+                .Some(std.sys.Net.recv_upto(link.fd, mut tmp, LINK_READ_CHUNK)?)
+            } catch {
+                err => {
+                    if err.is_interrupted() { continue }
+                    if is_would_block(err) { .None } else { fail LinkError.Io(std.text.show(err)) }
+                }
+            }
+            match got {
+                .None => return .None,
+                .Some(0u64) => fail LinkError.Closed,
+                .Some(_) => tmp.view_of().to_vec(),
+            }
+        }
+
+        let post_tls: Vec<u8> = if link.tls_active {
+            link.tls_rx.feed(chunk)
+            let acc: Vec<u8> = []
+            while true {
+                let rec_opt = try { link.tls_rx.next_record()? } catch {
+                    e => fail LinkError.Transport(e)
+                }
+                match rec_opt {
+                    .Some(rec) => {
+                        for b in rec { acc.push(b) }
+                    },
+                    .None => break,
+                }
+            }
+            acc
+        } else {
+            chunk
+        }
+
+        let plain: Vec<u8> = if post_tls.len() == 0u64 {
+            []
+        } else {
+            match link.obf_rx {
+                .Some(ctr) => {
+                    let c = ctr
+                    let out = c.process(post_tls)
+                    link.obf_rx = .Some(c)
+                    out
+                },
+                .None => post_tls,
+            }
+        }
+
+        if plain.len() > 0u64 {
+            link.decoder.feed(plain)
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end link + auth key creation (bridges Parts 3 and 5)
+// ---------------------------------------------------------------------------
+
+priv fn recv_payload_frame(
+    mut link: MtprotoLink,
+) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    while true {
+        match link.recv_frame()? {
+            .Payload(bytes) => return bytes,
+            .QuickAck(_) => continue,
+            .ErrorCode(code) => fail LinkError.TransportErrorCode(code),
+        }
+    }
+    fail LinkError.Closed
+}
+
+/// Opens an `MtprotoLink` with `link_cfg`, runs the full MTProto 2.0 auth-key creation
+/// handshake (`handshake.blood`) using `std.sys.Random` and `std.sys.Clock`, and returns
+/// the open link together with the resulting `AuthKeyResult`.
+///
+/// Closes the socket cleanly before returning on any error.
+pub fn connect_and_create_auth_key(
+    link_cfg: LinkConfig,
+    hs_cfg: HandshakeConfig,
+) -> (MtprotoLink, AuthKeyResult) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+    let link = MtprotoLink.connect(link_cfg)?
+    let res: Result<AuthKeyResult, LinkError> = try {
+        let hs = AuthKeyHandshake.new(hs_cfg)
+        let now1 = std.sys.Clock.wall().ns / 1_000_000i64
+        let nonce = random_bytes_checked(16u64)?
+        let req_pq_pkt = try { hs.start(nonce, now1)? } catch { e => fail LinkError.Handshake(e) }
+        link.send_frame(req_pq_pkt)?
+
+        let res_pq_pkt = recv_payload_frame(mut link)?
+        let now2 = std.sys.Clock.wall().ns / 1_000_000i64
+        let new_nonce = random_bytes_checked(32u64)?
+        let rsa_rand = random_bytes_checked(256u64)?
+        let req_dh_pkt = try { hs.handle_res_pq(res_pq_pkt, new_nonce, rsa_rand, now2)? } catch {
+            e => fail LinkError.Handshake(e)
+        }
+        link.send_frame(req_dh_pkt)?
+
+        let srv_dh_pkt = recv_payload_frame(mut link)?
+        let now3 = std.sys.Clock.wall().ns / 1_000_000i64
+        let dh_b = random_bytes_checked(256u64)?
+        let aes_pad = random_bytes_checked(16u64)?
+        let dh_mr_rand = random_bytes_checked(DH_MR_MIN_RANDOM_BYTES)?
+        let set_dh_pkt = try {
+            hs.handle_server_dh_params(srv_dh_pkt, dh_b, aes_pad, dh_mr_rand, now3)?
+        } catch { e => fail LinkError.Handshake(e) }
+        link.send_frame(set_dh_pkt)?
+
+        loop {
+            let ans_pkt = recv_payload_frame(mut link)?
+            let now_loop = std.sys.Clock.wall().ns / 1_000_000i64
+            let retry_b = random_bytes_checked(256u64)?
+            let retry_pad = random_bytes_checked(16u64)?
+            let step = try {
+                hs.handle_dh_gen_answer(ans_pkt, retry_b, retry_pad, now_loop)?
+            } catch { e => fail LinkError.Handshake(e) }
+            match step {
+                .Send(next_pkt) => {
+                    link.send_frame(next_pkt)?
+                },
+                .Done(key_res) => break .Ok(key_res),
+            }
+        }
+    } catch { err => .Err(err) }
+
+    match move res {
+        .Ok(key_res) => (move link, key_res),
+        .Err(err) => {
+            link.close()
+            fail err
+        },
+    }
+}

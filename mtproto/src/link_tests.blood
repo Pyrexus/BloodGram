@@ -1,0 +1,573 @@
+/// Unit tests for `link.blood` using a scripted `std.sys.Net` layer (no real sockets),
+/// plus one `@tag("live")` integration test against Telegram's test DC 2 (`149.154.167.40:443`).
+namespace bloodgram.mtproto;
+
+priv layer ScriptPoll: std.sys.Poll {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused in blocking script test")
+    }
+    fn register(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) fails { std.sys.IoError } { () }
+    fn modify(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) fails { std.sys.IoError } { () }
+    fn deregister(mut _p: std.sys.Poller, _fd: i32) fails { std.sys.IoError } { () }
+    fn wait(mut _p: std.sys.Poller, mut _out: Vec<std.sys.PollEvent>, _timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } { 0u64 }
+    fn close(mut _p: std.sys.Poller) fails { std.sys.IoError } { () }
+}
+
+priv layer ScriptDns: std.sys.Dns {
+    fn resolve(_host: str) -> Vec<str> fails { std.sys.DnsError } {
+        ["127.0.0.1"]
+    }
+}
+
+priv struct ScriptNetState {
+    priv rx_queue: Vec<u8>
+    priv rx_pos: u64
+    priv tx_log: Vec<u8>
+    priv open_fds: i64
+    priv connect_count: u64
+    priv close_count: u64
+    priv last_addr: str
+    priv fail_connect: Option<std.sys.IoKind>
+}
+
+priv fn script_net_new(rx: Vec<u8>) -> std.sync.Shared<std.sync.Mutex<ScriptNetState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(ScriptNetState {
+        rx_queue: rx.clone(),
+        rx_pos: 0u64,
+        tx_log: [],
+        open_fds: 0i64,
+        connect_count: 0u64,
+        close_count: 0u64,
+        last_addr: "",
+        fail_connect: .None,
+    }))
+}
+
+priv fn script_net_failing(kind: std.sys.IoKind) -> std.sync.Shared<std.sync.Mutex<ScriptNetState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(ScriptNetState {
+        rx_queue: [],
+        rx_pos: 0u64,
+        tx_log: [],
+        open_fds: 0i64,
+        connect_count: 0u64,
+        close_count: 0u64,
+        last_addr: "",
+        fail_connect: .Some(kind),
+    }))
+}
+
+priv layer ScriptNet(state: std.sync.Shared<std.sync.Mutex<ScriptNetState>>): std.sys.Net {
+    fn socket(_family: std.sys.IpFamily, _kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn connect(addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        let fail_opt = std.sync.Shared.with_mutex<ScriptNetState, Option<std.sys.IoKind>>(state, { mut st =>
+            st.connect_count += 1u64
+            st.last_addr = addr.text()
+            if st.fail_connect is .Some(k) {
+                .Some(k)
+            } else {
+                st.open_fds += 1i64
+                .None
+            }
+        })
+        if fail_opt is .Some(k) {
+            fail std.sys.io(k, "script connect fail")
+        }
+        std.os.from_raw(42i32)
+    }
+    fn connect_start(_addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn set_nonblocking(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError } { () }
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { 0u16 }
+    fn send(_fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<ScriptNetState, ()>(state, { mut st =>
+            for b in bytes { st.tx_log.push(b) }
+        })
+    }
+    fn send_from(_fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let v = tx.view_of()
+        let n = v.len() - from
+        std.sync.Shared.with_mutex<ScriptNetState, ()>(state, { mut st =>
+            for i in from..v.len() { st.tx_log.push(v[i]) }
+        })
+        n
+    }
+    fn send_vectored2(_fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<ScriptNetState, ()>(state, { mut st =>
+            for x in a { st.tx_log.push(x) }
+            for x in b { st.tx_log.push(x) }
+        })
+        a.len() + b.len()
+    }
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } {
+        Option.None
+    }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { Option.None }
+    fn recv_upto(_fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let chunk: Vec<u8> = std.sync.Shared.with_mutex<ScriptNetState, Vec<u8>>(state, { mut st =>
+            if st.rx_pos >= st.rx_queue.len() {
+                []
+            } else {
+                let avail = st.rx_queue.len() - st.rx_pos
+                let take = if avail < max_bytes { avail } else { max_bytes }
+                let out: Vec<u8> = []
+                for i in 0..take {
+                    out.push(st.rx_queue[st.rx_pos + i])
+                }
+                st.rx_pos += take
+                out
+            }
+        })
+        if chunk.len() > 0u64 {
+            into.push_bytes(chunk)
+        }
+        chunk.len()
+    }
+    fn readable(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { 0u64 }
+    fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } { () }
+    fn bind(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "unused")
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = std.os.into_raw(move fd)
+        std.sync.Shared.with_mutex<ScriptNetState, ()>(state, { mut st =>
+            st.open_fds -= 1i64
+            st.close_count += 1u64
+        })
+    }
+}
+
+priv fn link_cfg_direct(host: str, port: u16, mode: TransportMode, obfuscated: bool) -> LinkConfig {
+    LinkConfig {
+        host: host.clone(),
+        port,
+        mode,
+        obfuscated,
+        dc_id: .Some(2i16),
+        proxy: ProxyConfig.None,
+        connect_timeout_ms: 0u64,
+        io_timeout_ms: 0u64,
+        max_frame_bytes: 0u64,
+    }
+}
+
+priv fn make_fake_tls_server_hello(secret: [u8; 16], client_random: [u8; 32]) -> Vec<u8> {
+    // Build ServerHello record (type 0x16, version 0x03 0x03, len 40: 6-byte hdr + 32-byte random + 2 bytes)
+    let sh: Vec<u8> = [
+        0x16u8, 0x03u8, 0x03u8, 0x00u8, 0x28u8,
+        0x02u8, 0x00u8, 0x00u8, 0x24u8, 0x03u8, 0x03u8,
+    ]
+    for _ in 0..32 { sh.push(0u8) } // server_random placeholder at bytes 11..43
+    sh.push(0x00u8)
+    sh.push(0x00u8)
+    // ChangeCipherSpec record (6 bytes)
+    for b in FAKE_TLS_CHANGE_CIPHER_SPEC { sh.push(b) }
+    // First ApplicationData record (5 + 4 bytes)
+    sh.push(0x17u8)
+    sh.push(0x03u8)
+    sh.push(0x03u8)
+    sh.push(0x00u8)
+    sh.push(0x04u8)
+    sh.push(0x01u8)
+    sh.push(0x02u8)
+    sh.push(0x03u8)
+    sh.push(0x04u8)
+
+    // Compute HMAC-SHA256(secret, client_random || sh_with_zero_server_random)
+    let msg: Vec<u8> = []
+    for b in client_random { msg.push(b) }
+    for b in sh { msg.push(b) }
+    let mac = std.crypto.hmac_sha256(secret, msg)
+    for i in 0..32 {
+        sh[11u64 + i] = mac[i]
+    }
+    sh
+}
+
+test "link dc_address table covers prod DC 1..5 and test DC 1..3 for IPv4 and IPv6" {
+    let prod = prod_dc_addresses()
+    let tst = test_dc_addresses()
+    assert prod.len() == 11u64
+    assert tst.len() == 6u64
+
+    let t2 = dc_address(2i16, true, false)
+    assert t2 is .Some(_)
+    if t2 is .Some(d) {
+        assert d.host == "149.154.167.40"
+        assert d.port == 443u16
+        assert d.is_test
+        assert !d.is_ipv6
+    }
+    let p2_v6 = dc_address(2i16, false, true)
+    assert p2_v6 is .Some(_)
+    if p2_v6 is .Some(d) {
+        assert d.host == "2001:67c:4e8:f002::a"
+        assert d.is_ipv6
+    }
+    assert dc_address(9i16, false, false) is .None
+}
+
+test "link pure proxy request builders (SOCKS5 IPv4/IPv6/domain, SOCKS4/4a, HTTP CONNECT Basic + CRLF guard)" {
+    // SOCKS5 IPv4
+    let s5_v4 = socks5_build_connect_request("149.154.167.40", 443u16)?
+    assert s5_v4 == [0x05u8, 0x01u8, 0x00u8, 0x01u8, 149u8, 154u8, 167u8, 40u8, 0x01u8, 0xBBu8]
+
+    // SOCKS5 IPv6
+    let s5_v6 = socks5_build_connect_request("2001:67c:4e8:f002::e", 443u16)?
+    assert s5_v6.len() == 22u64
+    assert s5_v6[3] == 0x04u8
+    assert s5_v6[20] == 0x01u8 && s5_v6[21] == 0xBBu8
+
+    // SOCKS5 domain
+    let s5_dom = socks5_build_connect_request("tg.example", 443u16)?
+    assert s5_dom[3] == 0x03u8 && s5_dom[4] == 10u8
+
+    // SOCKS4 IPv4 and SOCKS4a domain; IPv6 must fail
+    let s4_v4 = socks4_build_connect_request("149.154.167.40", 443u16, "u")?
+    assert s4_v4 == [0x04u8, 0x01u8, 0x01u8, 0xBBu8, 149u8, 154u8, 167u8, 40u8, 'u', 0u8]
+    let s4a = socks4_build_connect_request("tg.example", 443u16, "")?
+    assert s4a[4] == 0u8 && s4a[5] == 0u8 && s4a[6] == 0u8 && s4a[7] == 1u8
+    let s4_v6_bad: Result<Vec<u8>, LinkError> = try { .Ok(socks4_build_connect_request("::1", 443u16, "")?) } catch { e => .Err(e) }
+    assert s4_v6_bad is .Err(.ProxyFailed(_))
+
+    // HTTP CONNECT with Basic auth ("user:pass" -> "dXNlcjpwYXNz") and IPv6 bracketing
+    let h1 = http_connect_build_request("149.154.167.40", 443u16, .Some("user"), .Some("pass"))?
+    assert h1 == "CONNECT 149.154.167.40:443 HTTP/1.1\r\nHost: 149.154.167.40:443\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"
+    let h6 = http_connect_build_request("2001:67c:4e8:f002::e", 443u16, .None, .None)?
+    assert h6 == "CONNECT [2001:67c:4e8:f002::e]:443 HTTP/1.1\r\nHost: [2001:67c:4e8:f002::e]:443\r\n\r\n"
+
+    // CRLF injection must be rejected
+    let h_bad: Result<str, LinkError> = try {
+        .Ok(http_connect_build_request("evil\r\nX-Inject: 1", 443u16, .None, .None)?)
+    } catch { e => .Err(e) }
+    assert h_bad is .Err(.InvalidConfig(_))
+}
+
+@tag("slow")
+test "link direct IPv4 and IPv6 send_frame, recv_frame, obfuscated2, and close" {
+    // 1) Direct Intermediate IPv4
+    let enc = TransportEncoder.new(TransportMode.Intermediate)
+    let server_reply = enc.encode([0x11u8, 0x22u8, 0x33u8, 0x44u8], [], false)?
+    let st1 = script_net_new(server_reply)
+    defer st1.release_mutex()
+    provide { ScriptNet(st1), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let link = MtprotoLink.connect(link_cfg_direct("149.154.167.40", 443u16, TransportMode.Intermediate, false))?
+        defer link.close()
+        link.send_frame([0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8])?
+        let got = link.recv_frame()?
+        assert got == TransportFrame.Payload([0x11u8, 0x22u8, 0x33u8, 0x44u8])
+    }
+    let (open1, closed1, addr1, tx1_len) = std.sync.Shared.with_mutex<ScriptNetState, (i64, u64, str, u64)>(st1, { st =>
+        (st.open_fds, st.close_count, st.last_addr.clone(), st.tx_log.len())
+    })
+    assert open1 == 0i64
+    assert closed1 == 1u64
+    assert addr1 == "149.154.167.40:443"
+    // 4-byte 0xeeeeeeee init + 4-byte len + 4-byte payload = 12 bytes
+    assert tx1_len == 12u64
+
+    // 2) Direct IPv6 + obfuscated2 PaddedIntermediate
+    let st2 = script_net_new([])
+    defer st2.release_mutex()
+    provide { ScriptNet(st2), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let link = MtprotoLink.connect(link_cfg_direct("2001:67c:4e8:f002::e", 443u16, TransportMode.PaddedIntermediate, true))?
+        defer link.close()
+        link.send_frame([1u8, 2u8, 3u8, 4u8])?
+    }
+    let (open2, addr2, tx2_len) = std.sync.Shared.with_mutex<ScriptNetState, (i64, str, u64)>(st2, { st =>
+        (st.open_fds, st.last_addr.clone(), st.tx_log.len())
+    })
+    assert open2 == 0i64
+    assert addr2 == "[2001:67c:4e8:f002::e]:443"
+    // 64-byte obfuscated2 header + >= 8-byte framed payload
+    assert tx2_len >= 72u64
+
+    // 3) Connect timeout classification
+    let st3 = script_net_failing(std.sys.IoKind.TimedOut)
+    defer st3.release_mutex()
+    provide { ScriptNet(st3), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let res: Result<(), LinkError> = try {
+            let l = MtprotoLink.connect(link_cfg_direct("149.154.167.40", 443u16, TransportMode.Abridged, false))?
+            l.close()
+            .Ok(())
+        } catch { e => .Err(e) }
+        assert res is .Err(.Timeout(_))
+    }
+}
+
+@tag("slow")
+test "link SOCKS5 (auth + rejection), SOCKS4, and HTTP CONNECT close socket on every path" {
+    // 1) SOCKS5 with username/password auth succeeding
+    let s5_rx: Vec<u8> = [
+        0x05u8, 0x02u8, // choose user/pass
+        0x01u8, 0x00u8, // auth ok
+        0x05u8, 0x00u8, 0x00u8, 0x01u8, 127u8, 0u8, 0u8, 1u8, 0x01u8, 0xBBu8, // connect ok
+    ]
+    let st_s5 = script_net_new(s5_rx)
+    defer st_s5.release_mutex()
+    provide { ScriptNet(st_s5), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.Intermediate,
+            obfuscated: false,
+            dc_id: .None,
+            proxy: ProxyConfig.Socks5 {
+                host: "127.0.0.1",
+                port: 1080u16,
+                username: .Some("alice"),
+                password: .Some("secret"),
+            },
+            connect_timeout_ms: 0u64,
+            io_timeout_ms: 0u64,
+            max_frame_bytes: 0u64,
+        }
+        let link = MtprotoLink.connect(cfg)?
+        link.close()
+    }
+    assert std.sync.Shared.with_mutex<ScriptNetState, i64>(st_s5, { st => st.open_fds }) == 0i64
+
+    // 2) SOCKS5 auth rejection must close the socket
+    let s5_bad_rx: Vec<u8> = [0x05u8, 0x02u8, 0x01u8, 0x01u8]
+    let st_s5_bad = script_net_new(s5_bad_rx)
+    defer st_s5_bad.release_mutex()
+    provide { ScriptNet(st_s5_bad), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.Intermediate,
+            obfuscated: false,
+            dc_id: .None,
+            proxy: ProxyConfig.Socks5 {
+                host: "127.0.0.1",
+                port: 1080u16,
+                username: .Some("alice"),
+                password: .Some("wrong"),
+            },
+            connect_timeout_ms: 0u64,
+            io_timeout_ms: 0u64,
+            max_frame_bytes: 0u64,
+        }
+        let r: Result<(), LinkError> = try {
+            let l = MtprotoLink.connect(cfg)?
+            l.close()
+            .Ok(())
+        } catch { e => .Err(e) }
+        assert r is .Err(.ProxyFailed(_))
+    }
+    let (open_bad, closed_bad) = std.sync.Shared.with_mutex<ScriptNetState, (i64, u64)>(st_s5_bad, { st =>
+        (st.open_fds, st.close_count)
+    })
+    assert open_bad == 0i64
+    assert closed_bad == 1u64
+
+    // 3) SOCKS4 succeeding
+    let s4_rx: Vec<u8> = [0x00u8, 0x5Au8, 0x01u8, 0xBBu8, 149u8, 154u8, 167u8, 40u8]
+    let st_s4 = script_net_new(s4_rx)
+    defer st_s4.release_mutex()
+    provide { ScriptNet(st_s4), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.Abridged,
+            obfuscated: false,
+            dc_id: .None,
+            proxy: ProxyConfig.Socks4 { host: "127.0.0.1", port: 1081u16, user_id: "u" },
+            connect_timeout_ms: 0u64,
+            io_timeout_ms: 0u64,
+            max_frame_bytes: 0u64,
+        }
+        let link = MtprotoLink.connect(cfg)?
+        link.close()
+    }
+    assert std.sync.Shared.with_mutex<ScriptNetState, i64>(st_s4, { st => st.open_fds }) == 0i64
+
+    // 4) HTTP CONNECT 200 OK with leftover framed packet, and 407 rejection closing fd
+    let enc = TransportEncoder.new(TransportMode.Intermediate)
+    let frame = enc.encode([9u8, 8u8, 7u8, 6u8], [], false)?
+    let http_ok = std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n")
+    for b in frame { http_ok.push(b) }
+    let st_http = script_net_new(http_ok)
+    defer st_http.release_mutex()
+    provide { ScriptNet(st_http), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.Intermediate,
+            obfuscated: false,
+            dc_id: .None,
+            proxy: ProxyConfig.HttpConnect {
+                host: "127.0.0.1",
+                port: 8080u16,
+                username: .Some("user"),
+                password: .Some("pass"),
+            },
+            connect_timeout_ms: 0u64,
+            io_timeout_ms: 0u64,
+            max_frame_bytes: 0u64,
+        }
+        let link = MtprotoLink.connect(cfg)?
+        defer link.close()
+        let got = link.recv_frame()?
+        assert got == TransportFrame.Payload([9u8, 8u8, 7u8, 6u8])
+    }
+    assert std.sync.Shared.with_mutex<ScriptNetState, i64>(st_http, { st => st.open_fds }) == 0i64
+
+    let st_http_407 = script_net_new(std.bytes.of_str("HTTP/1.1 407 Proxy Auth Required\r\n\r\n"))
+    defer st_http_407.release_mutex()
+    provide { ScriptNet(st_http_407), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.Intermediate,
+            obfuscated: false,
+            dc_id: .None,
+            proxy: ProxyConfig.HttpConnect { host: "127.0.0.1", port: 8080u16, username: .None, password: .None },
+            connect_timeout_ms: 0u64,
+            io_timeout_ms: 0u64,
+            max_frame_bytes: 0u64,
+        }
+        let r: Result<(), LinkError> = try {
+            let l = MtprotoLink.connect(cfg)?
+            l.close()
+            .Ok(())
+        } catch { e => .Err(e) }
+        assert r is .Err(.ProxyFailed(_))
+    }
+    assert std.sync.Shared.with_mutex<ScriptNetState, i64>(st_http_407, { st => st.open_fds }) == 0i64
+}
+
+@tag("slow")
+test "link MTProxy Fake-TLS (ee) verifies ServerHello and sends ChangeCipherSpec + obfuscated2" {
+    let secret: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    // Precompute the exact ClientHello that std.sys.Random.Fixed + std.sys.Clock.Fixed will produce.
+    let expected_cr: [u8; 32] = provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let sid = std.sys.Random.bytes(32u64)?
+        let xpub = std.sys.Random.bytes(32u64)?
+        xpub[31] = xpub[31] & 0x7Fu8
+        let ch = fake_tls_build_client_hello(secret, "example.com", sid, xpub, 0u32)?
+        ch.client_random
+    }
+    let sh = make_fake_tls_server_hello(secret, expected_cr)
+    let st = script_net_new(sh)
+    defer st.release_mutex()
+    provide { ScriptNet(st), std.sys.Poll.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Dns.Memory } {
+        let cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.PaddedIntermediate,
+            obfuscated: true,
+            dc_id: .Some(10002i16),
+            proxy: ProxyConfig.MtProxy {
+                host: "127.0.0.1",
+                port: 8443u16,
+                secret: MtProxySecret.FakeTls { secret, domain: "example.com" },
+            },
+            connect_timeout_ms: 0u64,
+            io_timeout_ms: 0u64,
+            max_frame_bytes: 0u64,
+        }
+        let link = MtprotoLink.connect(cfg)?
+        link.close()
+    }
+    let (open_fds, tx) = std.sync.Shared.with_mutex<ScriptNetState, (i64, Vec<u8>)>(st, { s =>
+        (s.open_fds, s.tx_log.clone())
+    })
+    assert open_fds == 0i64
+    // ClientHello (517) + ChangeCipherSpec (6) + ApplicationData header (5) + obfuscated2 init (64) = 592 bytes
+    assert tx.len() == 592u64
+    for i in 0..6 {
+        assert tx[517u64 + i] == FAKE_TLS_CHANGE_CIPHER_SPEC[i]
+    }
+    assert tx[523u64] == 0x17u8
+    assert tx[524u64] == 0x03u8
+    assert tx[525u64] == 0x03u8
+}
+
+@tag("live")
+test "live MTProto auth key creation and ping_delay_disconnect against Telegram test DC 2" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let link_cfg = LinkConfig {
+            host: "149.154.167.40",
+            port: 443u16,
+            mode: TransportMode.PaddedIntermediate,
+            obfuscated: true,
+            dc_id: .Some(10002i16),
+            proxy: ProxyConfig.None,
+            connect_timeout_ms: 15_000u64,
+            io_timeout_ms: 15_000u64,
+            max_frame_bytes: 0u64,
+        }
+        let hs_cfg = HandshakeConfig {
+            dc_id: 10002i32,
+            kind: AuthKeyKind.Permanent,
+            rsa_keys: telegram_test_rsa_keys()?,
+            max_retries: 5u32,
+        }
+        let (link, key_res) = connect_and_create_auth_key(link_cfg, hs_cfg)?
+        defer link.close()
+
+        let sid_bytes = std.sys.Random.bytes(8u64)?
+        let session_id = std.bytes.load_u64_le(sid_bytes, 0u64)
+        let session = Session.new(
+            key_res.auth_key,
+            session_id,
+            key_res.initial_salt,
+            SessionConfig.default_with_offset(key_res.time_offset),
+        )?
+
+        let now = std.sys.Clock.wall().ns / 1_000_000i64
+        let ping_id = 0x123456789ABCDEF0u64
+        session.enqueue_ping(ping_id, 75i32, now)
+        let pad_seed = std.sys.Random.bytes(32u64)?
+        let out_pkts = session.flush_outgoing(now, pad_seed)?
+        for pkt in out_pkts {
+            link.send_frame(pkt)?
+        }
+
+        let got_reply = false
+        for _ in 0..8 {
+            match link.recv_frame()? {
+                .Payload(raw) => {
+                    let now_rx = std.sys.Clock.wall().ns / 1_000_000i64
+                    let events = session.handle_incoming(raw, now_rx)?
+                    for ev in events {
+                        match ev {
+                            .Pong { ping_id: pid } => {
+                                if pid == ping_id { got_reply = true }
+                            },
+                            .RpcError { .. } => {
+                                got_reply = true
+                            },
+                            _ => {},
+                        }
+                    }
+                    if got_reply { break }
+                },
+                .QuickAck(_) => continue,
+                .ErrorCode(code) => fail LinkError.TransportErrorCode(code),
+            }
+        }
+        assert got_reply
+    }
+}
