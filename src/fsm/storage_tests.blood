@@ -1,25 +1,16 @@
 namespace bloodgram
 
-/// What every storage has to do. Storages of other packages can run it too.
-priv fn check_storage() needs { Storage } fails { StorageError } {
-    assert Storage.load("a")? is .None
-    Storage.save("a", .Some("{\"x\":\"é\"}"))?
-    Storage.save("A/../b", .Some("2"))?
-    Storage.save("a", .Some("1"))?
-    assert Storage.load("a")? == .Some("1") && Storage.load("A/../b")? == .Some("2")
-    Storage.save("a", .None)?
-    Storage.save("a", .None)?
-    assert Storage.load("a")? is .None && Storage.load("A/../b")? == .Some("2")
-}
-
 test "the memory storage" {
-    provide { Storage.Memory } { check_storage()? }
+    provide { Storage.Memory } { Storage.check()? }
 }
 
 test "the file storage keeps records in its folder" {
     provide { std.sys.MemFs() } {
         std.sys.Fs.make_dir_all("/states")?
-        provide { Storage.File("/states") } { check_storage()? }
+        provide { Storage.File("/states") } {
+            Storage.check()?
+            Storage.save("A/../b", .Some("2"))?
+        }
         // A new storage on the same folder finds the old records.
         provide { Storage.File("/states") } { assert Storage.load("A/../b")? == .Some("2") }
         assert std.sys.Fs.list("/states")?.len() == 1

@@ -1,0 +1,46 @@
+/// Conversations in an SQLite file.
+namespace bloodgram.sqlite
+
+priv struct Store { db: std.sync.Mutex<bsqlite.Database> }
+
+/// Keeps all records in the SQLite file at `path`, which is created if it does not exist.
+pub layer Storage(path: str): bloodgram.Storage needs { std.sys.Fs } fails { bloodgram.StorageError } {
+    let store: Store = open_store(path)?
+    defer close_store(move store)
+
+    fn load(key: str) -> Option<str> fails { bloodgram.StorageError } { std.sync.Mutex.with(store.db, { mut db => try read_key(mut db, key) })? }
+
+    fn save(key: str, record: Option<str>) fails { bloodgram.StorageError } { std.sync.Mutex.with(store.db, { mut db => try write_key(mut db, key, record) })? }
+}
+
+priv fn open_store(path: str) -> Store needs { std.sys.Fs } fails { bloodgram.StorageError } {
+    let db = bsqlite.Database.open_rw(path) catch { e => fail bloodgram.StorageError { detail: "cannot open $path: $e" } }
+    db.set_busy_timeout(std.time.seconds(5))
+    let made = try db.exec("CREATE TABLE IF NOT EXISTS bloodgram_records (key TEXT PRIMARY KEY, record TEXT NOT NULL)")
+    if made is .Err(e) {
+        bsqlite.Database.close(move db)
+        fail bloodgram.StorageError { detail: "cannot use $path: $e" }
+    }
+    Store { db: std.sync.Mutex.new(move db) }
+}
+
+priv fn close_store(move s: Store) needs { std.sys.Fs } {
+    let Store { db } = move s
+    bsqlite.Database.close(std.sync.Mutex.into_inner(move db))
+}
+
+priv fn read_key(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } fails { bloodgram.StorageError } {
+    let rows = db.query_params("SELECT record FROM bloodgram_records WHERE key = ?", [bsqlite.OwnedVal.text(key)]) catch { e => fail bloodgram.StorageError { detail: "SQLite: $e" } }
+    let .Some(cell) = rows.cell(0, 0) else { return .None }
+    let .Some(text) = cell.as_str() else { fail bloodgram.StorageError { detail: "the record of $key is not text" } }
+    .Some(text.clone())
+}
+
+priv fn write_key(mut db: bsqlite.Database, key: str, record: Option<str>) needs { std.sys.Fs } fails { bloodgram.StorageError } {
+    let done = if record is .Some(r) {
+        try db.exec_params("INSERT INTO bloodgram_records (key, record) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET record = excluded.record", [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(r)])
+    } else {
+        try db.exec_params("DELETE FROM bloodgram_records WHERE key = ?", [bsqlite.OwnedVal.text(key)])
+    }
+    if done is .Err(e) { fail bloodgram.StorageError { detail: "SQLite: $e" } }
+}

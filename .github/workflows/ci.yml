@@ -51,9 +51,43 @@ jobs:
           if git grep -lE '^test "' -- '*.blood' | grep -v '_tests\.blood$'; then echo "tests belong in *_tests.blood"; exit 1; fi
           task=${{ matrix.task }}
           files=$(git ls-files '*_tests.blood' | awk -v n="${task#test-}" 'NR % 5 == n % 5')
-          if [ -n "$files" ]; then echo "$files"; blood test --skip-tag live $files; fi
+          if [ -n "$files" ]; then echo "$files"; blood test --skip-tag live --skip-tag database $files; fi
       - name: blood test against Telegram's test servers
         if: matrix.task == 'live'
         run: |
           files=$(git grep -l '^@tag("live")' -- '*_tests.blood' || true)
           if [ -n "$files" ]; then blood test --tag live $files; else echo "no live tests yet"; fi
+  databases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 30
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      BLOOD_VERSION: 0.0.28
+      BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+      REDIS_URL: redis://127.0.0.1:6379/0
+      # A server that lives as long as this job.
+      POSTGRES_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  blood-$BLOOD_VERSION-linux-x86_64.tar.gz" | sha256sum -c
+          tar xzf *.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: blood test against Redis and PostgreSQL
+        run: blood test --tag database storage/redis/src/storage_tests.blood storage/postgres/src/storage_tests.blood

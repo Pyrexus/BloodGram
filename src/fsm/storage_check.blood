@@ -1,0 +1,24 @@
+namespace bloodgram
+
+/// Tries out a storage: writes, replaces, reads and removes a few records whose keys begin with
+/// `check:`. For the tests of a storage you write yourself.
+pub fn Storage.check() needs { Storage } fails { StorageError } {
+    let odd = "check:A/../b ' \" é"
+    Storage.save("check:a", .None)?
+    expect_record("check:a", .None)?
+    Storage.save("check:a", .Some("{\"x\":\"é\"}"))?
+    expect_record("check:a", .Some("{\"x\":\"é\"}"))?
+    Storage.save(odd, .Some("2"))?
+    Storage.save("check:a", .Some("1"))?
+    expect_record("check:a", .Some("1"))?
+    expect_record(odd, .Some("2"))?
+    Storage.save("check:a", .None)?
+    Storage.save("check:a", .None)?
+    expect_record("check:a", .None)?
+    expect_record(odd, .Some("2"))?
+    Storage.save(odd, .None)?
+}
+
+priv fn expect_record(key: str, want: Option<str>) needs { Storage } fails { StorageError } {
+    if Storage.load(key)? != want { fail StorageError { detail: "the record $key is not what was saved" } }
+}

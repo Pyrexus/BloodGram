@@ -36,3 +36,14 @@ test "an exported session holds the login only" {
         assert refused
     }
 }
+
+test "a session can live in the storage of a bot" {
+    provide { bloodgram.Storage.Memory, SessionStore.InStorage } {
+        Session { me: 5, dc: 4 }.save("main")?
+        let .Some(back) = Session.load("main")? else { fail SessionError { detail: "nothing was stored" } }
+        assert back.me == 5
+        assert back.dc == 4
+        SessionStore.save("main", .None)?
+        assert Session.load("main")? is .None
+    }
+}

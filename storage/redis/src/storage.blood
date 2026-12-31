@@ -1,0 +1,63 @@
+/// Conversations in Redis.
+namespace bloodgram.redis
+
+/// Connections that nobody uses now.
+priv struct Idle { conns: std.sync.Mutex<Vec<redis.Client>> }
+
+priv const MAX_IDLE: u64 = 8
+
+/// Keeps each record under `prefix` and its key. `ttl_seconds` forgets conversations in which nothing
+/// happened for that long; 0 keeps them for ever. `redis.Config.from_url` reads a `redis://` address.
+pub layer Storage(config: redis.Config, prefix: str, ttl_seconds: u64): bloodgram.Storage needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
+    let idle: Idle = no_connections()
+    defer close_all(move idle)
+
+    fn load(key: str) -> Option<str> fails { bloodgram.StorageError } { with_connection(idle, config, { mut c => try c.get_str("$prefix$key") })? }
+
+    fn save(key: str, record: Option<str>) fails { bloodgram.StorageError } {
+        with_connection(idle, config, { mut c => try write_key(mut c, "$prefix$key", record, ttl_seconds) })?
+    }
+}
+
+priv fn no_connections() -> Idle { Idle { conns: std.sync.Mutex.new(Vec.new_linear<redis.Client>()) } }
+
+priv fn close_all(move idle: Idle) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let Idle { conns } = move idle
+    Vec.drain_with(std.sync.Mutex.into_inner(move conns)) { move c => redis.Client.close(move c) }
+}
+
+/// Gives a connection to `work` and keeps it for the next call. A server may end idle connections,
+/// so a kept one that turns out to be dead is replaced once. All `work` here may safely run twice.
+priv fn with_connection<T>(idle: Idle, config: redis.Config, work: |mut redis.Client| -> Result<T, redis.Error>) -> T needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { bloodgram.StorageError } {
+    let kept = std.sync.Mutex.with(idle.conns, { mut v => try v.pop_linear() })
+    match move kept {
+        .Ok(c) => {
+            let done = work(mut c)
+            let dead = c.is_closed()
+            give_back(idle, move c)
+            match move done {
+                .Ok(r) => return r,
+                .Err(e) => if !dead { fail bloodgram.StorageError { detail: "Redis: $e" } },
+            }
+        },
+        .Err(_) => {},
+    }
+    let fresh = redis.Client.connect(config) catch { e => fail bloodgram.StorageError { detail: "cannot connect to Redis: $e" } }
+    let done = work(mut fresh)
+    give_back(idle, move fresh)
+    match move done {
+        .Ok(r) => r,
+        .Err(e) => fail bloodgram.StorageError { detail: "Redis: $e" },
+    }
+}
+
+priv fn give_back(idle: Idle, move c: redis.Client) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let room = !c.is_closed() && std.sync.Mutex.with(idle.conns, { mut v => v.len() }) < MAX_IDLE
+    if room { std.sync.Mutex.with(idle.conns, { mut v => v.push_linear(move c) }) } else { redis.Client.close(move c) }
+}
+
+priv fn write_key(mut c: redis.Client, key: str, record: Option<str>, ttl_seconds: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { redis.Error } {
+    if record is .Some(r) {
+        if ttl_seconds == 0 { c.set(key, r)? } else { c.set_ex(key, r, ttl_seconds)? }
+    } else { let _ = c.del(key)? }
+}

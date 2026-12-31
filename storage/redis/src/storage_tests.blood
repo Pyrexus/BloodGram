@@ -1,0 +1,17 @@
+namespace bloodgram.redis
+
+/// Needs a server: REDIS_URL holds its address.
+@tag("database")
+test "the Redis storage" {
+    provide { std.sys.Host, tls.Unaudited, std.tasks.PoolTasks } {
+        let config = redis.Config.from_url(std.sys.Env.var("REDIS_URL") ?? "")?
+        provide { Storage(config, "bloodgram-test:", 0) } {
+            bloodgram.Storage.check()?
+            std.tasks.for_n_unordered(40, 8) { i => let _ = try bloodgram.Storage.save("k$i", .Some("$i")) }
+            for i in 0..40 {
+                assert bloodgram.Storage.load("k$i")? == .Some("$i")
+                bloodgram.Storage.save("k$i", .None)?
+            }
+        }
+    }
+}

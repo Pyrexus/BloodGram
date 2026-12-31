@@ -1,0 +1,79 @@
+/// Conversations in PostgreSQL.
+namespace bloodgram.postgres
+
+/// Connections that nobody uses now.
+priv struct Idle { conns: std.sync.Mutex<Vec<pg.Conn>> }
+
+priv const MAX_IDLE: u64 = 8
+
+/// Keeps all records in the table `bloodgram_records`, which is created if it does not exist.
+/// `pg.Config.from_url` reads a `postgres://` address.
+pub layer Storage(config: pg.Config): bloodgram.Storage needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { bloodgram.StorageError } {
+    let idle: Idle = open_idle(config)?
+    defer close_all(move idle)
+
+    fn load(key: str) -> Option<str> fails { bloodgram.StorageError } { with_connection(idle, config, { mut c => try read_key(mut c, key) })? }
+
+    fn save(key: str, record: Option<str>) fails { bloodgram.StorageError } { with_connection(idle, config, { mut c => try write_key(mut c, key, record) })? }
+}
+
+priv fn open_idle(config: pg.Config) -> Idle needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { bloodgram.StorageError } {
+    let idle = no_connections()
+    let made = try with_connection(idle, config, { mut c => try c.exec("CREATE TABLE IF NOT EXISTS bloodgram_records (key TEXT PRIMARY KEY, record TEXT NOT NULL)", [], 0, .None) })
+    if made is .Err(e) {
+        close_all(move idle)
+        fail e
+    }
+    idle
+}
+
+priv fn no_connections() -> Idle { Idle { conns: std.sync.Mutex.new(Vec.new_linear<pg.Conn>()) } }
+
+priv fn close_all(move idle: Idle) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let Idle { conns } = move idle
+    Vec.drain_with(std.sync.Mutex.into_inner(move conns)) { move c => pg.Conn.close(move c) }
+}
+
+/// Gives a connection to `work` and keeps it for the next call. A server may end idle connections,
+/// so a kept one that turns out to be dead is replaced once. All `work` here may safely run twice.
+priv fn with_connection<T>(idle: Idle, config: pg.Config, work: |mut pg.Conn| -> Result<T, pg.Error>) -> T needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { bloodgram.StorageError } {
+    let kept = std.sync.Mutex.with(idle.conns, { mut v => try v.pop_linear() })
+    match move kept {
+        .Ok(c) => {
+            let done = work(mut c)
+            let dead = c.is_closed()
+            give_back(idle, move c)
+            match move done {
+                .Ok(r) => return r,
+                .Err(e) => if !dead { fail bloodgram.StorageError { detail: "PostgreSQL: $e" } },
+            }
+        },
+        .Err(_) => {},
+    }
+    let fresh = pg.connect(config) catch { e => fail bloodgram.StorageError { detail: "cannot connect to PostgreSQL: $e" } }
+    let done = work(mut fresh)
+    give_back(idle, move fresh)
+    match move done {
+        .Ok(r) => r,
+        .Err(e) => fail bloodgram.StorageError { detail: "PostgreSQL: $e" },
+    }
+}
+
+priv fn give_back(idle: Idle, move c: pg.Conn) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let room = !c.is_closed() && std.sync.Mutex.with(idle.conns, { mut v => v.len() }) < MAX_IDLE
+    if room { std.sync.Mutex.with(idle.conns, { mut v => v.push_linear(move c) }) } else { pg.Conn.close(move c) }
+}
+
+priv fn read_key(mut c: pg.Conn, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let found = c.query("SELECT record FROM bloodgram_records WHERE key = $1", [pg.Param.text(key)], 1, .Auto)?
+    if found.rows.is_empty() { return .None }
+    let .Some(bytes) = found.rows[0][0] else { return .None }
+    let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail pg.Error.Codec("the record of $key is not text") }
+    .Some(text)
+}
+
+priv fn write_key(mut c: pg.Conn, key: str, record: Option<str>) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    if record is .Some(r) {
+        let _ = c.exec("INSERT INTO bloodgram_records (key, record) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET record = excluded.record", [pg.Param.text(key), pg.Param.text(r)], 2, .Auto)?
+    } else { let _ = c.exec("DELETE FROM bloodgram_records WHERE key = $1", [pg.Param.text(key)], 3, .Auto)? }
+}

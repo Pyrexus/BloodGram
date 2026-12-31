@@ -62,6 +62,14 @@ pub layer SessionStore.File(move dir: str): SessionStore needs { std.sys.Fs } {
     }
 }
 
+/// Keeps sessions in the bot framework's `Storage`, so also in SQLite, Redis or PostgreSQL. Whoever
+/// can read that storage can act as the account.
+pub layer SessionStore.InStorage: SessionStore needs { bloodgram.Storage } {
+    fn load(name: str) -> Option<str> fails { SessionError } { bloodgram.Storage.load("session:$name") catch { bloodgram.StorageError { detail } => fail SessionError { detail } } }
+
+    fn save(name: str, session: Option<str>) fails { SessionError } { bloodgram.Storage.save("session:$name", session) catch { bloodgram.StorageError { detail } => fail SessionError { detail } } }
+}
+
 priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.AtomicFile.create(path, 0o600)?
     std.sys.AtomicFile.write_all(file, std.bytes.of_str(text)) catch {
