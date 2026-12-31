@@ -1,0 +1,78 @@
+/// Opening Mini Apps, and the feed.
+namespace bloodgram.client
+
+/// How a Mini App is opened.
+pub struct WebAppOptions {
+    /// The text after `startapp=`.
+    pub start: Option<str> = .None
+    /// The name of the app's platform, as Mini Apps read it.
+    pub platform: str = "android"
+    pub compact: bool = false
+    pub fullscreen: bool = false
+}
+
+/// The address of a bot's Mini App with the account's signed data in it. Treat it as a secret:
+/// whoever has it can act there as the account. `url` is that of the pressed button, if there was one.
+pub fn Client.open_web_app(chat: Who, bot: Who, url: Option<str> = .None, w: WebAppOptions = WebAppOptions {}) -> bloodgram.tl.WebViewResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_request_web_view(bloodgram.tl.MessagesRequestWebView { compact: w.compact, fullscreen: w.fullscreen, peer: Client.input_peer(chat)?, bot: Client.input_user(bot)?, url: url.clone(), start_param: w.start.clone(), platform: w.platform.clone() })?
+}
+
+/// The same for the app behind the bot's profile button.
+pub fn Client.get_main_web_app(chat: Who, bot: Who, w: WebAppOptions = WebAppOptions {}) -> bloodgram.tl.WebViewResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_request_main_web_view(bloodgram.tl.MessagesRequestMainWebView { compact: w.compact, fullscreen: w.fullscreen, peer: Client.input_peer(chat)?, bot: Client.input_user(bot)?, start_param: w.start.clone(), platform: w.platform.clone() })?
+}
+
+/// The same for a link `t.me/bot/name`.
+pub fn Client.get_web_app_link_url(chat: Who, bot: Who, name: str, w: WebAppOptions = WebAppOptions {}) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let app: bloodgram.tl.InputBotApp = .ShortName { bot_id: Client.input_user(bot)?, short_name: name.clone() }
+    bloodgram.tl.Api.messages_request_app_web_view(bloodgram.tl.MessagesRequestAppWebView { compact: w.compact, fullscreen: w.fullscreen, peer: Client.input_peer(chat)?, app, start_param: w.start.clone(), platform: w.platform.clone() })?.url
+}
+
+/// The same for a button under the text field, which tells the app nothing about the chat.
+pub fn Client.get_web_app_url(bot: Who, url: str, w: WebAppOptions = WebAppOptions {}) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_request_simple_web_view(bloodgram.tl.MessagesRequestSimpleWebView { compact: w.compact, fullscreen: w.fullscreen, bot: Client.input_user(bot)?, url: .Some(url.clone()), start_param: w.start.clone(), platform: w.platform.clone() })?.url
+}
+
+/// New posts of the account's channels in one list. To go on, give a position from the last answer.
+pub fn Client.get_newsfeed(after: Option<bloodgram.tl.FeedPosition> = .None, folder: i32 = 0, limit: i32 = 50) -> bloodgram.tl.FeedFeedMessages needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.feed_get_feed(bloodgram.tl.FeedGetFeed { filter_id: folder, offset_position: after.clone(), add_offset: 0, limit, hash: 0 })?
+    if r is .FeedMessages(d) { Client.learn(d.users, d.chats) }
+    r
+}
+
+pub fn Client.read_newsfeed(up_to: bloodgram.tl.FeedPosition, folder: i32 = 0) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.feed_read_feed(bloodgram.tl.FeedReadFeed { filter_id: folder, max_position: up_to.clone() })?) }
+
+priv fn for_you(query: Option<str>, refresh: bool, limit: i32) -> bloodgram.tl.FeedForYouFeed needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.feed_get_for_you(bloodgram.tl.FeedGetForYou { refresh, query: query.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// Posts that Telegram recommends.
+pub fn Client.get_recommended_newsfeed(refresh: bool = false, limit: i32 = 50) -> bloodgram.tl.FeedForYouFeed needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { for_you(.None, refresh, limit)? }
+
+pub fn Client.search_recommended_newsfeed(text: str, limit: i32 = 50) -> bloodgram.tl.FeedForYouFeed needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { for_you(.Some(text.clone()), false, limit)? }
+
+pub fn Client.get_newsfeed_interest_categories() -> bloodgram.tl.FeedInterestCategories needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.feed_get_interest_categories(bloodgram.tl.FeedGetInterestCategories { hash: 0 })? }
+
+pub fn Client.set_newsfeed_interest_categories(ids: Vec<i32>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.feed_set_interest_categories(bloodgram.tl.FeedSetInterestCategories { category_ids: ids.clone() })? }
+
+/// Says whether more posts like this one are wanted.
+pub fn Client.set_newsfeed_message_interest(chat: Who, id: i32, wanted: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let peer = Client.input_peer(chat)?
+    let _ = if wanted { bloodgram.tl.Api.feed_like_post(bloodgram.tl.FeedLikePost { peer, msg_id: id })? } else { bloodgram.tl.Api.feed_dislike_post(bloodgram.tl.FeedDislikePost { peer, msg_id: id })? }
+}
+
+pub fn Client.get_newsfeed_sponsored_messages(recommended: bool = false) -> bloodgram.tl.MessagesSponsoredMessages needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.feed_get_sponsored_messages(bloodgram.tl.FeedGetSponsoredMessages { for_you: recommended })?
+    if r is .SponsoredMessages(d) { Client.learn(d.users, d.chats) }
+    r
+}
+
+/// Tells Telegram that an advertisement was seen. `id` is its `random_id`.
+pub fn Client.view_newsfeed_sponsored_message(id: bloodgram.tl.Blob) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_view_sponsored_message(bloodgram.tl.MessagesViewSponsoredMessage { random_id: id.clone() })? }
+
+pub fn Client.click_newsfeed_sponsored_message(id: bloodgram.tl.Blob, media: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_click_sponsored_message(bloodgram.tl.MessagesClickSponsoredMessage { media, random_id: id.clone() })? }
+
+/// Reports an advertisement. The first answer lists the reasons; call again with the `option` chosen.
+pub fn Client.report_newsfeed_sponsored_message(id: bloodgram.tl.Blob, option: Vec<u8> = []) -> bloodgram.tl.ChannelsSponsoredMessageReportResult needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_report_sponsored_message(bloodgram.tl.MessagesReportSponsoredMessage { random_id: id.clone(), option: bloodgram.tl.Blob { data: option.clone() } })? }
