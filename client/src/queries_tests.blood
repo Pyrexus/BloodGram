@@ -12,9 +12,12 @@ priv shareable service Asked {
 /// query fails.
 priv layer Recorder(answers: Vec<Vec<u8>>): bloodgram.tl.Api, Asked {
     let asked: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>> = std.sync.Shared.new_mutex<Vec<Vec<u8>>>([])
+    // Apart from `asked`, so that `forget` does not start the answers again.
+    let next: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
 
     fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
-        let i = std.sync.Shared.with_mutex(asked, { mut a => a.push(query.clone()); a.len() - 1 })
+        std.sync.Shared.with_mutex(asked, { mut a => a.push(query.clone()) })
+        let i = std.sync.Shared.with_mutex(next, { mut n => n += 1; n - 1 })
         if i >= answers.len() { fail .Network { detail: "no more answers" } }
         answers[i].clone()
     }
