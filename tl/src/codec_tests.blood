@@ -1,0 +1,32 @@
+namespace bloodgram.tl
+
+/// Decodes `hex` as a `T`, encodes it again and compares.
+priv fn check_codec<T: Tl>(name: str, hex: str) needs { std.test.Asserts } {
+    let bytes = std.enc.hex_decode_vec(hex) ?? []
+    let r = Reader.new(move bytes)
+    let back = try { std.enc.hex_str(encode<T>(Tl.take<T>(mut r)?)) } catch { e => "${e}" }
+    std.test.assert_eq(name, back, hex)
+    assert r.left() == 0
+}
+
+test "blobs of all lengths around the borders" {
+    for n in [0u64, 1, 2, 3, 4, 252, 253, 254, 255, 256, 257, 70000] {
+        let b = Blob { data: Vec.filled(n, 7u8) }
+        let bytes = encode<Blob>(b)
+        assert bytes.len() % 4 == 0
+        assert decode<Blob>(move bytes)? == b
+    }
+}
+
+priv fn refused<T: Tl>(move data: Vec<u8>) -> str { try { let _ = decode<T>(move data)?; "ok" } catch { TlError.Short { .. } => "short", TlError.Unknown { .. } => "unknown", TlError.TooDeep { .. } => "deep" } }
+
+test "damaged data is refused" {
+    assert refused<Blob>([]) == "short"
+    assert refused<Blob>([5, 1, 2]) == "short"
+    assert refused<Blob>([254, 1]) == "short"
+    assert refused<Blob>([255, 1, 1, 1]) == "short"
+    assert refused<i64>([1, 2, 3, 4]) == "short"
+    assert refused<bool>([1, 2, 3, 4]) == "unknown"
+    // A vector that claims four billion items.
+    assert refused<Vec<i32>>([0x15, 0xc4, 0xb5, 0x1c, 255, 255, 255, 255]) == "short"
+}
