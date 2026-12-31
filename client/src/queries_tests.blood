@@ -1,0 +1,63 @@
+/// The methods of a client against what Telegram's schema asks for: each test names the queries that
+/// a call has to send and gives the answers that a server could send back.
+namespace bloodgram.client
+
+/// The queries that were sent.
+priv shareable service Asked {
+    fn queries() -> Vec<Vec<u8>>;
+    fn forget();
+}
+
+/// Answers the queries with `answers`, in order, and remembers them. After the last answer every
+/// query fails.
+priv layer Recorder(answers: Vec<Vec<u8>>): bloodgram.tl.Api, Asked {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>> = std.sync.Shared.new_mutex<Vec<Vec<u8>>>([])
+
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let i = std.sync.Shared.with_mutex(asked, { mut a => a.push(query.clone()); a.len() - 1 })
+        if i >= answers.len() { fail .Network { detail: "no more answers" } }
+        answers[i].clone()
+    }
+
+    fn queries() -> Vec<Vec<u8>> { std.sync.Shared.with_mutex(asked, { a => a.clone() }) }
+    fn forget() { std.sync.Shared.with_mutex(asked, { mut a => a = [] }) }
+}
+
+/// Whether `want` was the only query since the last time.
+priv fn only_asked<Q: bloodgram.tl.Tl>(want: Q) -> bool needs { Asked } {
+    let got = Asked.queries()
+    Asked.forget()
+    got == [bloodgram.tl.encode(want)]
+}
+
+/// How friends() and the group 4 look in queries.
+priv fn ada() -> bloodgram.tl.InputPeer { .User { user_id: 5, access_hash: 50 } }
+priv fn channel() -> bloodgram.tl.InputPeer { .Channel { channel_id: 7, access_hash: 70 } }
+
+test "queries: moderation of chats" {
+    let there: Who = .Id(channel_id(7))
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        // Without answers every call fails after its query; only the query counts here.
+        let _: Option<()> = try Client.set_slow_mode(there, 30)
+        assert only_asked(bloodgram.tl.ChannelsToggleSlowMode { channel: test_place(), seconds: 30 })
+        let _: Option<()> = try Client.set_chat_description(there, "about")
+        assert only_asked(bloodgram.tl.MessagesEditChatAbout { peer: channel(), about: "about" })
+        let _: Option<()> = try Client.leave_chat(there)
+        assert only_asked(bloodgram.tl.ChannelsLeaveChannel { channel: test_place() })
+        let _: Option<()> = try Client.leave_chat(.Id(group_id(4)), true)
+        assert only_asked(bloodgram.tl.MessagesDeleteChatUser { revoke_history: true, chat_id: 4, user_id: .Me })
+        let _: Option<()> = try Client.set_chat_username(there, "@name")
+        assert only_asked(bloodgram.tl.ChannelsUpdateUsername { channel: test_place(), username: "name" })
+        let _: Option<()> = try Client.block_user(.Id(5))
+        assert only_asked(bloodgram.tl.ContactsBlock { id: ada() })
+    }
+}
+
+test "answers: chats in common are remembered" {
+    let group: bloodgram.tl.Chat = .Chat(bloodgram.tl.ChatData { id: 4, title: "g", photo: .Empty, participants_count: 2, date: 1, version: 1 })
+    provide { Client.Local(1, false, friends()), Recorder([bloodgram.tl.encode(bloodgram.tl.MessagesChats.Chats { chats: [group] })]) } {
+        assert Client.get_common_chats(.Id(5), 10)?.len() == 1
+        assert only_asked(bloodgram.tl.MessagesGetCommonChats { user_id: .InputUser { user_id: 5, access_hash: 50 }, max_id: 0, limit: 10 })
+        assert Client.known(group_id(4)) is .Some(_)
+    }
+}
