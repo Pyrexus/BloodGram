@@ -1,6 +1,6 @@
 # BloodGram plan
 
-Status: waiting for owner approval. No library code exists yet.
+Status: approved by the owner on 2026-12-31 and being built. Progress is in [timeline.md](timeline.md).
 
 ## Goals
 

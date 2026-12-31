@@ -2,11 +2,11 @@
 
 ## CURRENT STATE
 
-- **Phase:** 3, bot framework, in progress; phase 4 crypto and transports in parallel
+- **Phase:** 5 and 6, client package; phase 4 crypto, session and network in parallel
 - **Work in progress:** client package (lead); fixes, handshake, session and network (Neon, branch `phase4/crypto-transport`)
 - **Active sub-agents:** agy (Antigravity CLI, Gemini 4 Neon XHigh), at the owner's request; the lead reviews its work before merging
 - **Blockers:** none. A test bot token and an `api_id` are needed later for live tests
-- **Exact next step:** client package: session storage, peers and update gaps; review Neon's fixes and merge
+- **Exact next step:** the client methods still marked `todo` in parity.md; review and merge Neon's parts, then join session and client
 
 ## LOG
 
@@ -52,6 +52,12 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T035 | 2026-12-31 21:10 | lead | delegate | branch phase4/crypto-transport | Next part for Neon | PLANNED: the fixes, then MTProto wire types, auth key handshake, session and network link | |
 | T036 | 2026-12-31 21:20 | lead | create | tl, tools/gen/tl.py, schema/telegram_api.tl | Phase 4: the types and functions of the Telegram API | done; all 1,793 constructors and 911 functions agree with a second encoder in Python; 160 of 160 tests pass in CI | this commit and the six before it |
 | T037 | 2026-12-31 21:20 | lead | create | README.md | The repo had none | done | see git log |
+| T038 | 2026-12-31 21:05 | lead | create | tl/src/api.blood, tl/src/gen_updates.blood, client | Phase 5, the parts that do not need the network: error helpers, peers, order of updates, sessions, login | done; 170 of 170 tests pass in CI, with scripted answers only | 430aa48 to a48c195 |
+| T039 | 2026-12-31 21:05 | lead | create | client/src/files.blood, client/src/waits.blood | Uploads, downloads and obeying FLOOD_WAIT | done; round trips of files tested in CI | 8ad4e6b, e47602c |
+| T040 | 2026-12-31 21:38 | lead | edit | tools/gen/tl.py | Variant names such as InputMessagesFilterPhotos were long | names lose the words they share with their type; generated tests still agree with the Python encoder | a8db200 |
+| T041 | 2026-12-31 21:38 | lead | create | client/src | Phase 6: high-level methods for messages, media, chats, members, topics, invites, people, account and bots | done; type-checked, 188 of 189 tests passed in CI (one test did not compile, fixed after) | af9165a to a8fc101 |
+| T042 | 2026-12-31 21:38 | owner | delegate | branch phase4/crypto-transport | The owner gave Neon its second task | in progress: part 1 done, part 2 being written | |
+| T043 | 2026-12-31 21:38 | lead | create | client/src | Stories, stickers, gifts, reading, routes, filters and dispatch | in progress | |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".
