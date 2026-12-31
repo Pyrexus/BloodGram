@@ -40,6 +40,7 @@ The whole program, with its `main`, is [examples/src/echo.blood](examples/src/ec
 
 - [survey](examples/src/survey.blood): a conversation in steps that survives a restart
 - [menu](examples/src/menu.blood): buttons, formatting, default settings, and staying within Telegram's limits
+- [many](examples/src/many.blood): several bots in one process
 
 Run one from this repository with Blood 0.0.28:
 
@@ -50,7 +51,7 @@ BOT_TOKEN=... blood run examples.echo.main
 ## How it fits together
 
 - **Your bot is one layer** of the `App` service. `routes()` says which updates you want; `handle` gets each one with the name of its route.
-- **Services are swapped, not configured.** `Bot.Live` talks to Telegram and `Bot.Mock` answers from a script, so handlers are tested without a network. `Storage.Memory` and `Storage.File` keep conversations.
+- **Services are swapped, not configured.** `Bot.Live` talks to Telegram and `Bot.Mock` answers from a script, so handlers are tested without a network; an `Actor` plays the user: `d.feed(Actor {}.writes("/start"))`. `Storage.Memory` and `Storage.File` keep conversations; the packages in [storage](storage) do so in SQLite, Redis and PostgreSQL.
 - **Extra behaviour is a layer around the bot**: `Bot.Throttle` keeps to the message limits, `Bot.Retry` waits when Telegram asks for it, `Bot.Defaults` sets the parse mode and more.
 - **Updates of one conversation run in order**; different conversations run at the same time.
 

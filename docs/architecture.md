@@ -86,9 +86,9 @@ BloodGram/
     testing/               mock bot, update feeder, mock servers
   ext/
     crypto_awslc/          optional native cipher (C shim)
-    storage_sqlite/        optional SQLite sessions and FSM
-    storage_redis/         optional Redis FSM
-    storage_pg/            optional PostgreSQL FSM
+    storage/sqlite/        optional SQLite storage, for conversations and sessions
+    storage/redis/         the same in Redis
+    storage/postgres/      the same in PostgreSQL
   tools/gen/               code generators, written in Blood
   schema/                  pinned input schemas with source and hash
   examples/                small runnable bots and clients

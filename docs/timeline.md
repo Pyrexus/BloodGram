@@ -67,7 +67,11 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T050 | 2026-12-31 22:30 | lead | edit | .github/workflows/ci.yml | Tests against Telegram's test servers got a job of their own, whose failure does not count | done | see git log |
 | T051 | 2026-12-31 22:30 | lead | fix | mtproto/src/transport.blood | Telegram puts more than 15 bytes of padding behind unencrypted messages; the decoder refused them | done; on the review branch five of five live key exchanges in padded mode work | see git log |
 | T052 | 2026-12-31 22:30 | lead | decision, fix | client/src/run.blood | `serve_client` made `Client` and `Api` inside, where a handler could not reach them | they are now provided around it, next to the app, as in the bot framework | see git log |
-| T053 | 2026-12-31 22:30 | lead | create | client/src/console.blood, routes.blood | Login at the terminal, stopping with Ctrl+C, hooks for start, stop and connections, two more kinds of updates | type-checked; CI run pending | see git log |
+| T053 | 2026-12-31 22:30 | lead | create | client/src/console.blood, routes.blood | Login at the terminal, stopping with Ctrl+C, hooks for start, stop and connections, two more kinds of updates | done; CI passes; the hidden password and Ctrl+C were not tried in a real terminal | see git log |
+| T054 | 2026-12-31 23:10 | lead | create | client/src/files.blood | A transfer could not be stopped | done: `Progress.stopped`; CI passes | see git log |
+| T055 | 2026-12-31 23:10 | lead | create | storage/, ci.yml | SQLite, Redis and PostgreSQL storages on Blood's own packages; the `sql` interface cannot be shared between parallel workers, so connections are held directly | done; CI passes with real Redis 7 and PostgreSQL 17 servers | see git log |
+| T056 | 2026-12-31 23:10 | lead | decision | storage/ | Blood has no MongoDB client | MongoDB skipped; `Storage` can be implemented by anyone | see git log |
+| T057 | 2026-12-31 23:10 | lead | create | src/app/actor.blood, examples/src/many.blood | Pretend users for tests; several bots in one process | type-checked; CI run pending | see git log |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

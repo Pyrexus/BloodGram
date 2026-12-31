@@ -694,7 +694,7 @@ All constructors and functions are generated, so status is tracked per group. `t
 | Typed errors, including retry-after and chat migration | `exceptions.py` | 2 | tested |
 | Enums: `bot_command_scope_type`, `bot_subscription_updated_state`, `button_style`, `chat_action`, `chat_boost_source_type`, `chat_member_status`, `chat_type`, `content_type`, `currency`, `dice_emoji`, `encrypted_passport_element`, `inline_query_result_type`, `input_media_type`, `input_paid_media_type`, `input_profile_photo_type`, `input_rich_block_type`, `input_story_content_type`, `keyboard_button_poll_type_type`, `mask_position_point`, `menu_button_type`, `message_entity_type`, `message_origin_type`, `owned_gift_type`, `paid_media_type`, `parse_mode`, `passport_element_error_type`, `poll_type`, `reaction_type_type`, `revenue_withdrawal_state_type`, `rich_block_type`, `rich_text_type`, `sticker_format`, `sticker_type`, `story_area_type_type`, `topic_icon_color`, `transaction_partner_type`, `transaction_partner_user_transaction_type_enum`, `update_type` | `enums/` | 2 | done |
 | Router tree with nested routers | `dispatcher/router.py` | 3 | tested |
-| Dispatcher, long polling, several bots in one process | `dispatcher/dispatcher.py` | 3 | done |
+| Dispatcher, long polling, several bots in one process | `dispatcher/dispatcher.py` | 3 | tested |
 | Allowed-updates resolution from registered handlers | `utils, dispatcher` | 3 | tested |
 | Outer and inner middlewares: `base`, `data`, `error`, `manager`, `user_context` | `dispatcher/middlewares/` | 3 | tested |
 | Handler data injection and flags | `dispatcher/event, flags.py` | 3 | tested |
@@ -704,7 +704,7 @@ All constructors and functions are generated, so status is tracked per group. `t
 | Error handlers and exception filters | `filters/exception.py` | 3 | tested |
 | FSM context, states, strategies | `fsm/` | 3 | tested |
 | Scenes and wizards | `fsm/scene.py` | 3 | tested |
-| FSM storage: `base`, `memory`, `mongo`, `pymongo`, `redis` (plus SQLite and PostgreSQL) | `fsm/storage/` | 3 | wip |
+| FSM storage: `base`, `memory`, `mongo`, `pymongo`, `redis` (plus SQLite and PostgreSQL) | `fsm/storage/` | 3 | tested, Redis and PostgreSQL against real servers; MongoDB skipped: Blood has no client for it |
 | Event isolation (per-chat locking) | `fsm/storage/` | 3 | tested |
 | Webhook server, secret token, IP allow-list | `webhook/` | 3 | tested |
 | Utilities: `auth_widget`, `backoff`, `callback_answer`, `chat_action`, `chat_member`, `class_attrs_resolver`, `deep_linking`, `formatting`, `keyboard`, `link`, `magic_filter`, `markdown`, `media_group`, `mixins`, `payload`, `serialization`, `text_decorations`, `token`, `warnings`, `web_app`, `web_app_signature` | `utils/` | 3 | tested |
@@ -716,9 +716,9 @@ Differences from aiogram, on purpose:
 - Class-based handlers are skipped: Blood has no classes, and routes with one `handle` function take their place.
 - Middlewares are the `Hooks` service around updates and wrapping layers (`Bot.Defaults`, `Bot.Retry`, `Bot.Throttle`) around requests.
 - Routers are lists of routes; `guard` adds a shared filter to a list.
-- Several bots in one process each run in their own `provide`; there is no example or test of that yet.
-- FSM storage has memory and files so far; SQLite, Redis and PostgreSQL are to come as separate packages.
-- The test toolkit has `Bot.Mock` and `Dispatcher.feed`; helpers that build updates are to come.
+- Several bots in one process each run in their own `provide`, as in `examples/src/many.blood`.
+- FSM storage: memory and files are in the core; SQLite, Redis and PostgreSQL are the packages in `storage/`. `Storage.check` tests a storage of your own.
+- The test toolkit is `Bot.Mock`, `Dispatcher.feed` and `Actor`, a pretend user whose deeds become updates. aiogram's simulated Telegram world has no counterpart yet.
 
 ## Kurigram 2.2.28 features
 
@@ -731,7 +731,7 @@ Differences from aiogram, on purpose:
 | MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | wip: encryption and codec tested, session under review; on a branch, key creation and an encrypted ping work with Telegram's test server |
 | Multi-DC sessions, DC migration, media sessions | `session/` | 5 | wip: following accounts and files is tested against scripted answers; connections missing |
 | Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers |
-| Session storage: file, memory, exportable string | `storage/` | 5 | tested |
+| Session storage: file, memory, exportable string, any FSM storage | `storage/` | 5 | tested |
 | Peer cache and access hashes | `storage/, methods/advanced` | 5 | tested |
 | Update handling with gap recovery (getDifference) | `client.py, dispatcher.py` | 5 | tested against scripted answers |
 | Raw API: invoke any TL function | `methods/advanced/invoke` | 4 | tested against scripted answers |
