@@ -1,0 +1,94 @@
+namespace bloodgram
+
+/// The entities in short form: `kind@offset+length`.
+priv fn brief(t: Styled) -> str {
+    let out: Vec<str> = []
+    for e in t.entities { out.push("${e.type}@${e.offset}+${e.length}") }
+    std.text.join(out, " ")
+}
+
+test "offsets count UTF-16 units" {
+    assert utf16_len("aé€😀") == 5
+    let t = Styled.new().plain("😀 ").bold("é😀").plain(" ").link("x", "https://e.org")
+    std.test.assert_eq("entities", brief(t), "bold@3+3 text_link@7+1")
+    assert t.entities[0].extract(t.text) == "é😀"
+}
+
+test "styles nest" {
+    let t = Styled.new().plain("a ").wrap(EntityType.BOLD, Styled.new().plain("b ").italic("c"))
+    std.test.assert_eq("entities", brief(t), "bold@2+3 italic@4+1")
+    std.test.assert_eq("html", to_html(t.text, t.entities), "a <b>b <i>c</i></b>")
+    std.test.assert_eq("markdown", to_markdown(t.text, t.entities), "a *b _c_*")
+}
+
+test "special characters are escaped" {
+    assert escape_html("<a & \"b\">") == "&lt;a &amp; &quot;b&quot;&gt;"
+    assert escape_markdown("1.5 (a_b)") == "1\\.5 \\(a\\_b\\)"
+    let t = Styled.new().code("a`b.c")
+    assert to_markdown(t.text, t.entities) == "`a\\`b.c`"
+}
+
+test "HTML is read as Telegram reads it" {
+    let t = parse_html("<b>bold <I>both</I></b> <span class=\"tg-spoiler\">s</span> 1 &lt; 2 &#x1F600;&unknown;")?
+    std.test.assert_eq("text", t.text, "bold both s 1 < 2 😀&unknown;")
+    std.test.assert_eq("entities", brief(t), "bold@0+9 italic@5+4 spoiler@10+1")
+    let code = parse_html("<pre><code class=\"language-python\">x = 1</code></pre><blockquote expandable>q</blockquote>")?
+    std.test.assert_eq("code", brief(code), "pre@0+5 expandable_blockquote@5+1")
+    assert code.entities[0].language == .Some("python")
+    let link = parse_html("<a href='https://e.org/?a=1&amp;b=>'>l</a><tg-time unix=\"5\" format=\"wDT\">t</tg-time>")?
+    assert link.entities[0].url == .Some("https://e.org/?a=1&b=>")
+    assert link.entities[1].unix_time == .Some(5) && link.entities[1].date_time_format == .Some("wDT")
+}
+
+priv fn html_error(s: str) -> i64 { try { let _ = parse_html(s)?; -1 } catch { MarkupError { at, .. } => at.to_i64() } }
+
+priv fn markdown_error(s: str) -> i64 { try { let _ = parse_markdown(s)?; -1 } catch { MarkupError { at, .. } => at.to_i64() } }
+
+test "broken HTML is refused with its place" {
+    assert html_error("a <b>x") == 2
+    assert html_error("<b>x</i>") == 4
+    assert html_error("x</b>") == 1
+    assert html_error("1 < 2") == 2
+    assert html_error("<p>x</p>") == 0
+}
+
+test "MarkdownV2 is read as Telegram reads it" {
+    let t = parse_markdown("*bold _both_* __u__ ~s~ ||h|| `a\\`b` [l](https://e.org/\\)) 1\\.5")?
+    std.test.assert_eq("text", t.text, "bold both u s h a`b l 1.5")
+    std.test.assert_eq("entities", brief(t), "bold@0+9 italic@5+4 underline@10+1 strikethrough@12+1 spoiler@14+1 code@16+3 text_link@20+1")
+    assert t.entities[6].url == .Some("https://e.org/)")
+    let mixed = parse_markdown("___both_**__")?
+    std.test.assert_eq("underscores", brief(mixed), "underline@0+4 italic@0+4")
+    let code = parse_markdown("```rust\nlet x = \"*\";```")?
+    assert code.text == "let x = \"*\";" && code.entities[0].language == .Some("rust")
+    let emoji = parse_markdown("![👍](tg://emoji?id=77)![now](tg://time?unix=9&format=t)")?
+    std.test.assert_eq("emoji", brief(emoji), "custom_emoji@0+2 date_time@2+3")
+    assert emoji.entities[0].custom_emoji_id == .Some("77") && emoji.entities[1].unix_time == .Some(9)
+}
+
+test "Markdown quotes end with their last marked line" {
+    let t = parse_markdown(">one\n>*two*\n**>three\n>four||\nfive")?
+    std.test.assert_eq("text", t.text, "one\ntwo\nthree\nfour\nfive")
+    std.test.assert_eq("entities", brief(t), "blockquote@0+7 bold@4+3 expandable_blockquote@8+10")
+}
+
+test "broken Markdown is refused with its place" {
+    assert markdown_error("a.b") == 1
+    assert markdown_error("*a") == 0
+    assert markdown_error("*a _b*_") == 5
+    assert markdown_error("[a](b") == 3
+    assert markdown_error(">*a\nb") == 3
+}
+
+test "written markup reads back the same" {
+    let inner = Styled.new().underline("u").italic("i").plain("_").wrap(EntityType.ITALIC, Styled.new().underline("ui"))
+    let t = Styled.new().quote("q\nr").line().quote("again").line()
+        .wrap(EntityType.BOLD, move inner).plain(" <&> ").spoiler("sp").pre("a`\\b\n", "c").pre("n", "")
+        .emoji("👍", "77").date_time("soon", 9, "wDT").link("l", "https://e.org/a_(b)").strike("x").code("y")
+    let as_html = parse_html(to_html(t.text, t.entities))?
+    std.test.assert_eq("html text", as_html.text, t.text)
+    std.test.assert_eq("html", std.json.encode(as_html.entities), std.json.encode(t.entities))
+    let as_markdown = parse_markdown(to_markdown(t.text, t.entities))?
+    std.test.assert_eq("markdown text", as_markdown.text, t.text)
+    std.test.assert_eq("markdown", std.json.encode(as_markdown.entities), std.json.encode(t.entities))
+}

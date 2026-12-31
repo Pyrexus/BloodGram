@@ -1,0 +1,239 @@
+/// Formatted text: a string and the entities that style parts of it. Telegram counts entity
+/// offsets in UTF-16 units; everything here does the counting for you.
+namespace bloodgram
+
+/// A text with its formatting. Send it with `text: t.text` and `entities: .Some(t.entities)`.
+pub struct Styled { pub text: str, pub entities: Vec<MessageEntity>, units: i64 }
+
+/// How many UTF-16 units `s` takes.
+pub fn utf16_len(s: str) -> i64 {
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        // Every character starts with a byte that is not 10xxxxxx; those of four bytes need two units.
+        if b & 0xc0 != 0x80 { n += if b >= 0xf0 { 2 } else { 1 } }
+    }
+    n
+}
+
+/// The byte position of UTF-16 offset `units` in `s`, starting the count at byte `from`.
+priv fn byte_at(s: str, from: u64, units: i64) -> u64 {
+    let left = units
+    let i = from
+    while i < s.len() && left > 0 {
+        let b = s.byte(i)
+        let size: u64 = if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+        left -= if size == 4 { 2 } else { 1 }
+        i += size
+    }
+    std.num.min(i, s.len())
+}
+
+/// The part of `text` that `e` covers.
+pub fn MessageEntity.extract(e: MessageEntity, text: str) -> str {
+    let a = byte_at(text, 0, e.offset)
+    let b = byte_at(text, a, e.length)
+    text[a..b].clone()
+}
+
+pub fn Styled.new() -> Styled { Styled { text: "", entities: [], units: 0 } }
+
+/// Adds plain text. Nothing in it is read as markup.
+pub fn Styled.plain(move t: Styled, s: str) -> Styled {
+    t.text.push(s)
+    t.units += utf16_len(s)
+    t
+}
+
+/// Adds `inner` as a whole under one more style; `kind` is one of `EntityType`.
+pub fn Styled.wrap(move t: Styled, kind: str, move inner: Styled) -> Styled { t.wrap_with(entity(kind), move inner) }
+
+/// Adds `inner` under the entity `e`, whose offset and length are set here.
+pub fn Styled.wrap_with(move t: Styled, move e: MessageEntity, move inner: Styled) -> Styled {
+    let start = t.units
+    e.offset = start
+    e.length = inner.units
+    if inner.units > 0 { t.entities.push(e) }
+    let Styled { text, entities, units } = move inner
+    t.text.push(text)
+    t.units += units
+    for x in move entities {
+        x.offset += start
+        t.entities.push(x)
+    }
+    t
+}
+
+priv fn entity(kind: str) -> MessageEntity { MessageEntity { type: kind.clone(), offset: 0, length: 0 } }
+
+priv fn piece(s: str) -> Styled { Styled.new().plain(s) }
+
+pub fn Styled.bold(move t: Styled, s: str) -> Styled { t.wrap(EntityType.BOLD, piece(s)) }
+
+pub fn Styled.italic(move t: Styled, s: str) -> Styled { t.wrap(EntityType.ITALIC, piece(s)) }
+
+pub fn Styled.underline(move t: Styled, s: str) -> Styled { t.wrap(EntityType.UNDERLINE, piece(s)) }
+
+pub fn Styled.strike(move t: Styled, s: str) -> Styled { t.wrap(EntityType.STRIKETHROUGH, piece(s)) }
+
+pub fn Styled.spoiler(move t: Styled, s: str) -> Styled { t.wrap(EntityType.SPOILER, piece(s)) }
+
+pub fn Styled.code(move t: Styled, s: str) -> Styled { t.wrap(EntityType.CODE, piece(s)) }
+
+pub fn Styled.quote(move t: Styled, s: str) -> Styled { t.wrap(EntityType.BLOCKQUOTE, piece(s)) }
+
+/// A code block; `language` may be `""`.
+pub fn Styled.pre(move t: Styled, s: str, language: str) -> Styled {
+    let e = entity(EntityType.PRE)
+    if !language.is_empty() { e.language = .Some(language.clone()) }
+    t.wrap_with(move e, piece(s))
+}
+
+pub fn Styled.link(move t: Styled, s: str, url: str) -> Styled {
+    let e = entity(EntityType.TEXT_LINK)
+    e.url = .Some(url.clone())
+    t.wrap_with(move e, piece(s))
+}
+
+/// Mentions someone who may have no username.
+pub fn Styled.mention(move t: Styled, s: str, user: User) -> Styled {
+    let e = entity(EntityType.TEXT_MENTION)
+    e.user = .Some(user.clone())
+    t.wrap_with(move e, piece(s))
+}
+
+/// A custom emoji; `fallback` is the ordinary emoji shown where it is not available.
+pub fn Styled.emoji(move t: Styled, fallback: str, id: str) -> Styled {
+    let e = entity(EntityType.CUSTOM_EMOJI)
+    e.custom_emoji_id = .Some(id.clone())
+    t.wrap_with(move e, piece(fallback))
+}
+
+/// A moment that every reader sees in their own time zone. `format` is the Bot API's date-time
+/// format string, such as `"wDT"`; with `""` the text `s` is shown as it is.
+pub fn Styled.date_time(move t: Styled, s: str, unix_time: i64, format: str) -> Styled {
+    let e = entity(EntityType.DATE_TIME)
+    e.unix_time = .Some(unix_time)
+    if !format.is_empty() { e.date_time_format = .Some(format.clone()) }
+    t.wrap_with(move e, piece(s))
+}
+
+pub fn Styled.line(move t: Styled) -> Styled { t.plain("\n") }
+
+pub fn escape_html(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Escapes text for `ParseMode.MARKDOWNV2`, outside code and links.
+pub fn escape_markdown(s: str) -> str { escape_any(s, "\\_*[]()~`>#+-=|{}.!") }
+
+priv fn escape_any(s: str, special: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        for j in 0..special.len() { if special.byte(j) == b { out.push_byte('\\'); break } }
+        out.push_byte(b)
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// How a parse mode writes text and entities.
+@derive(Copy)
+priv enum Markup { Html, Markdown }
+
+/// Writes `text` with its entities as HTML that Telegram's `HTML` mode reads back the same.
+pub fn to_html(text: str, entities: Vec<MessageEntity>) -> str { render(text, entities, .Html) }
+
+/// Writes `text` with its entities as `MarkdownV2`. That mode can only start a quote at the
+/// beginning of a line and end it at the end of one; prefer `to_html` for other quotes.
+pub fn to_markdown(text: str, entities: Vec<MessageEntity>) -> str { render(text, entities, .Markdown) }
+
+priv fn render(text: str, entities: Vec<MessageEntity>, how: Markup) -> str {
+    let order = entities.clone()
+    // Outer entities first. The sort keeps the given order of entities with the same range.
+    order.sort_by { a, b => if a.offset != b.offset { a.offset.cmp(b.offset) } else { b.length.cmp(a.length) } }
+    let next: u64 = 0
+    render_range(text, order, mut next, 0, utf16_len(text), 0, text.len(), " ", how)
+}
+
+/// Renders units `from..to`, which are the bytes `at..end`, taking entities from `next` on as
+/// long as they start in the range. `within` names the entities around it, each in spaces. An entity that reaches past its parent is cut at its end.
+priv fn render_range(text: str, es: Vec<MessageEntity>, mut next: u64, from: i64, to: i64, at: u64, end: u64, within: str, how: Markup) -> str {
+    let out = ""
+    let unit = from
+    let byte = at
+    while next < es.len() && es[next].offset < to {
+        let e = es[next].clone()
+        next += 1
+        if e.offset < unit || e.length <= 0 { continue }
+        let stop = std.num.min(e.offset + e.length, to)
+        let start_byte = byte_at(text, byte, e.offset - unit)
+        let stop_byte = byte_at(text, start_byte, stop - e.offset)
+        let before = text[byte..start_byte].clone()
+        out.push(plain_as(before, within, how))
+        let inner = render_range(text, es, mut next, e.offset, stop, start_byte, stop_byte, "$within${e.type} ", how)
+        let gap = if "$within${e.type} ".contains(" bold ") { "``" } else { "**" }
+        let dressed = dress(e, inner, gap, how)
+        if how is .Markdown && out.ends_with("_") && dressed.starts_with("_") { out.push(gap) }
+        out.push(dressed)
+        unit = stop
+        byte = stop_byte
+    }
+    let rest = text[byte..end].clone()
+    out.push(plain_as(rest, within, how))
+    out
+}
+
+priv fn plain_as(s: str, within: str, how: Markup) -> str {
+    match how {
+        .Html => escape_html(s),
+        .Markdown => if within.contains(" code ") || within.contains(" pre ") { escape_any(s, "\\`") } else { escape_markdown(s) },
+    }
+}
+
+/// Puts `mark`, which consists of underscores, around `inner`. Telegram reads `___` as `__` and
+/// `_`, so `gap`, an empty bold or an empty code, keeps marks that touch apart.
+priv fn underscored(mark: str, inner: str, gap: str) -> str {
+    let before = if inner.starts_with("_") { gap } else { "" }
+    let after = if inner.ends_with("_") { gap } else { "" }
+    "$mark$before$inner$after$mark"
+}
+
+/// Puts the marks of `e` around `inner`.
+priv fn dress(e: MessageEntity, inner: str, gap: str, how: Markup) -> str {
+    let html = how is .Html
+    match e.type {
+        "bold" => if html { "<b>$inner</b>" } else { "*$inner*" },
+        "italic" => if html { "<i>$inner</i>" } else { underscored("_", inner, gap) },
+        "underline" => if html { "<u>$inner</u>" } else { underscored("__", inner, gap) },
+        "strikethrough" => if html { "<s>$inner</s>" } else { "~$inner~" },
+        "spoiler" => if html { "<tg-spoiler>$inner</tg-spoiler>" } else { "||$inner||" },
+        "code" => if html { "<code>$inner</code>" } else { "`$inner`" },
+        "pre" => {
+            let lang = if e.language is .Some(l) { l.clone() } else { "" }
+            if !html { "```$lang\n$inner```" } else if lang.is_empty() { "<pre>$inner</pre>" } else { "<pre><code class=\"language-${escape_html(lang)}\">$inner</code></pre>" }
+        },
+        "blockquote" => if html { "<blockquote>$inner</blockquote>" } else { "**>${inner.replace("\n", "\n>")}" },
+        "expandable_blockquote" => if html { "<blockquote expandable>$inner</blockquote>" } else { "**>${inner.replace("\n", "\n>")}||" },
+        "text_link" => link_as(inner, if e.url is .Some(u) { u.clone() } else { "" }, html),
+        "text_mention" => link_as(inner, if e.user is .Some(u) { u.url() } else { "" }, html),
+        "custom_emoji" => {
+            let id = if e.custom_emoji_id is .Some(i) { i.clone() } else { "" }
+            if html { "<tg-emoji emoji-id=\"${escape_html(id)}\">$inner</tg-emoji>" } else { "![$inner](tg://emoji?id=$id)" }
+        },
+        "date_time" => {
+            let unix = e.unix_time ?? 0
+            let format = if e.date_time_format is .Some(f) { f.clone() } else { "" }
+            if html {
+                let rest = if format.is_empty() { "" } else { " format=\"${escape_html(format)}\"" }
+                "<tg-time unix=\"$unix\"$rest>$inner</tg-time>"
+            } else {
+                let rest = if format.is_empty() { "" } else { "&format=$format" }
+                "![$inner](tg://time?unix=$unix$rest)"
+            }
+        },
+        _ => inner.clone(),
+    }
+}
+
+priv fn link_as(inner: str, url: str, html: bool) -> str {
+    if html { "<a href=\"${escape_html(url)}\">$inner</a>" } else { "[$inner](${escape_any(url, "\\)")})" }
+}

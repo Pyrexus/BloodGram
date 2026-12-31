@@ -1,0 +1,384 @@
+/// Reads Telegram's HTML and MarkdownV2 into text and entities, by the rules of the Bot API.
+/// This finds mistakes before sending, and lets markup be used where only entities are accepted.
+namespace bloodgram
+
+/// Markup that Telegram would refuse; `at` is the byte position in the source.
+@derive(std.Eq, std.Show)
+pub struct MarkupError { pub at: u64, pub detail: str }
+
+/// A mark or tag that is open; `index` is the place of its entity in `Reading.entities`.
+priv struct OpenMark { mark: str, index: u64, at: u64 }
+
+priv struct Reading { text: str, units: i64, entities: Vec<MessageEntity>, open: Vec<OpenMark> }
+
+priv fn Reading.new() -> Reading { Reading { text: "", units: 0, entities: [], open: [] } }
+
+priv fn Reading.add(mut r: Reading, s: str) {
+    r.text.push(s)
+    r.units += utf16_len(s)
+}
+
+priv fn Reading.start(mut r: Reading, mark: str, move e: MessageEntity, at: u64) {
+    e.offset = r.units
+    r.open.push(OpenMark { mark: mark.clone(), index: r.entities.len(), at })
+    r.entities.push(e)
+}
+
+priv fn Reading.top(r: Reading) -> str { if r.open.is_empty() { "" } else { r.open[r.open.len() - 1].mark.clone() } }
+
+priv fn Reading.has(r: Reading, mark: str) -> bool { r.open.any({ o => o.mark == mark }) }
+
+/// Ends the innermost open entity and returns its index.
+priv fn Reading.stop(mut r: Reading) -> u64 {
+    let o = r.open.pop() ?? return 0
+    r.entities[o.index].length = r.units - r.entities[o.index].offset
+    o.index
+}
+
+/// The result, without the entities that turned out empty or belong to another.
+priv fn Reading.finish(move r: Reading) -> Styled fails { MarkupError } {
+    if !r.open.is_empty() {
+        let o = r.open[r.open.len() - 1].clone()
+        fail MarkupError { at: o.at, detail: "'${o.mark}' is not closed" }
+    }
+    let Reading { text, units, entities, .. } = move r
+    let kept: Vec<MessageEntity> = []
+    for e in move entities { if e.length > 0 && !e.type.is_empty() { kept.push(e) } }
+    Styled { text, entities: kept, units }
+}
+
+/// Reads the format of `ParseMode.HTML`.
+pub fn parse_html(s: str) -> Styled fails { MarkupError } {
+    let r = Reading.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '<' {
+            let end = tag_end(s, i)?
+            html_tag(mut r, s[i + 1..end], i)?
+            i = end + 1
+        } else if b == '&' {
+            i = html_char(mut r, s, i)
+        } else {
+            let from = i
+            while i < s.len() && s.byte(i) != '<' && s.byte(i) != '&' { i += 1 }
+            r.add(s[from..i])
+        }
+    }
+    r.finish()?
+}
+
+/// The position of the `>` that ends the tag at `at`. One inside quotes does not count.
+priv fn tag_end(s: str, at: u64) -> u64 fails { MarkupError } {
+    let quote: u8 = 0
+    let i = at + 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 { if b == quote { quote = 0 } } else if b == '"' || b == '\'' { quote = b } else if b == '>' { return i }
+        i += 1
+    }
+    fail MarkupError { at, detail: "the tag has no end; write '<' as &lt;" }
+}
+
+/// Reads the character reference at `at` and returns the position after it. A `&` that starts
+/// none is ordinary text.
+priv fn html_char(mut r: Reading, s: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < s.len() && end < at + 12 && s.byte(end) != ';' { end += 1 }
+    if end < s.len() && s.byte(end) == ';' {
+        let name = s[at + 1..end]
+        let known = match name { "lt" => "<", "gt" => ">", "amp" => "&", "quot" => "\"", _ => "" }
+        if !known.is_empty() { r.add(known); return end + 1 }
+        if name.starts_with("#") {
+            let code = if name.starts_with("#x") || name.starts_with("#X") { hex_number(name[2..name.len()]) } else { std.num.parse_u64(name[1..name.len()]) ?? 0 }
+            if code > 0 && code < 1114112 && (code < 55296 || code > 57343) {
+                let c = ""
+                std.text.push_char(mut c, std.text.Char(code.to_u32()))
+                r.add(c)
+                return end + 1
+            }
+        }
+    }
+    r.add("&")
+    at + 1
+}
+
+/// The value of up to eight hexadecimal digits; 0 when `s` is something else.
+priv fn hex_number(s: str) -> u64 {
+    if s.is_empty() || s.len() > 8 { return 0 }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let .Some(d) = std.enc.hex_nibble(s.byte(i)) else { return 0 }
+        n = n * 16 + d.to_u64()
+    }
+    n
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// Acts on the tag whose inside, without `<` and `>`, is `tag`.
+priv fn html_tag(mut r: Reading, tag: str, at: u64) fails { MarkupError } {
+    if tag.starts_with("/") {
+        let name = std.text.ascii_lower_str(tag[1..tag.len()].trim())
+        if r.open.is_empty() { fail MarkupError { at, detail: "</$name> closes nothing" } }
+        let top = r.top()
+        if !name.is_empty() && name != top { fail MarkupError { at, detail: "expected </$top>, found </$name>" } }
+        let _ = r.stop()
+        return
+    }
+    let n: u64 = 0
+    while n < tag.len() && !is_space(tag.byte(n)) { n += 1 }
+    let name = std.text.ascii_lower_str(tag[0..n].clone())
+    let attrs = tag[n..tag.len()]
+    let e = entity("")
+    match name {
+        "b" | "strong" => e.type = EntityType.BOLD,
+        "i" | "em" => e.type = EntityType.ITALIC,
+        "u" | "ins" => e.type = EntityType.UNDERLINE,
+        "s" | "strike" | "del" => e.type = EntityType.STRIKETHROUGH,
+        "tg-spoiler" => e.type = EntityType.SPOILER,
+        "span" => {
+            if attribute(attrs, "class") != .Some("tg-spoiler") { fail MarkupError { at, detail: "<span> needs class=\"tg-spoiler\"" } }
+            e.type = EntityType.SPOILER
+        },
+        "blockquote" => e.type = if attribute(attrs, "expandable") is .Some(_) { EntityType.EXPANDABLE_BLOCKQUOTE } else { EntityType.BLOCKQUOTE },
+        "pre" => e.type = EntityType.PRE,
+        "code" => {
+            e.type = EntityType.CODE
+            let class = attribute(attrs, "class") ?? ""
+            if r.top() == "pre" && class.starts_with("language-") {
+                // <pre><code class="language-x"> is one entity; the inner one stays empty.
+                let outer = r.open[r.open.len() - 1].index
+                r.entities[outer].language = .Some(class[9..class.len()].clone())
+                e.type = ""
+            }
+        },
+        "a" => {
+            e.type = EntityType.TEXT_LINK
+            e.url = .Some(attribute(attrs, "href") ?? "")
+        },
+        "tg-emoji" => {
+            let .Some(id) = attribute(attrs, "emoji-id") else { fail MarkupError { at, detail: "<tg-emoji> needs emoji-id" } }
+            e.type = EntityType.CUSTOM_EMOJI
+            e.custom_emoji_id = .Some(id)
+        },
+        "tg-time" => {
+            let unix = std.num.parse_i64(attribute(attrs, "unix") ?? "") ?? fail MarkupError { at, detail: "<tg-time> needs unix" }
+            e.type = EntityType.DATE_TIME
+            e.unix_time = .Some(unix)
+            e.date_time_format = attribute(attrs, "format")
+        },
+        _ => fail MarkupError { at, detail: "Telegram has no tag <$name>; write '<' as &lt;" },
+    }
+    r.start(name, move e, at)
+}
+
+/// The value of attribute `name`, `""` when it is there without a value.
+priv fn attribute(attrs: str, name: str) -> Option<str> {
+    let i: u64 = 0
+    let n = attrs.len()
+    while i < n {
+        while i < n && is_space(attrs.byte(i)) { i += 1 }
+        let from = i
+        while i < n && !is_space(attrs.byte(i)) && attrs.byte(i) != '=' { i += 1 }
+        let key = std.text.ascii_lower_str(attrs[from..i].clone())
+        while i < n && is_space(attrs.byte(i)) { i += 1 }
+        let value = ""
+        if i < n && attrs.byte(i) == '=' {
+            i += 1
+            while i < n && is_space(attrs.byte(i)) { i += 1 }
+            let start = i
+            if i < n && (attrs.byte(i) == '"' || attrs.byte(i) == '\'') {
+                let quote = attrs.byte(i)
+                i += 1
+                start = i
+                while i < n && attrs.byte(i) != quote { i += 1 }
+                value = attrs[start..i].clone()
+                i += 1
+            } else {
+                while i < n && !is_space(attrs.byte(i)) { i += 1 }
+                value = attrs[start..i].clone()
+            }
+        }
+        if key == name { return .Some(unescape_html(value)) }
+    }
+    .None
+}
+
+/// Turns character references back into the characters; other markup is left alone.
+pub fn unescape_html(s: str) -> str {
+    let r = Reading.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '&' { i = html_char(mut r, s, i); continue }
+        let from = i
+        while i < s.len() && s.byte(i) != '&' { i += 1 }
+        r.add(s[from..i])
+    }
+    r.text.clone()
+}
+
+priv const QUOTE: str = ">"
+
+/// Reads the format of `ParseMode.MARKDOWNV2`.
+pub fn parse_markdown(s: str) -> Styled fails { MarkupError } {
+    let r = Reading.new()
+    let i: u64 = 0
+    let line_start = true
+    while i < s.len() {
+        let b = s.byte(i)
+        let top = r.top()
+        let in_code = top == "`" || top == "```"
+        let fresh = line_start
+        line_start = false
+        if b == '\\' && i + 1 < s.len() && s.byte(i + 1) < 0x80 {
+            r.add(s[i + 1..i + 2])
+            i += 2
+        } else if in_code {
+            if s[i..s.len()].starts_with(top) {
+                let _ = r.stop()
+                i += top.len()
+            } else {
+                let from = i
+                i += 1
+                while i < s.len() && s.byte(i) != '`' && s.byte(i) != '\\' { i += 1 }
+                r.add(s[from..i])
+            }
+        } else if fresh && (b == '>' || starts_at(s, i, "**>")) {
+            if b == '*' { i += 2 }
+            r.start(QUOTE, entity(EntityType.BLOCKQUOTE), i)
+            i += 1
+        } else if b == '\n' {
+            // A quote goes on only if the next line has its own '>'.
+            let quoted = r.has(QUOTE)
+            if quoted && i + 1 < s.len() && s.byte(i + 1) == '>' {
+                r.add("\n")
+                i += 2
+            } else {
+                if quoted { end_quote(mut r, i)? }
+                r.add("\n")
+                i += 1
+                line_start = true
+            }
+        } else if b == '|' && starts_at(s, i, "||") && top == QUOTE && ends_quote(s, i + 2) {
+            let quote = r.open[r.open.len() - 1].index
+            r.entities[quote].type = EntityType.EXPANDABLE_BLOCKQUOTE
+            i += 2
+        } else if b == ']' {
+            i = markdown_link(mut r, s, i)?
+        } else if b == '[' || starts_at(s, i, "![") {
+            r.start("[", entity(if b == '[' { EntityType.TEXT_LINK } else { EntityType.CUSTOM_EMOJI }), i)
+            i += if b == '[' { 1 } else { 2 }
+        } else {
+            let mark = markdown_mark(s, i)
+            if !mark.is_empty() {
+                if top == mark { let _ = r.stop() } else if r.has(mark) {
+                    fail MarkupError { at: i, detail: "'$mark' closes before '$top' does" }
+                } else {
+                    r.start(mark, entity(mark_kind(mark)), i)
+                }
+                i += mark.len()
+                if mark == "```" && r.top() == mark { i = code_language(mut r, s, i) }
+            } else if is_reserved(b) {
+                fail MarkupError { at: i, detail: "'${s[i..i + 1]}' must be written as '\\${s[i..i + 1]}'" }
+            } else {
+                let from = i
+                i += 1
+                while i < s.len() && s.byte(i) != '\n' && s.byte(i) != '\\' && !is_reserved(s.byte(i)) { i += 1 }
+                r.add(s[from..i])
+            }
+        }
+    }
+    if r.has(QUOTE) { end_quote(mut r, s.len())? }
+    r.finish()?
+}
+
+priv fn starts_at(s: str, at: u64, what: str) -> bool { s[at..s.len()].starts_with(what) }
+
+/// Whether the quote ends at `at`: at the end of the text, or of a line without a quoted next one.
+priv fn ends_quote(s: str, at: u64) -> bool {
+    if at >= s.len() { return true }
+    s.byte(at) == '\n' && !(at + 1 < s.len() && s.byte(at + 1) == '>')
+}
+
+priv fn end_quote(mut r: Reading, at: u64) fails { MarkupError } {
+    let top = r.top()
+    if top != QUOTE { fail MarkupError { at, detail: "'$top' is not closed inside the quote" } }
+    let _ = r.stop()
+}
+
+/// The longest mark at `at`, or `""`.
+priv fn markdown_mark(s: str, at: u64) -> str {
+    for m in ["```", "`", "__", "_", "*", "~", "||"] { if starts_at(s, at, m) { return m.clone() } }
+    ""
+}
+
+priv fn mark_kind(mark: str) -> str {
+    match mark {
+        "*" => EntityType.BOLD,
+        "_" => EntityType.ITALIC,
+        "__" => EntityType.UNDERLINE,
+        "~" => EntityType.STRIKETHROUGH,
+        "||" => EntityType.SPOILER,
+        "`" => EntityType.CODE,
+        _ => EntityType.PRE,
+    }
+}
+
+priv fn is_reserved(b: u8) -> bool {
+    let all_marks = "_*[]()~`>#+-=|{}.!"
+    for i in 0..all_marks.len() { if all_marks.byte(i) == b { return true } }
+    false
+}
+
+/// Reads the language after the opening "```", up to the end of the line.
+priv fn code_language(mut r: Reading, s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '`' { i += 1 }
+    // Without a line end after it, the word is code and not a language.
+    if i >= s.len() || s.byte(i) != '\n' { return at }
+    if i > at { r.entities[r.entities.len() - 1].language = .Some(s[at..i].clone()) }
+    i + 1
+}
+
+/// Ends the link or emoji whose text ends at the `]` at `at`, and reads its `(address)`.
+priv fn markdown_link(mut r: Reading, s: str, at: u64) -> u64 fails { MarkupError } {
+    if r.top() != "[" { fail MarkupError { at, detail: "']' must be written as '\\]'" } }
+    let index = r.stop()
+    let bare = r.entities[index].type == EntityType.TEXT_LINK
+    if !starts_at(s, at + 1, "(") {
+        if !bare { fail MarkupError { at, detail: "'![..]' needs an address in '(..)'" } }
+        // Text in brackets without an address is only text.
+        r.entities[index].length = 0
+        return at + 1
+    }
+    let address = std.bytes.Bytes.with_capacity(64)
+    let i = at + 2
+    while i < s.len() && s.byte(i) != ')' {
+        if s.byte(i) == '\\' && i + 1 < s.len() { i += 1 }
+        address.push_byte(s.byte(i))
+        i += 1
+    }
+    if i >= s.len() { fail MarkupError { at: at + 1, detail: "the address has no ')'" } }
+    let url = address.to_str() ?? ""
+    if bare {
+        r.entities[index].url = .Some(url)
+    } else if url.starts_with("tg://emoji?") {
+        r.entities[index].custom_emoji_id = .Some(address_value(url, "id"))
+    } else if url.starts_with("tg://time?") {
+        let unix = std.num.parse_i64(address_value(url, "unix")) ?? fail MarkupError { at, detail: "tg://time needs unix" }
+        let format = address_value(url, "format")
+        r.entities[index].type = EntityType.DATE_TIME
+        r.entities[index].unix_time = .Some(unix)
+        if !format.is_empty() { r.entities[index].date_time_format = .Some(format) }
+    } else {
+        fail MarkupError { at, detail: "'![..]' takes only tg://emoji and tg://time" }
+    }
+    i + 1
+}
+
+/// The value of `name` in the query of `url`, or `""`.
+priv fn address_value(url: str, name: str) -> str {
+    let from = url.find("?") ?? return ""
+    std.url.query_param(url[from + 1..url.len()], name) ?? ""
+}
