@@ -87,6 +87,8 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T070 | 2026-12-31 23:55 | lead | create | hostile_tests.blood in mtproto, client, src/text | Hardening: thousands of damaged and random inputs for all readers of outside data | they must fail cleanly, never end the program | see git log |
 | T071 | 2026-12-31 23:55 | owner | delegate | branch phase6/query-tests | Neon got the task planned in T061 | in progress | |
 | T072 | 2026-12-31 23:58 | lead | create | .github/workflows/real.yml, examples/src/real_tests.blood | A bot against the real Telegram, over HTTPS and over MTProto | written, not run: it waits for the secrets BOT_TOKEN, API_ID and API_HASH, which only the owner can set | see git log |
+| T073 | 2027-01-01 00:20 | lead | create | client/src/files.blood, online.blood, mtproto/src/network.blood | Downloads from content servers (CDN). The order of decrypting and hashing was checked in TDLib's source | done against scripted servers; changed, cut or missing parts come from the ordinary server; never tried with a real content server | see git log |
+| T074 | 2027-01-01 00:35 | lead | decision, move | bot/ | A trial installation in a clean project failed: Blood cannot fetch a package whose sibling lies at the root of the repository | the package `bloodgram` moved from the root to `bot/`; names in programs stay the same | see git log |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".
