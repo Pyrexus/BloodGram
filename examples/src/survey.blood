@@ -1,0 +1,56 @@
+/// A conversation in steps: asks for a name and an age, checks them, and lets the user go back.
+/// The answers are kept in files, so they survive a restart.
+///
+/// mkdir states && BOT_TOKEN=.. blood run examples.survey.main
+namespace examples.survey
+
+@derive(std.Json)
+struct Answers { name: str = "", age: i64 = 0 }
+
+layer Survey: bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
+    fn routes() -> Vec<bloodgram.Route> {
+        [
+            bloodgram.Route.message("begin", bloodgram.Filter.command("start")),
+            bloodgram.Route.message("back", bloodgram.Filter.command("back")).in_state("*"),
+            bloodgram.Route.on_enter("ask_name", "Survey.name"),
+            bloodgram.Route.message("name", bloodgram.Filter.content("text")).in_state("Survey.name"),
+            bloodgram.Route.on_enter("ask_age", "Survey.age"),
+            bloodgram.Route.message("age", bloodgram.Filter.regex("^[0-9]{1,3}$")).in_state("Survey.age"),
+            bloodgram.Route.message("bad_age", .Any).in_state("Survey.age"),
+        ]
+    }
+
+    fn handle(mut ctx: bloodgram.Context) fails { bloodgram.BotError, bloodgram.StorageError, bloodgram.AppError, bloodgram.Skip } {
+        match ctx.route {
+            "begin" => ctx.enter("Survey.name")?,
+            "back" => { let _ = ctx.back()? },
+            "ask_name" => say(ctx, "What is your name?")?,
+            "name" => {
+                ctx.set_data(Answers { name: ctx.text() })?
+                ctx.enter("Survey.age")?
+            },
+            "ask_age" => say(ctx, "How old are you? /back corrects the name.")?,
+            "age" => {
+                let a = ctx.data<Answers>()?
+                a.age = std.num.parse_i64(ctx.text()) ?? 0
+                ctx.clear()?
+                say(ctx, "Thank you, ${a.name}, ${a.age}.")?
+            },
+            _ => say(ctx, "Please send a number.")?,
+        }
+    }
+}
+
+fn say(ctx: bloodgram.Context, text: str) needs { bloodgram.Bot } fails { bloodgram.BotError } {
+    let .Some(m) = ctx.message() else { return }
+    let _ = m.answer(text)?
+}
+
+pub fn main() fails { bloodgram.BotError, bloodgram.AppError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let config = bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")
+        provide { bloodgram.Bot.Live(config), bloodgram.Storage.File("states"), bloodgram.Hooks.None, Survey } {
+            bloodgram.run_polling()?
+        }
+    }
+}

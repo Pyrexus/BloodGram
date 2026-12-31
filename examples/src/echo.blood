@@ -1,0 +1,30 @@
+/// Repeats every text. The shortest complete bot.
+///
+/// BOT_TOKEN=.. blood run examples.echo.main
+namespace examples.echo
+
+layer Echo: bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
+    fn routes() -> Vec<bloodgram.Route> {
+        [
+            bloodgram.Route.message("start", bloodgram.Filter.command("start")),
+            bloodgram.Route.message("echo", bloodgram.Filter.content("text")),
+        ]
+    }
+
+    fn handle(mut ctx: bloodgram.Context) fails { bloodgram.BotError, bloodgram.StorageError, bloodgram.AppError, bloodgram.Skip } {
+        let .Some(m) = ctx.message() else { return }
+        let _ = match ctx.route {
+            "start" => m.answer("Hello! Send me something.")?,
+            _ => m.answer(ctx.text())?,
+        }
+    }
+}
+
+pub fn main() fails { bloodgram.BotError, bloodgram.AppError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let config = bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")
+        provide { bloodgram.Bot.Live(config), bloodgram.Storage.Memory, bloodgram.Hooks.None, Echo } {
+            bloodgram.run_polling()?
+        }
+    }
+}

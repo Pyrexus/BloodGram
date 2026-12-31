@@ -1,0 +1,40 @@
+/// Buttons, formatting, waiting out limits and default settings.
+///
+/// BOT_TOKEN=.. blood run examples.menu.main
+namespace examples.menu
+
+layer Menu: bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
+    fn routes() -> Vec<bloodgram.Route> {
+        [
+            bloodgram.Route.message("menu", bloodgram.Filter.command("start")),
+            bloodgram.Route.callback("pick", bloodgram.Filter.callback("size")),
+        ]
+    }
+
+    fn handle(mut ctx: bloodgram.Context) fails { bloodgram.BotError, bloodgram.StorageError, bloodgram.AppError, bloodgram.Skip } {
+        match ctx.route {
+            "menu" => {
+                let .Some(m) = ctx.message() else { return }
+                let keys = bloodgram.InlineKeyboard.new().callback("Small", "size:s").callback("Large", "size:l").url("Source", "https://github.com/Pyrexus/BloodGram").adjust([2, 1]).markup()
+                let _ = m.answer("Pick a <b>size</b>:", reply_markup: .Some(.Inline(keys)))?
+            },
+            _ => {
+                let .Some(chat) = ctx.chat() else { return }
+                let _ = bloodgram.Bot.send_message(chat_id: .Some(.Id(chat.id)), text: "You picked <code>${ctx.matches[0]}</code>.")?
+            },
+        }
+    }
+}
+
+pub fn main() fails { bloodgram.BotError, bloodgram.AppError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let config = bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")
+        let defaults = bloodgram.BotDefaults { parse_mode: .Some(bloodgram.ParseMode.HTML) }
+        provide {
+            bloodgram.Bot.Live(config), bloodgram.Bot.Throttle(bloodgram.ThrottleOptions {}), bloodgram.Bot.Retry(bloodgram.RetryOptions {}), bloodgram.Bot.Defaults(defaults),
+            bloodgram.Storage.Memory, bloodgram.Hooks.None, Menu,
+        } {
+            bloodgram.run_polling(bloodgram.PollingOptions { dispatch: bloodgram.DispatchOptions { answer_callbacks: true } })?
+        }
+    }
+}
