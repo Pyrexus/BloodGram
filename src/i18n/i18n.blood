@@ -1,0 +1,269 @@
+/// Texts in the user's language, from gettext `.po` files.
+namespace bloodgram
+
+/// Translated texts of all languages.
+pub struct Catalog { default_locale: str, books: Map<str, Book> }
+
+priv struct Book { texts: Map<str, Vec<str>>, plural_rule: str }
+
+/// A `.po` file that cannot be read; `line` counts from 1.
+@derive(std.Eq, std.Show)
+pub struct BadCatalog { pub line: u64, pub detail: str }
+
+/// Keys in the source are written in `default_locale`; it needs no `.po` file.
+pub fn Catalog.new(default_locale: str) -> Catalog { Catalog { default_locale: locale_name(default_locale), books: Map.new() } }
+
+priv fn locale_name(s: str) -> str { std.text.ascii_lower_str(s.replace("_", "-")) }
+
+/// gettext joins a context and a key with this character.
+priv const CONTEXT_END: str = "\u{4}"
+
+/// Adds the texts of a `.po` file for `locale`, such as `"de"` or `"pt-BR"`. Texts marked
+/// `fuzzy` are left out, as gettext does.
+pub fn Catalog.add_po(mut c: Catalog, locale: str, po: str) fails { BadCatalog } {
+    let book = Book { texts: Map.new(), plural_rule: "n != 1" }
+    let e = PoEntry.new()
+    let line_no: u64 = 0
+    for raw in po.split("\n") {
+        line_no += 1
+        let line = raw.trim().clone()
+        if line.is_empty() { e.close(mut book); continue }
+        if line.starts_with("#") {
+            // A comment after a text begins the next entry.
+            if e.field == "msgstr" { e.close(mut book) }
+            if line.starts_with("#,") && line.contains("fuzzy") { e.fuzzy = true }
+            continue
+        }
+        let quote = line.find("\"") ?? fail BadCatalog { line: line_no, detail: "expected a text in quotes" }
+        let word = line[0..quote].trim().clone()
+        let text = po_text(line[quote..line.len()].clone(), line_no)?
+        if word.is_empty() { e.add(text); continue }
+        if e.field == "msgstr" && !word.starts_with("msgstr") { e.close(mut book) }
+        match word {
+            "msgctxt" => { e.field = "msgctxt"; e.context = .Some(text) },
+            "msgid" => { e.field = "msgid"; e.id = text },
+            "msgid_plural" => e.field = "msgid_plural",
+            _ => {
+                if !word.starts_with("msgstr") { fail BadCatalog { line: line_no, detail: "unknown word '$word'" } }
+                e.field = "msgstr"
+                e.forms.push(text)
+            },
+        }
+    }
+    e.close(mut book)
+    if eval_plural(book.plural_rule, 1) is .None { fail BadCatalog { line: 1, detail: "cannot read the plural rule '${book.plural_rule}'" } }
+    c.books.insert(locale_name(locale), book)
+}
+
+priv struct PoEntry { field: str, context: Option<str>, id: str, forms: Vec<str>, fuzzy: bool }
+
+priv fn PoEntry.new() -> PoEntry { PoEntry { field: "", context: .None, id: "", forms: [], fuzzy: false } }
+
+/// Continues the text of the last field.
+priv fn PoEntry.add(mut e: PoEntry, text: str) {
+    match e.field {
+        "msgctxt" => e.context = .Some("${e.context ?? ""}$text"),
+        "msgid" => e.id.push(text),
+        "msgstr" => if !e.forms.is_empty() { let last = e.forms.len() - 1; e.forms[last].push(text) },
+        _ => {},
+    }
+}
+
+/// Files the entry in `book` and starts an empty one.
+priv fn PoEntry.close(mut e: PoEntry, mut book: Book) {
+    if e.field == "msgstr" {
+        if e.id.is_empty() && e.context is .None {
+            for h in e.forms[0].split("\n") { 
+                if !h.starts_with("Plural-Forms:") { continue }
+                let at = h.find("plural=") ?? continue
+                book.plural_rule = h[at + 7..h.len()].clone().replace(";", "").trim().clone()
+            }
+        } else if !e.fuzzy && !e.forms[0].is_empty() {
+            book.texts.insert(po_key(e.context, e.id), e.forms.clone())
+        }
+    }
+    e = PoEntry.new()
+}
+
+priv fn po_key(context: Option<str>, id: str) -> str { if context is .Some(c) { "$c$CONTEXT_END$id" } else { id.clone() } }
+
+/// The text inside the quotes that `s` starts with.
+priv fn po_text(s: str, line: u64) -> str fails { BadCatalog } {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 1
+    while i < s.len() && s.byte(i) != '"' {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            i += 1
+            b = match s.byte(i) { 'n' => '\n', 't' => '\t', 'r' => '\r', x => x }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    if i + 1 != s.len() { fail BadCatalog { line, detail: "the text has no closing quote, or something follows it" } }
+    out.to_str() ?? fail BadCatalog { line, detail: "not UTF-8" }
+}
+
+/// The languages that have texts.
+pub fn Catalog.locales(c: Catalog) -> Vec<str> {
+    let out = [c.default_locale.clone()]
+    for k in c.books.keys_view() { if k != c.default_locale { out.push(k.clone()) } }
+    out
+}
+
+/// The forms of `key` in the best language for `locale`: `pt-br`, then `pt`, then the default.
+priv fn Catalog.find(c: Catalog, locale: str, key: str) -> Option<(Vec<str>, str)> {
+    let exact = locale_name(locale)
+    let general = exact[0..(exact.find("-") ?? exact.len())].clone()
+    for l in [exact, general, c.default_locale.clone()] {
+        if c.books.get_view(l) is .Some(b) { if b.texts.lookup(key) is .Some(forms) { return .Some((forms.clone(), b.plural_rule.clone())) } }
+        // The default language may have no file: its texts are the keys.
+        if l == c.default_locale { return .None }
+    }
+    .None
+}
+
+/// `key` in the language `locale`, or `key` itself if there is no translation.
+pub fn Catalog.text(c: Catalog, locale: str, key: str, context: Option<str> = .None) -> str {
+    if c.find(locale, po_key(context, key)) is .Some(found) { found.0[0].clone() } else { key.clone() }
+}
+
+/// The form of a text that fits the number `n`; `one` is the key, `many` its plural.
+pub fn Catalog.plural(c: Catalog, locale: str, one: str, many: str, n: i64) -> str {
+    let .Some(found) = c.find(locale, one) else { return if n == 1 { one.clone() } else { many.clone() } }
+    let size = if n < 0 { 0 - n } else { n }
+    let form = (eval_plural(found.1, size) ?? 0).to_u64()
+    found.0[std.num.min(form, found.0.len() - 1)].clone()
+}
+
+/// Puts values in place of `{name}` in `text`. Names without a value stay as they are.
+pub fn fill_text(text: str, values: Vec<(str, str)>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let rest = text[i..text.len()].clone()
+        let open = rest.find("{") ?? rest.len()
+        out.push(rest[0..open])
+        if open == rest.len() { break }
+        let after = rest[open..rest.len()].clone()
+        let end = after.find("}") ?? 0
+        let value: Option<str> = .None
+        if end > 0 { for v in values { if v.0 == after[1..end] { value = .Some(v.1.clone()) } } }
+        if value is .Some(v) {
+            out.push(v)
+            i += open + end + 1
+        } else {
+            out.push("{")
+            i += open + 1
+        }
+    }
+    out
+}
+
+/// The texts of the bot, for handlers. `needs { Translations }`, then `ctx.tr("Hello")`.
+pub shareable service Translations {
+    fn text(locale: str, key: str) -> str;
+    fn plural(locale: str, one: str, many: str, n: i64) -> str;
+}
+
+pub layer Translations.From(move catalog: Catalog): Translations {
+    fn text(locale: str, key: str) -> str { catalog.text(locale, key) }
+
+    fn plural(locale: str, one: str, many: str, n: i64) -> str { catalog.plural(locale, one, many, n) }
+}
+
+/// The user's language: `ctx.values["locale"]` if a hook set it, else the one of their Telegram app.
+pub fn Context.locale(ctx: Context) -> str {
+    if ctx.values.lookup("locale") is .Some(l) { return l.clone() }
+    if ctx.user() is .Some(u) { u.language_code ?? "" } else { "" }
+}
+
+/// `key` in the user's language, with `values` put in place of `{name}`.
+pub fn Context.tr(ctx: Context, key: str, values: Vec<(str, str)> = []) -> str needs { Translations } { fill_text(Translations.text(ctx.locale(), key), values) }
+
+/// The form of a text that fits `n`, which also replaces `{n}`.
+pub fn Context.tr_plural(ctx: Context, one: str, many: str, n: i64, values: Vec<(str, str)> = []) -> str needs { Translations } {
+    let all_values = values.clone()
+    all_values.push(("n", "$n"))
+    fill_text(Translations.plural(ctx.locale(), one, many, n), all_values)
+}
+
+/// Works out gettext's plural expression, a C expression in `n`; `.None` if it is not one.
+priv fn eval_plural(rule: str, n: i64) -> Option<i64> {
+    let p = PluralReader { s: rule.replace(" ", ""), at: 0, n, ok: true, depth: 0 }
+    let value = p.choice()
+    if p.ok && p.at == p.s.len() { .Some(value) } else { .None }
+}
+
+priv struct PluralReader { s: str, at: u64, n: i64, ok: bool, depth: u64 }
+
+/// Steps over `word` if it is next.
+priv fn PluralReader.take(mut p: PluralReader, word: str) -> bool {
+    if !starts_at(p.s, p.at, word) { return false }
+    p.at += word.len()
+    true
+}
+
+priv fn PluralReader.choice(mut p: PluralReader) -> i64 {
+    p.depth += 1
+    if p.depth > 64 { p.ok = false; return 0 }
+    let cond = p.binary(0)
+    let value = cond
+    if p.take("?") {
+        let yes = p.choice()
+        if !p.take(":") { p.ok = false }
+        let no = p.choice()
+        value = if cond != 0 { yes } else { no }
+    }
+    p.depth -= 1
+    value
+}
+
+/// Reads operators that bind at least as strongly as `level`, from `||` (0) to `*` (5).
+priv fn PluralReader.binary(mut p: PluralReader, level: u64) -> i64 {
+    if level == 6 { return p.unary() }
+    let left = p.binary(level + 1)
+    loop {
+        let op = ""
+        for o in plural_operators(level) { if op.is_empty() && p.take(o) { op = o.clone() } }
+        if op.is_empty() { return left }
+        let right = p.binary(level + 1)
+        if (op == "%" || op == "/") && right == 0 { p.ok = false; return 0 }
+        left = match op {
+            "||" => flag(left != 0 || right != 0),
+            "&&" => flag(left != 0 && right != 0),
+            "==" => flag(left == right),
+            "!=" => flag(left != right),
+            "<=" => flag(left <= right),
+            ">=" => flag(left >= right),
+            "<" => flag(left < right),
+            ">" => flag(left > right),
+            "+" => left + right,
+            "-" => left - right,
+            "*" => left * right,
+            "/" => left / right,
+            _ => left % right,
+        }
+    }
+}
+
+priv fn plural_operators(level: u64) -> Vec<str> {
+    match level { 0 => ["||"], 1 => ["&&"], 2 => ["==", "!="], 3 => ["<=", ">=", "<", ">"], 4 => ["+", "-"], _ => ["*", "/", "%"] }
+}
+
+priv fn flag(b: bool) -> i64 { if b { 1 } else { 0 } }
+
+priv fn PluralReader.unary(mut p: PluralReader) -> i64 {
+    if p.take("!") { return flag(p.unary() == 0) }
+    if p.take("(") {
+        let v = p.choice()
+        if !p.take(")") { p.ok = false }
+        return v
+    }
+    if p.take("n") { return p.n }
+    let from = p.at
+    while p.at < p.s.len() && p.s.byte(p.at) >= '0' && p.s.byte(p.at) <= '9' { p.at += 1 }
+    let number = std.num.parse_i64(p.s[from..p.at].clone()) ?? -1
+    if number < 0 { p.ok = false }
+    number
+}
