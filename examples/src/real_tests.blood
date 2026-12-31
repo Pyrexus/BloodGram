@@ -40,13 +40,20 @@ test "real: the same bot logs in over MTProto, reads its profile, and logs out" 
 
 @tag("real")
 test "real: a file ID from Telegram, and the same file over HTTPS and over MTProto" {
-    let (id, unique, whole) = provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+    let (id, unique, whole, again) = provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
         provide { bloodgram.Bot.Live(bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")) } { sticker_over_https()? }
     }
     provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, bloodgram.client.SessionStore.Memory, bloodgram.client.Progress.Quiet } {
         let token = std.sys.Env.var("BOT_TOKEN") ?? ""
         let file = bloodgram.client.FileId.decode(id)?
-        assert file.encode() == id
+        // Ours names an older version, which is in the last byte but one; the rest is the same.
+        let theirs = std.enc.base64_decode_vec(std.bytes.of_str(id), .UrlNoPad)?
+        let ours = std.enc.base64_decode_vec(std.bytes.of_str(file.encode()), .UrlNoPad)?
+        let n = theirs.len()
+        std.sys.Stdio.eprintln("Telegram writes version ${theirs[n - 2]} of file IDs, we ${ours[ours.len() - 2]}")
+        assert ours.len() == n
+        assert ours[0..n - 2].to_vec() == theirs[0..n - 2].to_vec()
+        assert again == whole
         assert file.unique() == unique
         assert whole.len() > 100
 
@@ -76,11 +83,14 @@ test "real: a file ID from Telegram, and the same file over HTTPS and over MTPro
     }
 }
 
-/// The ID, the unique ID and the bytes of a sticker from a set that everyone can see.
-priv fn sticker_over_https() -> (str, str, Vec<u8>) needs { bloodgram.Bot } fails { bloodgram.BotError, bloodgram.AppError } {
+/// The ID, the unique ID and the bytes of a sticker from a set that everyone can see, and the bytes
+/// that Telegram gives for the ID as BloodGram writes it.
+priv fn sticker_over_https() -> (str, str, Vec<u8>, Vec<u8>) needs { bloodgram.Bot } fails { bloodgram.BotError, bloodgram.AppError, bloodgram.client.FileIdError } {
     let set = bloodgram.Bot.get_sticker_set(.{ name: "HotCherry" })?
     if set.stickers.is_empty() { fail bloodgram.AppError { detail: "an empty set" } }
     let s = set.stickers[0].clone()
     let path = bloodgram.Bot.get_file(.{ file_id: s.file_id.clone() })?.file_path ?? ""
-    (s.file_id.clone(), s.file_unique_id.clone(), bloodgram.Bot.fetch(path)?)
+    let ours = bloodgram.client.FileId.decode(s.file_id)?.encode()
+    let second = bloodgram.Bot.get_file(.{ file_id: ours })?.file_path ?? ""
+    (s.file_id.clone(), s.file_unique_id.clone(), bloodgram.Bot.fetch(path)?, bloodgram.Bot.fetch(second)?)
 }
