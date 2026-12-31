@@ -1,0 +1,123 @@
+/// Stars, gifts, gift codes and boosts.
+namespace bloodgram.client
+
+/// The Stars of the account, or of a bot or channel it runs.
+pub fn Client.get_stars_balance(chat: Who = .Me) -> bloodgram.tl.StarsAmount needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { balance(chat, false)? }
+
+pub fn Client.get_ton_balance(chat: Who = .Me) -> bloodgram.tl.StarsAmount needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { balance(chat, true)? }
+
+priv fn balance(chat: Who, ton: bool) -> bloodgram.tl.StarsAmount needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.payments_get_stars_status(bloodgram.tl.PaymentsGetStarsStatus { ton, peer: Client.input_peer(chat)? })?
+    Client.learn(r.users, r.chats)
+    r.balance
+}
+
+/// The gifts that can be bought now.
+pub fn Client.get_available_gifts() -> Vec<bloodgram.tl.StarGift> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let .StarGifts { gifts, chats, users, .. } = bloodgram.tl.Api.payments_get_star_gifts(bloodgram.tl.PaymentsGetStarGifts { hash: 0 })? else { return [] }
+    Client.learn(users, chats)
+    gifts
+}
+
+/// The gifts of a user or channel. The answer's `next_offset` leads to the next ones.
+pub fn Client.get_chat_gifts(chat: Who, offset: str = "", limit: i32 = 100, collection: Option<i32> = .None) -> bloodgram.tl.PaymentsSavedStarGifts needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.payments_get_saved_star_gifts(bloodgram.tl.PaymentsGetSavedStarGifts { peer: Client.input_peer(chat)?, collection_id: collection, offset: offset.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+pub fn Client.get_chat_gifts_count(chat: Who) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.get_chat_gifts(chat, "", 1)?.count }
+
+/// Shows a received gift on the profile.
+pub fn Client.show_gift(gift: bloodgram.tl.InputSavedStarGift) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.payments_save_star_gift(bloodgram.tl.PaymentsSaveStarGift { stargift: gift.clone() })? }
+
+pub fn Client.hide_gift(gift: bloodgram.tl.InputSavedStarGift) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.payments_save_star_gift(bloodgram.tl.PaymentsSaveStarGift { unsave: true, stargift: gift.clone() })? }
+
+/// Turns a gift into Stars. It cannot be taken back.
+pub fn Client.convert_gift_to_stars(gift: bloodgram.tl.InputSavedStarGift) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.payments_convert_star_gift(bloodgram.tl.PaymentsConvertStarGift { stargift: gift.clone() })? }
+
+/// Pays an invoice made of Stars. This spends the account's Stars.
+pub fn Client.pay_with_stars(invoice: bloodgram.tl.InputInvoice) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let form: i64 = match bloodgram.tl.Api.payments_get_payment_form(bloodgram.tl.PaymentsGetPaymentForm { invoice: invoice.clone() })? {
+        .Stars(d) => d.form_id,
+        .StarGift { form_id, .. } => form_id,
+        // A form in real money needs the buyer's card, which `payments.sendPaymentForm` takes.
+        .PaymentForm(_) => fail bloodgram.tl.ApiError.Rpc { code: 400, message: "PAYMENT_NOT_IN_STARS" },
+    }
+    let r = bloodgram.tl.Api.payments_send_stars_form(bloodgram.tl.PaymentsSendStarsForm { form_id: form, invoice: invoice.clone() })?
+    if r is .PaymentResult { updates } { Client.answered(updates) }
+    r
+}
+
+/// Makes a gift unique. It costs nothing if the sender has paid for it; else use
+/// `pay_with_stars` with the invoice `.StarGiftUpgrade`.
+pub fn Client.upgrade_gift(gift: bloodgram.tl.InputSavedStarGift, keep_details: bool = false) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    Client.answered(bloodgram.tl.Api.payments_upgrade_star_gift(bloodgram.tl.PaymentsUpgradeStarGift { keep_original_details: keep_details, stargift: gift.clone() })?)
+}
+
+/// Gives a unique gift away, where that is free; else use `pay_with_stars` with the invoice `.StarGiftTransfer`.
+pub fn Client.transfer_gift(gift: bloodgram.tl.InputSavedStarGift, to: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.payments_transfer_star_gift(bloodgram.tl.PaymentsTransferStarGift { stargift: gift.clone(), to_id: Client.input_peer(to)? })?) }
+
+pub fn Client.get_gift_upgrade_preview(gift: i64) -> bloodgram.tl.PaymentsStarGiftUpgradePreview needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.payments_get_star_gift_upgrade_preview(bloodgram.tl.PaymentsGetStarGiftUpgradePreview { gift_id: gift })? }
+
+/// A unique gift by the last part of its `t.me/nft/..` link.
+pub fn Client.get_upgraded_gift(slug: str) -> bloodgram.tl.StarGift needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.payments_get_unique_star_gift(bloodgram.tl.PaymentsGetUniqueStarGift { slug: slug.clone() })?
+    Client.learn(r.users, r.chats)
+    r.gift
+}
+
+/// Offers a unique gift for sale; a price of 0 takes it off the market.
+pub fn Client.set_gift_resale_price(gift: bloodgram.tl.InputSavedStarGift, price: bloodgram.tl.StarsAmount) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.payments_update_star_gift_price(bloodgram.tl.PaymentsUpdateStarGiftPrice { stargift: gift.clone(), resell_amount: price.clone() })?) }
+
+pub fn Client.search_gifts_for_resale(gift: i64, by_price: bool = true, offset: str = "", limit: i32 = 100) -> bloodgram.tl.PaymentsResaleStarGifts needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.payments_get_resale_star_gifts(bloodgram.tl.PaymentsGetResaleStarGifts { sort_by_price: by_price, gift_id: gift, offset: offset.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// The gifts at the top of a profile, in this order.
+pub fn Client.set_pinned_gifts(gifts: Vec<bloodgram.tl.InputSavedStarGift>, chat: Who = .Me) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.payments_toggle_star_gifts_pinned_to_top(bloodgram.tl.PaymentsToggleStarGiftsPinnedToTop { peer: Client.input_peer(chat)?, stargift: gifts.clone() })? }
+
+pub fn Client.get_gift_collections(chat: Who) -> Vec<bloodgram.tl.StarGiftCollection> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    if bloodgram.tl.Api.payments_get_star_gift_collections(bloodgram.tl.PaymentsGetStarGiftCollections { peer: Client.input_peer(chat)?, hash: 0 })? is .StarGiftCollections { collections } { collections.clone() } else { [] }
+}
+
+pub fn Client.create_gift_collection(title: str, gifts: Vec<bloodgram.tl.InputSavedStarGift>, chat: Who = .Me) -> bloodgram.tl.StarGiftCollection needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.payments_create_star_gift_collection(bloodgram.tl.PaymentsCreateStarGiftCollection { peer: Client.input_peer(chat)?, title: title.clone(), stargift: gifts.clone() })? }
+
+pub fn Client.set_gift_collection_name(id: i32, title: str, chat: Who = .Me) -> bloodgram.tl.StarGiftCollection needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.payments_update_star_gift_collection(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: Client.input_peer(chat)?, collection_id: id, title: .Some(title.clone()) })? }
+
+pub fn Client.add_collection_gifts(id: i32, gifts: Vec<bloodgram.tl.InputSavedStarGift>, chat: Who = .Me) -> bloodgram.tl.StarGiftCollection needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.payments_update_star_gift_collection(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: Client.input_peer(chat)?, collection_id: id, add_stargift: .Some(gifts.clone()) })? }
+
+pub fn Client.remove_collection_gifts(id: i32, gifts: Vec<bloodgram.tl.InputSavedStarGift>, chat: Who = .Me) -> bloodgram.tl.StarGiftCollection needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.payments_update_star_gift_collection(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: Client.input_peer(chat)?, collection_id: id, delete_stargift: .Some(gifts.clone()) })? }
+
+pub fn Client.reorder_collection_gifts(id: i32, gifts: Vec<bloodgram.tl.InputSavedStarGift>, chat: Who = .Me) -> bloodgram.tl.StarGiftCollection needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.payments_update_star_gift_collection(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: Client.input_peer(chat)?, collection_id: id, order: .Some(gifts.clone()) })? }
+
+pub fn Client.reorder_gift_collections(ids: Vec<i32>, chat: Who = .Me) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.payments_reorder_star_gift_collections(bloodgram.tl.PaymentsReorderStarGiftCollections { peer: Client.input_peer(chat)?, order: ids.clone() })? }
+
+pub fn Client.delete_gift_collection(id: i32, chat: Who = .Me) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.payments_delete_star_gift_collection(bloodgram.tl.PaymentsDeleteStarGiftCollection { peer: Client.input_peer(chat)?, collection_id: id })? }
+
+/// What a gift code from a `t.me/giftcode/..` link is worth.
+pub fn Client.check_gift_code(slug: str) -> bloodgram.tl.PaymentsCheckedGiftCode needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.payments_check_gift_code(bloodgram.tl.PaymentsCheckGiftCode { slug: slug.clone() })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+pub fn Client.apply_gift_code(slug: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.payments_apply_gift_code(bloodgram.tl.PaymentsApplyGiftCode { slug: slug.clone() })?) }
+
+/// Gives a chat the account's boosts, those in `slots` or a free one.
+pub fn Client.apply_boost(chat: Who, slots: Option<Vec<i32>> = .None) -> bloodgram.tl.PremiumMyBoosts needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.premium_apply_boost(bloodgram.tl.PremiumApplyBoost { slots: slots.clone(), peer: Client.input_peer(chat)? })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// The account's boosts and where they are.
+pub fn Client.get_boosts() -> Vec<bloodgram.tl.MyBoost> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.premium_get_my_boosts(bloodgram.tl.PremiumGetMyBoosts {})?
+    Client.learn(r.users, r.chats)
+    r.my_boosts
+}
+
+pub fn Client.get_boosts_status(chat: Who) -> bloodgram.tl.PremiumBoostsStatus needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.premium_get_boosts_status(bloodgram.tl.PremiumGetBoostsStatus { peer: Client.input_peer(chat)? })? }
