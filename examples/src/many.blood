@@ -1,0 +1,20 @@
+/// Several bots in one process: the same handlers for each token.
+///
+/// BOT_TOKENS=token1,token2 blood run examples.many.main
+namespace examples.many
+
+pub fn main() fails { bloodgram.AppError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let tokens = std.text.split(std.sys.Env.var("BOT_TOKENS") ?? "", ",")
+        // Every bot has its own connection, conversations and error handling.
+        std.tasks.for_n_unordered(tokens.len(), tokens.len()) { i =>
+            provide { bloodgram.Bot.Live(bloodgram.BotConfig.new(tokens[i])), bloodgram.Storage.Memory, bloodgram.Hooks.None, examples.echo.Echo } {
+                let end = try { bloodgram.run_polling()?; "stopped" } catch {
+                    bloodgram.AppError { detail } => "failed: $detail",
+                    e => "failed: $e",
+                }
+                std.sys.Stdio.eprintln("bot ${i + 1} $end")
+            }
+        }
+    }
+}
