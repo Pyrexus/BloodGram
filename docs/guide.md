@@ -1,6 +1,6 @@
 # Writing a bot
 
-Every piece of code here is a part of a program in [examples/src](../examples/src), and those are compiled with every change. For what exists beyond this page, see [parity.md](parity.md).
+Every piece of code here is a part of a program in [examples/src](../examples/src), and those are compiled with every change. Every Bot API method has the name it has in Telegram's documentation, in snake case: `sendMessage` is `Bot.send_message`.
 
 ## Routes and the handler
 

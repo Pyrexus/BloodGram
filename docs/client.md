@@ -56,7 +56,7 @@ for m in bloodgram.client.Client.get_chat_history(.Me, 5)? {
 bloodgram.client.stop_client(cfg, mut session)?
 ```
 
-Every method of Telegram's API is also there in its original form, for example `bloodgram.tl.Api.help_get_config(bloodgram.tl.HelpGetConfig {})?`. [parity.md](parity.md) lists the short forms and which of them are tested.
+Every method of Telegram's API is also there in its original form, for example `bloodgram.tl.Api.help_get_config(bloodgram.tl.HelpGetConfig {})?`. The short forms are in [client/src](../client/src), one file per subject.
 
 ## Several accounts
 
