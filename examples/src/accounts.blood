@@ -1,0 +1,34 @@
+/// Several accounts in one process: the same handlers for each stored session. Log in to each one
+/// first, for example with `examples.account.main`.
+///
+/// ACCOUNTS=anna,shop API_ID=.. API_HASH=.. blood run examples.accounts.main
+namespace examples.accounts
+
+pub fn main() {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, bloodgram.client.SessionStore.File("sessions") } {
+        let names = std.text.split(std.sys.Env.var("ACCOUNTS") ?? "", ",")
+        let keys = bloodgram.client.AppKeys { api_id: std.num.parse_i32(std.sys.Env.var("API_ID") ?? "") ?? 0, api_hash: std.sys.Env.var("API_HASH") ?? "" }
+        // Every account has its own connections, session and switch.
+        std.tasks.for_n_unordered(names.len(), names.len()) { i =>
+            let end = try { serve(names[i], keys)?; "stopped" } catch {
+                bloodgram.client.LoginError { detail } => "failed: $detail",
+                bloodgram.tl.ApiError.Rpc { code, message } => "failed: $code $message",
+                _ => "failed",
+            }
+            std.sys.Stdio.eprintln("${names[i]} $end")
+        }
+    }
+}
+
+fn serve(name: str, keys: bloodgram.client.AppKeys) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.Stdio, std.tasks.Tasks, bloodgram.client.SessionStore } fails { bloodgram.tl.ApiError, bloodgram.client.PasswordError, bloodgram.client.LoginError, bloodgram.client.SessionError, bloodgram.AppError, bloodgram.mtproto.CallError } {
+    let cfg = bloodgram.client.ClientConfig { name: name.clone(), app: keys.clone() }
+    let session = bloodgram.client.Session.open(name)?
+    provide {
+        bloodgram.mtproto.Network.Tcp(bloodgram.mtproto.start_network(session.network_config(), session.network_keys())?),
+        bloodgram.client.Centers.Local(session.dc), bloodgram.client.Online(cfg.app, cfg.device), bloodgram.client.WaitFloods(60),
+        bloodgram.client.Client.Local(session.me, session.bot, session.peers.clone()),
+        bloodgram.client.ClientSwitch.Local, bloodgram.client.ClientHooks.None, bloodgram.client.Ask.Nobody, examples.account.Ping,
+    } {
+        bloodgram.client.serve_client(cfg, mut session)?
+    }
+}

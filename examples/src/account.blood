@@ -1,0 +1,37 @@
+/// A user account that answers ".ping" with "pong". The first start asks for the phone number and
+/// the code, and stores the login in the folder `sessions`. Ctrl+C stops it.
+///
+/// Get API_ID and API_HASH at https://my.telegram.org. The stored login is as good as the password:
+/// keep it secret.
+///
+/// mkdir sessions && API_ID=.. API_HASH=.. blood run examples.account.main
+namespace examples.account
+
+layer Ping: bloodgram.client.ClientApp needs { bloodgram.client.Client, bloodgram.tl.Api, std.sys.Random } {
+    fn routes() -> Vec<bloodgram.client.ClientRoute> { [bloodgram.client.ClientRoute.message("ping", bloodgram.client.ClientFilter.commands(["ping"], ".").and(.Outgoing))] }
+
+    fn handle(mut ctx: bloodgram.client.ClientContext) fails { bloodgram.tl.ApiError, bloodgram.client.PeerError, bloodgram.client.TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip } {
+        let _ = ctx.answer("pong")?
+    }
+}
+
+pub fn main() fails { bloodgram.tl.ApiError, bloodgram.client.PasswordError, bloodgram.client.LoginError, bloodgram.client.SessionError, bloodgram.AppError, bloodgram.mtproto.CallError, std.sys.IoError } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        // First of all, so that no task misses Ctrl+C.
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let keys = bloodgram.client.AppKeys { api_id: std.num.parse_i32(std.sys.Env.var("API_ID") ?? "") ?? 0, api_hash: std.sys.Env.var("API_HASH") ?? "" }
+        let cfg = bloodgram.client.ClientConfig { name: "account", app: keys }
+        provide { bloodgram.client.SessionStore.File("sessions") } {
+            let session = bloodgram.client.Session.open(cfg.name)?
+            provide {
+                bloodgram.mtproto.Network.Tcp(bloodgram.mtproto.start_network(session.network_config(), session.network_keys())?),
+                bloodgram.client.Centers.Local(session.dc), bloodgram.client.Online(cfg.app, cfg.device), bloodgram.client.WaitFloods(60),
+                bloodgram.client.Client.Local(session.me, session.bot, session.peers.clone()),
+                bloodgram.client.ClientSwitch.Local, bloodgram.client.ClientHooks.None, bloodgram.client.Ask.Console, Ping,
+            } {
+                bloodgram.client.serve_client_with_signals(cfg, mut session, signals)?
+            }
+        }
+    }
+}

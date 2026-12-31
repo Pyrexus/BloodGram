@@ -1,0 +1,25 @@
+/// A script that uses an account without waiting for updates: it writes a note to "Saved Messages"
+/// and prints the last five notes. It shares its login with `examples.account.main`.
+///
+/// NOTE="buy milk" API_ID=.. API_HASH=.. blood run examples.note.main
+namespace examples.note
+
+pub fn main() fails { bloodgram.tl.ApiError, bloodgram.client.PasswordError, bloodgram.client.LoginError, bloodgram.client.SessionError, bloodgram.client.PeerError, bloodgram.MarkupError, bloodgram.mtproto.CallError } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, bloodgram.client.SessionStore.File("sessions") } {
+        let keys = bloodgram.client.AppKeys { api_id: std.num.parse_i32(std.sys.Env.var("API_ID") ?? "") ?? 0, api_hash: std.sys.Env.var("API_HASH") ?? "" }
+        let cfg = bloodgram.client.ClientConfig { name: "account", app: keys }
+        let session = bloodgram.client.Session.open(cfg.name)?
+        provide {
+            bloodgram.mtproto.Network.Tcp(bloodgram.mtproto.start_network(session.network_config(), session.network_keys())?),
+            bloodgram.client.Centers.Local(session.dc), bloodgram.client.Online(cfg.app, cfg.device), bloodgram.client.WaitFloods(60),
+            bloodgram.client.Client.Local(session.me, session.bot, session.peers.clone()), bloodgram.client.Ask.Console,
+        } {
+            bloodgram.client.start_client(cfg, mut session)?
+            let _ = bloodgram.client.Client.send_message(.Me, std.sys.Env.var("NOTE") ?? "a note")?
+            for m in bloodgram.client.Client.get_chat_history(.Me, 5)? {
+                if m is .Message(note) { std.sys.Stdio.eprintln(note.message) }
+            }
+            bloodgram.client.stop_client(cfg, mut session)?
+        }
+    }
+}
