@@ -45,7 +45,7 @@ The whole program, with its `main`, is [examples/src/echo.blood](examples/src/ec
 
 For user accounts read **[Using an account](docs/client.md)**; its examples are [account](examples/src/account.blood), [note](examples/src/note.blood) and [accounts](examples/src/accounts.blood).
 
-Run one from this repository with Blood 0.0.28:
+To use BloodGram in a project of your own, see **[Installing BloodGram](docs/install.md)**. To run an example from this repository with Blood 0.0.28:
 
 ```sh
 BOT_TOKEN=... blood run examples.echo.main

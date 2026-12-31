@@ -726,7 +726,7 @@ Differences from aiogram, on purpose:
 |---|---|---|---|
 | TCP transports: abridged, intermediate, padded intermediate, full, obfuscated variants | `connection/transport/tcp` | 4 | tested; the padded one also with Telegram's test server |
 | SOCKS4, SOCKS5 and HTTP proxies | `connection/proxy.py` | 4 | tested against scripted proxies |
-| MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | wip: the framing is tested offline |
+| MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | tested against a scripted proxy, not with a real one |
 | Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested, also with Telegram's test server |
 | MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | tested; an encrypted ping also with Telegram's test server |
 | Multi-DC sessions, DC migration, media sessions | `session/` | 5 | tested against scripted answers and a scripted server; one query with Telegram's test server |
@@ -743,7 +743,7 @@ Differences from aiogram, on purpose:
 | Built-in filters | `filters.py` | 5 | tested |
 | FloodWait auto-sleep, typed RPC errors | `errors/` | 4 | tested against scripted answers |
 | idle, compose (run several clients) | `methods/utilities` | 5 | written: `serve_client`, `examples.accounts` |
-| Handlers: `business_connection_handler`, `business_message_handler`, `callback_query_handler`, `chat_boost_handler`, `chat_join_request_handler`, `chat_member_updated_handler`, `chosen_inline_result_handler`, `connect_handler`, `deleted_business_messages_handler`, `deleted_messages_handler`, `disconnect_handler`, `edited_business_message_handler`, `edited_message_handler`, `error_handler`, `guest_message_handler`, `inline_query_handler`, `managed_bot_updated_handler`, `message_handler`, `message_reaction_count_handler`, `message_reaction_handler`, `poll_handler`, `pre_checkout_query_handler`, `purchased_paid_media_handler`, `raw_update_handler`, `shared_widget_query_handler`, `shipping_query_handler`, `start_handler`, `stop_handler`, `stopped_message_generation_handler`, `story_handler`, `user_status_handler`, `widget_query_handler` | `handlers/` | 5 | wip: a kind or hook for each exists; connect and disconnect are not reported yet |
+| Handlers: `business_connection_handler`, `business_message_handler`, `callback_query_handler`, `chat_boost_handler`, `chat_join_request_handler`, `chat_member_updated_handler`, `chosen_inline_result_handler`, `connect_handler`, `deleted_business_messages_handler`, `deleted_messages_handler`, `disconnect_handler`, `edited_business_message_handler`, `edited_message_handler`, `error_handler`, `guest_message_handler`, `inline_query_handler`, `managed_bot_updated_handler`, `message_handler`, `message_reaction_count_handler`, `message_reaction_handler`, `poll_handler`, `pre_checkout_query_handler`, `purchased_paid_media_handler`, `raw_update_handler`, `shared_widget_query_handler`, `shipping_query_handler`, `start_handler`, `stop_handler`, `stopped_message_generation_handler`, `story_handler`, `user_status_handler`, `widget_query_handler` | `handlers/` | 5 | tested: a kind or hook for each |
 
 ### Kurigram high-level methods
 
