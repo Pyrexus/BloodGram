@@ -284,7 +284,7 @@ pub fn unpack_callback(prefix: str, data: str) -> Option<Vec<str>> {
 }
 
 /// The groups of the first match, the whole match first; a group that took no part is `""`.
-priv fn regex_groups(m: regex.Matcher, text: str) -> Option<Vec<str>> {
+pub fn regex_groups(m: regex.Matcher, text: str) -> Option<Vec<str>> {
     let .Some(found) = m.captures(text) else { return .None }
     let out: Vec<str> = []
     for i in 0..found.len() { out.push(found.text(text, i) ?? "") }
