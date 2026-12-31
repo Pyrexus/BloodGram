@@ -3,10 +3,10 @@
 ## CURRENT STATE
 
 - **Phase:** 5 and 6, client package; phase 4 crypto, session and network in parallel
-- **Work in progress:** client package (lead); fixes, handshake, session and network (Neon, branch `phase4/crypto-transport`)
+- **Work in progress:** client package (lead); session and network (Neon, branch `phase4/crypto-transport`)
 - **Active sub-agents:** agy (Antigravity CLI, Gemini 4 Neon XHigh), at the owner's request; the lead reviews its work before merging
 - **Blockers:** none. A test bot token and an `api_id` are needed later for live tests
-- **Exact next step:** the client methods still marked `todo` in parity.md; review and merge Neon's parts, then join session and client
+- **Exact next step:** file_id codec; then review Neon's session and network parts and join them with the client (start, stop, run, reconnect, data center changes)
 
 ## LOG
 
@@ -57,7 +57,10 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T040 | 2026-12-31 21:38 | lead | edit | tools/gen/tl.py | Variant names such as InputMessagesFilterPhotos were long | names lose the words they share with their type; generated tests still agree with the Python encoder | a8db200 |
 | T041 | 2026-12-31 21:38 | lead | create | client/src | Phase 6: high-level methods for messages, media, chats, members, topics, invites, people, account and bots | done; type-checked, 188 of 189 tests passed in CI (one test did not compile, fixed after) | af9165a to a8fc101 |
 | T042 | 2026-12-31 21:38 | owner | delegate | branch phase4/crypto-transport | The owner gave Neon its second task | in progress: part 1 done, part 2 being written | |
-| T043 | 2026-12-31 21:38 | lead | create | client/src | Stories, stickers, gifts, reading, routes, filters and dispatch | in progress | |
+| T043 | 2026-12-31 21:38 | lead | create | client/src | Stories, stickers, gifts, reading, routes, filters and dispatch | done; CI passes, 192 tests | 7f4cfaf to 76c911e |
+| T044 | 2026-12-31 21:49 | lead | create | client/src | Bot management, Mini Apps, gift market, wallet, direct messages, business accounts | done; CI passes, 246 tests | 5119bad to 5d79c41 |
+| T045 | 2026-12-31 21:49 | lead | review and merge | mtproto/ | Neon's crypto, transports, codec and handshake. Every test ran natively, the slow 2048-bit ones too | merged; its session part goes back with 7 findings (rejected containers, repeated messages, empty msg_id fraction, queries sent twice) | bba281a to 4f8065a |
+| T046 | 2026-12-31 21:49 | lead | create | client/src/password.blood and others | Second password, chat ownership, the last methods that need no connection | done; CI passes, 249 tests; the password proof is checked with the server's side of the maths | next commits |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

@@ -776,21 +776,21 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `accept_terms_of_service` | todo |
+| `accept_terms_of_service` | written |
 | `change_phone_number` | written |
-| `check_password` | todo |
+| `check_password` | tested |
 | `connect` | todo |
 | `disconnect` | todo |
 | `get_active_sessions` | written |
-| `get_password_hint` | todo |
+| `get_password_hint` | written |
 | `initialize` | todo |
 | `log_out` | written |
-| `recover_password` | todo |
+| `recover_password` | written |
 | `resend_phone_number_code` | written |
 | `reset_session` | written |
 | `reset_sessions` | written |
 | `send_phone_number_code` | tested |
-| `send_recovery_code` | todo |
+| `send_recovery_code` | written |
 | `sign_in` | tested |
 | `sign_in_bot` | written |
 | `sign_up` | written |
@@ -801,64 +801,64 @@ Differences from aiogram, on purpose:
 | Method | Status |
 |---|---|
 | `answer_callback_query` | written |
-| `answer_chat_join_request_query` | todo |
-| `answer_guest_query` | todo |
+| `answer_chat_join_request_query` | written |
+| `answer_guest_query` | written |
 | `answer_inline_query` | written |
 | `answer_pre_checkout_query` | tested |
 | `answer_shipping_query` | written |
 | `answer_web_app_query` | written |
-| `answer_widget_query` | todo |
-| `check_bot_username` | todo |
-| `create_bot` | todo |
+| `answer_widget_query` | written |
+| `check_bot_username` | written |
+| `create_bot` | written |
 | `create_invoice_link` | written |
 | `delete_bot_commands` | written |
-| `delete_ephemeral_message` | todo |
-| `edit_bot_profile_widget_chat_data` | todo |
-| `edit_bot_profile_widget_data` | todo |
-| `edit_ephemeral_message_caption` | todo |
-| `edit_ephemeral_message_media` | todo |
-| `edit_ephemeral_message_reply_markup` | todo |
-| `edit_ephemeral_message_text` | todo |
-| `edit_user_star_subscription` | todo |
+| `delete_ephemeral_message` | written |
+| `edit_bot_profile_widget_chat_data` | written |
+| `edit_bot_profile_widget_data` | written |
+| `edit_ephemeral_message_caption` | written |
+| `edit_ephemeral_message_media` | written |
+| `edit_ephemeral_message_reply_markup` | written |
+| `edit_ephemeral_message_text` | written |
+| `edit_user_star_subscription` | written |
 | `get_bot_commands` | written |
-| `get_bot_default_privileges` | todo |
+| `get_bot_default_privileges` | written |
 | `get_bot_info_description` | written |
 | `get_bot_info_short_description` | written |
 | `get_bot_name` | written |
-| `get_bot_profile_widget_public_data` | todo |
-| `get_bot_profile_widget_query_answer` | todo |
+| `get_bot_profile_widget_public_data` | written |
+| `get_bot_profile_widget_query_answer` | written |
 | `get_chat_menu_button` | written |
 | `get_game_high_scores` | written |
 | `get_inline_bot_results` | written |
-| `get_managed_bot_access_settings` | todo |
-| `get_managed_bot_token` | todo |
-| `get_owned_bots` | todo |
+| `get_managed_bot_access_settings` | written |
+| `get_managed_bot_token` | tested |
+| `get_owned_bots` | written |
 | `refund_star_payment` | written |
-| `replace_managed_bot_token` | todo |
+| `replace_managed_bot_token` | tested |
 | `request_callback_answer` | written |
-| `send_chat_join_request_web_app` | todo |
+| `send_chat_join_request_web_app` | written |
 | `send_game` | written |
 | `send_inline_bot_result` | written |
 | `send_invoice` | written |
 | `set_bot_commands` | written |
-| `set_bot_default_privileges` | todo |
+| `set_bot_default_privileges` | written |
 | `set_bot_info_description` | written |
 | `set_bot_info_short_description` | written |
 | `set_bot_name` | written |
 | `set_chat_menu_button` | written |
 | `set_game_score` | written |
-| `set_managed_bot_access_settings` | todo |
-| `set_my_settings` | todo |
+| `set_managed_bot_access_settings` | written |
+| `set_my_settings` | written |
 
 #### business (5)
 
 | Method | Status |
 |---|---|
-| `delete_business_messages` | todo |
-| `get_business_account_gifts` | todo |
-| `get_business_account_star_balance` | todo |
-| `get_business_connection` | todo |
-| `transfer_business_account_stars` | todo |
+| `delete_business_messages` | tested |
+| `get_business_account_gifts` | written |
+| `get_business_account_star_balance` | written |
+| `get_business_connection` | written |
+| `transfer_business_account_stars` | written |
 
 #### chats (87)
 
@@ -874,13 +874,13 @@ Differences from aiogram, on purpose:
 | `create_forum_topic` | written |
 | `create_group` | written |
 | `create_supergroup` | written |
-| `delete_all_message_reactions` | todo |
+| `delete_all_message_reactions` | written |
 | `delete_channel` | written |
 | `delete_chat_photo` | written |
 | `delete_folder` | written |
 | `delete_folder_invite_link` | tested |
 | `delete_forum_topic` | tested |
-| `delete_message_reaction` | todo |
+| `delete_message_reaction` | written |
 | `delete_supergroup` | written |
 | `delete_user_history` | written |
 | `edit_folder` | written |
@@ -892,22 +892,22 @@ Differences from aiogram, on purpose:
 | `get_chat_members` | written |
 | `get_chat_members_count` | written |
 | `get_chat_online_count` | written |
-| `get_chat_settings` | todo |
-| `get_chat_share_theme_backdrops` | todo |
-| `get_chats_for_folder_invite_link` | todo |
+| `get_chat_settings` | written |
+| `get_chat_share_theme_backdrops` | written |
+| `get_chats_for_folder_invite_link` | tested |
 | `get_dialogs` | written |
 | `get_dialogs_count` | written |
-| `get_direct_messages_topics` | todo |
-| `get_direct_messages_topics_by_id` | todo |
+| `get_direct_messages_topics` | written |
+| `get_direct_messages_topics_by_id` | written |
 | `get_folder_invite_links` | written |
 | `get_folders` | written |
 | `get_forum_topics` | written |
 | `get_forum_topics_by_id` | written |
-| `get_personal_channels` | todo |
+| `get_personal_channels` | written |
 | `get_send_as_chats` | written |
 | `get_similar_channels` | written |
-| `get_suitable_discussion_chats` | todo |
-| `get_top_chats` | todo |
+| `get_suitable_discussion_chats` | written |
+| `get_top_chats` | written |
 | `hide_general_forum_topic` | written |
 | `join_chat` | tested |
 | `join_folder` | written |
@@ -916,33 +916,33 @@ Differences from aiogram, on purpose:
 | `mark_chat_unread` | written |
 | `pin_chat_message` | written |
 | `pin_forum_topic` | written |
-| `process_chat_has_protected_content_disable_request` | todo |
+| `process_chat_has_protected_content_disable_request` | written |
 | `promote_chat_member` | written |
 | `reopen_forum_topic` | written |
-| `reorder_active_usernames` | todo |
+| `reorder_active_usernames` | tested |
 | `reorder_folders` | written |
 | `restrict_chat_member` | written |
 | `set_administrator_title` | written |
-| `set_chat_accent_color` | todo |
+| `set_chat_accent_color` | written |
 | `set_chat_description` | written |
-| `set_chat_direct_messages_group` | todo |
+| `set_chat_direct_messages_group` | written |
 | `set_chat_discussion_group` | written |
-| `set_chat_member_tag` | todo |
+| `set_chat_member_tag` | written |
 | `set_chat_permissions` | written |
 | `set_chat_photo` | written |
-| `set_chat_profile_accent_color` | todo |
+| `set_chat_profile_accent_color` | written |
 | `set_chat_protected_content` | written |
 | `set_chat_title` | tested |
 | `set_chat_ttl` | written |
 | `set_chat_username` | written |
-| `set_main_profile_tab` | todo |
+| `set_main_profile_tab` | written |
 | `set_send_as_chat` | written |
 | `set_slow_mode` | written |
-| `set_upgraded_gift_colors` | todo |
+| `set_upgraded_gift_colors` | written |
 | `toggle_folder_tags` | written |
 | `toggle_forum_topics` | written |
 | `toggle_join_to_send` | written |
-| `transfer_chat_ownership` | todo |
+| `transfer_chat_ownership` | written |
 | `unarchive_chats` | written |
 | `unban_chat_member` | written |
 | `unhide_general_forum_topic` | written |
@@ -969,40 +969,40 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `handler_type` | todo |
-| `on_business_connection` | todo |
-| `on_business_message` | todo |
-| `on_callback_query` | todo |
-| `on_chat_boost` | todo |
-| `on_chat_join_request` | todo |
-| `on_chat_member_updated` | todo |
-| `on_chosen_inline_result` | todo |
+| `handler_type` | skip: a helper for Python decorators; routes are data here |
+| `on_business_connection` | written: `ClientRoute.on(.BusinessConnection, ..)` |
+| `on_business_message` | written: `ClientRoute.on(.BusinessMessage, ..)` |
+| `on_callback_query` | written: `ClientRoute.on(.CallbackQuery, ..)` |
+| `on_chat_boost` | written: `ClientRoute.on(.ChatBoost, ..)` |
+| `on_chat_join_request` | written: `ClientRoute.on(.ChatJoinRequest, ..)` |
+| `on_chat_member_updated` | written: `ClientRoute.on(.ChatMember, ..)` |
+| `on_chosen_inline_result` | written: `ClientRoute.on(.ChosenInlineResult, ..)` |
 | `on_connect` | todo |
-| `on_deleted_business_messages` | todo |
-| `on_deleted_messages` | todo |
+| `on_deleted_business_messages` | written: `ClientRoute.on(.DeletedBusinessMessages, ..)` |
+| `on_deleted_messages` | written: `ClientRoute.on(.DeletedMessages, ..)` |
 | `on_disconnect` | todo |
-| `on_edited_business_message` | todo |
-| `on_edited_message` | todo |
-| `on_error` | todo |
-| `on_guest_message` | todo |
-| `on_inline_query` | todo |
-| `on_managed_bot` | todo |
-| `on_message` | todo |
-| `on_message_reaction` | todo |
-| `on_message_reaction_count` | todo |
-| `on_poll` | todo |
-| `on_pre_checkout_query` | todo |
-| `on_purchased_paid_media` | todo |
-| `on_raw_update` | todo |
+| `on_edited_business_message` | written: `ClientRoute.on(.EditedBusinessMessage, ..)` |
+| `on_edited_message` | written: `ClientRoute.on(.EditedMessage, ..)` |
+| `on_error` | written: `ClientHooks.failed` |
+| `on_guest_message` | written: `ClientRoute.on(.GuestMessage, ..)` |
+| `on_inline_query` | written: `ClientRoute.on(.InlineQuery, ..)` |
+| `on_managed_bot` | written: `ClientRoute.on(.ManagedBot, ..)` |
+| `on_message` | written: `ClientRoute.on(.Message, ..)` |
+| `on_message_reaction` | written: `ClientRoute.on(.MessageReaction, ..)` |
+| `on_message_reaction_count` | written: `ClientRoute.on(.MessageReactionCount, ..)` |
+| `on_poll` | written: `ClientRoute.on(.Poll, ..)` |
+| `on_pre_checkout_query` | written: `ClientRoute.on(.PreCheckoutQuery, ..)` |
+| `on_purchased_paid_media` | written: `ClientRoute.on(.PurchasedPaidMedia, ..)` |
+| `on_raw_update` | written: `ClientRoute.any` |
 | `on_shared_widget_query` | todo |
-| `on_shipping_query` | todo |
+| `on_shipping_query` | written: `ClientRoute.on(.ShippingQuery, ..)` |
 | `on_start` | todo |
 | `on_stop` | todo |
 | `on_stopped_message_generation` | todo |
-| `on_story` | todo |
-| `on_user_status` | todo |
-| `on_widget_query` | todo |
-| `unbound_arguments` | todo |
+| `on_story` | written: `ClientRoute.on(.Story, ..)` |
+| `on_user_status` | written: `ClientRoute.on(.UserStatus, ..)` |
+| `on_widget_query` | written: `ClientRoute.on(.WidgetQuery, ..)` |
+| `unbound_arguments` | skip: a helper for Python decorators; routes are data here |
 
 #### folders (1)
 
@@ -1037,48 +1037,48 @@ Differences from aiogram, on purpose:
 | Method | Status |
 |---|---|
 | `add_checklist_tasks` | written |
-| `add_poll_option` | todo |
+| `add_poll_option` | written |
 | `add_to_gifs` | written |
 | `approve_suggested_post` | written |
-| `compose_text_with_ai` | todo |
+| `compose_text_with_ai` | written |
 | `copy_media_group` | written |
 | `copy_message` | written |
 | `decline_suggested_post` | written |
 | `delete_chat_history` | written |
-| `delete_direct_messages_chat_topic_history` | todo |
+| `delete_direct_messages_chat_topic_history` | tested |
 | `delete_messages` | written |
-| `delete_poll_option` | todo |
+| `delete_poll_option` | tested |
 | `download_media` | tested |
-| `edit_inline_caption` | todo |
-| `edit_inline_media` | todo |
-| `edit_inline_reply_markup` | todo |
-| `edit_inline_text` | todo |
+| `edit_inline_caption` | written |
+| `edit_inline_media` | written |
+| `edit_inline_reply_markup` | tested |
+| `edit_inline_text` | written |
 | `edit_message_caption` | written |
-| `edit_message_checklist` | todo |
+| `edit_message_checklist` | written |
 | `edit_message_media` | written |
 | `edit_message_reply_markup` | written |
 | `edit_message_text` | written |
-| `edit_message_widget_data` | todo |
-| `edit_shared_widget_data` | todo |
-| `fix_text_with_ai` | todo |
-| `forward_media_group` | todo |
+| `edit_message_widget_data` | written |
+| `edit_shared_widget_data` | written |
+| `fix_text_with_ai` | written |
+| `forward_media_group` | written |
 | `forward_messages` | written |
 | `get_available_effects` | written |
 | `get_chat_history` | tested |
 | `get_chat_history_count` | written |
-| `get_direct_messages_chat_topic_history` | todo |
+| `get_direct_messages_chat_topic_history` | written |
 | `get_discussion_message` | written |
 | `get_discussion_replies` | written |
 | `get_discussion_replies_count` | written |
-| `get_main_web_app` | todo |
+| `get_main_web_app` | written |
 | `get_media_group` | tested |
 | `get_messages` | written |
 | `get_scheduled_messages` | written |
-| `get_user_personal_chat_messages` | todo |
-| `get_web_app_link_url` | todo |
-| `get_web_app_url` | todo |
+| `get_user_personal_chat_messages` | written |
+| `get_web_app_link_url` | written |
+| `get_web_app_url` | written |
 | `mark_checklist_tasks_as_done` | written |
-| `open_web_app` | todo |
+| `open_web_app` | written |
 | `read_chat_history` | written |
 | `read_mentions` | written |
 | `read_reactions` | written |
@@ -1091,34 +1091,34 @@ Differences from aiogram, on purpose:
 | `search_posts_count` | written |
 | `send_animation` | written |
 | `send_audio` | written |
-| `send_cached_media` | todo |
+| `send_cached_media` | written |
 | `send_chat_action` | written |
 | `send_checklist` | written |
 | `send_contact` | written |
 | `send_dice` | written |
 | `send_document` | written |
-| `send_live_photo` | todo |
+| `send_live_photo` | written |
 | `send_location` | written |
 | `send_media_group` | written |
 | `send_message` | tested |
 | `send_message_draft` | written |
-| `send_paid_media` | todo |
+| `send_paid_media` | written |
 | `send_paid_reaction` | written |
 | `send_photo` | written |
 | `send_poll` | written |
 | `send_reaction` | written |
-| `send_rich_message` | todo |
-| `send_rich_message_draft` | todo |
+| `send_rich_message` | written |
+| `send_rich_message_draft` | written |
 | `send_screenshot_notification` | written |
-| `send_shared_widget` | todo |
+| `send_shared_widget` | written |
 | `send_sticker` | written |
 | `send_venue` | written |
 | `send_video` | written |
 | `send_video_note` | written |
 | `send_voice` | written |
 | `send_web_page` | written |
-| `send_widget` | todo |
-| `set_direct_messages_chat_topic_is_marked_as_unread` | todo |
+| `send_widget` | written |
+| `set_direct_messages_chat_topic_is_marked_as_unread` | written |
 | `start_bot` | written |
 | `stop_poll` | written |
 | `stream_media` | tested |
@@ -1132,25 +1132,25 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `click_newsfeed_sponsored_message` | todo |
-| `get_newsfeed` | todo |
-| `get_newsfeed_interest_categories` | todo |
-| `get_newsfeed_sponsored_messages` | todo |
-| `get_recommended_newsfeed` | todo |
-| `read_newsfeed` | todo |
-| `report_newsfeed_sponsored_message` | todo |
-| `search_recommended_newsfeed` | todo |
-| `set_newsfeed_interest_categories` | todo |
-| `set_newsfeed_message_interest` | todo |
-| `view_newsfeed_sponsored_message` | todo |
+| `click_newsfeed_sponsored_message` | written |
+| `get_newsfeed` | written |
+| `get_newsfeed_interest_categories` | written |
+| `get_newsfeed_sponsored_messages` | written |
+| `get_recommended_newsfeed` | written |
+| `read_newsfeed` | written |
+| `report_newsfeed_sponsored_message` | written |
+| `search_recommended_newsfeed` | written |
+| `set_newsfeed_interest_categories` | written |
+| `set_newsfeed_message_interest` | written |
+| `view_newsfeed_sponsored_message` | written |
 
 #### password (3)
 
 | Method | Status |
 |---|---|
-| `change_cloud_password` | todo |
-| `enable_cloud_password` | todo |
-| `remove_cloud_password` | todo |
+| `change_cloud_password` | written |
+| `enable_cloud_password` | written |
+| `remove_cloud_password` | written |
 
 #### payments (45)
 
@@ -1158,47 +1158,47 @@ Differences from aiogram, on purpose:
 |---|---|
 | `add_collection_gifts` | written |
 | `apply_gift_code` | written |
-| `buy_gift_upgrade` | todo |
+| `buy_gift_upgrade` | written |
 | `check_gift_code` | written |
 | `convert_gift_to_stars` | written |
-| `craft_gift` | todo |
+| `craft_gift` | written |
 | `create_gift_collection` | written |
-| `delete_gift` | todo |
+| `delete_gift` | written |
 | `delete_gift_collection` | written |
-| `drop_gift_original_details` | todo |
-| `edit_star_subscription` | todo |
+| `drop_gift_original_details` | written |
+| `edit_star_subscription` | written |
 | `get_available_gifts` | written |
 | `get_chat_gifts` | written |
 | `get_chat_gifts_count` | written |
-| `get_gift_auction_state` | todo |
+| `get_gift_auction_state` | written |
 | `get_gift_collections` | written |
 | `get_gift_upgrade_preview` | written |
-| `get_gift_upgrade_variants` | todo |
-| `get_gifts_for_crafting` | todo |
-| `get_payment_form` | todo |
+| `get_gift_upgrade_variants` | written |
+| `get_gifts_for_crafting` | written |
+| `get_payment_form` | written |
 | `get_stars_balance` | written |
 | `get_ton_balance` | written |
 | `get_upgraded_gift` | written |
-| `get_upgraded_gift_value_info` | todo |
-| `gift_premium_with_stars` | todo |
+| `get_upgraded_gift_value_info` | written |
+| `gift_premium_with_stars` | written |
 | `hide_gift` | written |
-| `increase_gift_auction_bid` | todo |
-| `place_gift_auction_bid` | todo |
-| `process_gift_purchase_offer` | todo |
+| `increase_gift_auction_bid` | written |
+| `place_gift_auction_bid` | written |
+| `process_gift_purchase_offer` | tested |
 | `remove_collection_gifts` | written |
 | `reorder_collection_gifts` | written |
 | `reorder_gift_collections` | written |
-| `reuse_star_subscription` | todo |
+| `reuse_star_subscription` | written |
 | `search_gifts_for_resale` | written |
-| `send_gift` | todo |
-| `send_gift_purchase_offer` | todo |
+| `send_gift` | written |
+| `send_gift_purchase_offer` | written |
 | `send_payment_form` | written |
-| `send_resold_gift` | todo |
+| `send_resold_gift` | written |
 | `set_gift_collection_name` | written |
 | `set_gift_resale_price` | written |
 | `set_pinned_gifts` | written |
 | `show_gift` | written |
-| `suggest_birthday` | todo |
+| `suggest_birthday` | written |
 | `transfer_gift` | written |
 | `upgrade_gift` | written |
 
@@ -1206,7 +1206,7 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `get_call_members` | todo |
+| `get_call_members` | written |
 
 #### premium (3)
 
@@ -1223,7 +1223,7 @@ Differences from aiogram, on purpose:
 | `add_favorite_sticker` | written |
 | `add_recent_sticker` | written |
 | `add_sticker_to_set` | written |
-| `change_sticker_set` | todo |
+| `change_sticker_set` | written |
 | `clear_recent_stickers` | written |
 | `create_new_sticker_set` | written |
 | `delete_sticker_from_set` | written |
@@ -1318,12 +1318,12 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `create_user_wallet` | todo |
-| `delete_ton_wallet` | todo |
-| `get_address_ton_wallet` | todo |
-| `get_ton_wallet_ownership_proof_challenge` | todo |
-| `get_ton_wallet_stake_transaction` | todo |
-| `get_ton_wallet_staking_info` | todo |
-| `get_ton_wallet_unstake_transaction` | todo |
-| `get_user_ton_wallet_addresses` | todo |
-| `replace_ton_wallet` | todo |
+| `create_user_wallet` | written |
+| `delete_ton_wallet` | written |
+| `get_address_ton_wallet` | written |
+| `get_ton_wallet_ownership_proof_challenge` | written |
+| `get_ton_wallet_stake_transaction` | written |
+| `get_ton_wallet_staking_info` | written |
+| `get_ton_wallet_unstake_transaction` | written |
+| `get_user_ton_wallet_addresses` | written |
+| `replace_ton_wallet` | written |
