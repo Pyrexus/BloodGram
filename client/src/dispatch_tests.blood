@@ -39,6 +39,9 @@ priv layer NoteFailures: ClientHooks needs { Diary } {
     fn before(mut ctx: ClientContext) -> bool { true }
     fn after(ctx: ClientContext, handled: bool) {}
     fn failed(ctx: ClientContext, why: str) { Diary.note("${ctx.route} failed: $why") }
+    fn started() { Diary.note("started") }
+    fn stopping() { Diary.note("stopping") }
+    fn connected(dc: i32) { Diary.note("connected $dc") }
 }
 
 priv fn said(text: str, out: bool, pts: i32) -> bloodgram.tl.Update {
@@ -79,6 +82,12 @@ test "media kinds follow the file's attributes" {
     assert media_kind(bloodgram.tl.MessageData { id: 1, peer_id: .User { user_id: 5 }, date: 1, message: "", media: .Some(.Document(file)) }) == .Some(.Voice)
 }
 
+test "stopping an answer and copying a widget have kinds of their own" {
+    assert kind_of(.UserTyping { user_id: 5, action: .StopDraft { random_id: 1 } }) == .StoppedMessageGeneration
+    assert kind_of(.UserTyping { user_id: 5, action: .Typing }) == .Typing
+    assert kind_of(.BotWidgetCopyQuery { query_id: 1, query_type: .Data {}, user_id: 5, data: bloodgram.tl.Blob { data: [] }, widget_id: 3 }) == .SharedWidgetQuery
+}
+
 /// Telegram as a new bot meets it: a login, then one message, then the handler stops the client.
 priv layer BotNetwork: bloodgram.mtproto.Network needs { Diary } {
     fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { bloodgram.mtproto.CallError } {
@@ -90,27 +99,27 @@ priv layer BotNetwork: bloodgram.mtproto.Network needs { Diary } {
 
     fn events(wait_ms: u64) -> Vec<bloodgram.mtproto.NetworkEvent> {
         let news = bloodgram.tl.Updates.Updates { updates: [said("stop", false, 11)], users: [.User(bloodgram.tl.UserData { id: 5, access_hash: .Some(50) })], chats: [], date: 2, seq: 0 }
-        [.Update { dc: 4, body: bloodgram.tl.encode(news) }]
+        [.Connected { dc: 4 }, .Update { dc: 4, body: bloodgram.tl.encode(news) }]
     }
 
     fn keys() -> Vec<bloodgram.mtproto.DcKey> { [bloodgram.mtproto.DcKey { dc: 4, auth_key: Vec.filled(256, 1u8) }] }
     fn close() {}
 }
 
-priv layer StopApp: ClientApp needs { ClientSwitch, Diary } {
+priv layer StopApp: ClientApp needs { ClientSwitch, Diary, Client, bloodgram.tl.Api } {
     fn routes() -> Vec<ClientRoute> { [ClientRoute.message("stop", ClientFilter.text("stop"))] }
 
     fn handle(mut ctx: ClientContext) fails { bloodgram.tl.ApiError, PeerError, TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip } {
-        Diary.note("asked to stop")
+        Diary.note("asked to stop ${Client.me()}")
         ClientSwitch.stop()
     }
 }
 
 test "a new bot logs in, hears a message, stops, and its session is stored" {
-    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, BotNetwork, StopApp, NoteFailures } {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, BotNetwork, Centers.Local(2), Online(app_keys(), Device {}), Client.Local(0, false, []), StopApp, NoteFailures } {
         let s = Session {}
         serve_client(ClientConfig { name: "bot", app: app_keys(), bot_token: .Some("t") }, mut s)?
-        assert Diary.lines() == ["asked to stop"]
+        assert Diary.lines() == ["started", "connected 4", "asked to stop 77", "stopping"]
         let .Some(kept) = Session.load("bot")? else { fail bloodgram.AppError { detail: "nothing was stored" } }
         assert kept.me == 77
         assert kept.bot
@@ -122,7 +131,7 @@ test "a new bot logs in, hears a message, stops, and its session is stored" {
 }
 
 test "without a session, a token or a person there is no login" {
-    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, BotNetwork, StopApp, NoteFailures } {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Diary.Memory, ClientSwitch.Local, SessionStore.Memory, Ask.Nobody, BotNetwork, Centers.Local(2), Online(app_keys(), Device {}), Client.Local(0, false, []), StopApp, NoteFailures } {
         let s = Session {}
         let refused = try { serve_client(ClientConfig { name: "x", app: app_keys() }, mut s)?; false } catch { LoginError { .. } => true, _ => false }
         assert refused

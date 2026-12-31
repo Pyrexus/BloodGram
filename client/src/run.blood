@@ -8,12 +8,10 @@ pub struct ClientConfig {
     pub device: Device = Device {}
     /// Logs in as a bot. Left out, `Ask` is asked for a phone number.
     pub bot_token: Option<str> = .None
-    /// Pauses of up to so many seconds that Telegram asks for are waited out.
-    pub max_wait: i64 = 60
 }
 
 /// Gets from the user what a login needs.
-pub shareable service Ask {
+pub service Ask {
     fn phone() -> str fails { LoginError };
     /// `sent.how` tells where the code went. It is asked for again after a wrong one.
     fn code(sent: SentCode) -> str fails { LoginError };
@@ -68,41 +66,41 @@ pub fn log_in(app: AppKeys, bot_token: Option<str>) -> bloodgram.tl.User needs {
     }
 }
 
-/// Runs the client over an open `Network` until `ClientSwitch.stop` is called or the login is
-/// lost. `session` moves on with the updates and is stored every few seconds and at the end.
-pub fn serve_client(cfg: ClientConfig, mut session: Session) needs { bloodgram.mtproto.Network, ClientApp, ClientHooks, ClientSwitch, SessionStore, Ask, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PasswordError, LoginError, SessionError, bloodgram.AppError } {
+/// Runs a client until `ClientSwitch.stop` is called or the login is lost. `session` moves on with
+/// the updates and is stored every few seconds and at the end. The services around it begin from
+/// the same session, so the handlers can use `Client` and `bloodgram.tl.Api` too:
+/// `provide { .., Centers.Local(session.dc), Online(cfg.app, cfg.device), WaitFloods(60),
+/// Client.Local(session.me, session.bot, session.peers.clone()), MyApp } { serve_client(cfg, mut session)? }`
+pub fn serve_client(cfg: ClientConfig, mut session: Session) needs { bloodgram.mtproto.Network, Centers, bloodgram.tl.Api, Client, ClientApp, ClientHooks, ClientSwitch, SessionStore, Ask, std.sys.Clock, std.sys.Random } fails { bloodgram.tl.ApiError, PasswordError, LoginError, SessionError, bloodgram.AppError } { serve_until(cfg, mut session, { => false })? }
+
+/// Like `serve_client`, and also stops at a signal of `signals`, so that the session is stored
+/// when someone presses Ctrl+C. Open the watcher first of all, before anything starts tasks:
+/// `let signals = std.sys.Signals.open([.Int, .Term])?`
+pub fn serve_client_with_signals(cfg: ClientConfig, mut session: Session, signals: std.sys.SignalWatcher) needs { bloodgram.mtproto.Network, Centers, bloodgram.tl.Api, Client, ClientApp, ClientHooks, ClientSwitch, SessionStore, Ask, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { bloodgram.tl.ApiError, PasswordError, LoginError, SessionError, bloodgram.AppError } {
+    serve_until(cfg, mut session, { => (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) })?
+}
+
+priv fn serve_until(cfg: ClientConfig, mut session: Session, asked: () -> bool) needs { bloodgram.mtproto.Network, Centers, bloodgram.tl.Api, Client, ClientApp, ClientHooks, ClientSwitch, SessionStore, Ask, std.sys.Clock, std.sys.Random } fails { bloodgram.tl.ApiError, PasswordError, LoginError, SessionError, bloodgram.AppError } {
     let d = ClientDispatcher.new()?
-    provide { Centers.Local(session.dc), Online(cfg.app, cfg.device), WaitFloods(cfg.max_wait) } {
-        if session.me == 0 {
-            if log_in(cfg.app, cfg.bot_token)? is .User(u) {
-                session.me = u.id
-                session.bot = u.bot
-            }
-            session.dc = Centers.home()
-            take_keys(mut session)
-            session.save(cfg.name)?
-        }
-        provide { Client.Local(session.me, session.bot, session.peers.clone()) } {
-            if session.updates.pts == 0 { session.updates = UpdateState.start()? } else { d.catch_up(mut session.updates) }
-            follow(d, cfg.name, mut session) catch {
-                LoginError { detail } => {
-                    store(cfg.name, mut session)?
-                    fail LoginError { detail }
-                },
-                SessionError { detail } => fail SessionError { detail },
-            }
-            store(cfg.name, mut session)?
-        }
+    if session.me == 0 {
+        if log_in(cfg.app, cfg.bot_token)? is .User(u) { Client.became(u.id, u.bot) }
+        store(cfg.name, mut session)?
     }
+    if session.updates.pts == 0 { session.updates = UpdateState.start()? } else { d.catch_up(mut session.updates) }
+    ClientHooks.started()
+    let end = try follow(d, cfg.name, mut session, asked)
+    ClientHooks.stopping()
+    store(cfg.name, mut session)?
+    if end is .Err(LoginError { detail }) { fail LoginError { detail: detail.clone() } }
 }
 
 priv const EVENT_WAIT_MS: u64 = 500
 priv const STORE_EVERY_NS: i64 = 5_000_000_000
 
-priv fn follow(d: ClientDispatcher, name: str, mut session: Session) needs { bloodgram.mtproto.Network, Centers, Client, ClientApp, ClientHooks, ClientSwitch, SessionStore, bloodgram.tl.Api, std.sys.Clock } fails { LoginError, SessionError } {
+priv fn follow(d: ClientDispatcher, name: str, mut session: Session, asked: () -> bool) needs { bloodgram.mtproto.Network, Centers, Client, ClientApp, ClientHooks, ClientSwitch, SessionStore, bloodgram.tl.Api, std.sys.Clock } fails { LoginError } {
     let changed = false
     let stored = std.sys.Clock.wall().ns
-    while !ClientSwitch.stopped() {
+    while !ClientSwitch.stopped() && !asked() {
         for e in bloodgram.mtproto.Network.events(EVENT_WAIT_MS) {
             changed = true
             match e {
@@ -116,6 +114,12 @@ priv fn follow(d: ClientDispatcher, name: str, mut session: Session) needs { blo
                     if dc == Centers.home() { d.catch_up(mut session.updates) }
                 },
                 .KeyMade(_) => {},
+                .Connected { dc } => ClientHooks.connected(dc),
+                .Disconnected { dc } => {
+                    // A new connection has to introduce itself again.
+                    Centers.set_greeted(dc, false)
+                    ClientHooks.disconnected(dc)
+                },
                 .KeyRefused { dc } => {
                     Centers.set_greeted(dc, false)
                     Centers.set_signed_in(dc, false)
@@ -124,7 +128,8 @@ priv fn follow(d: ClientDispatcher, name: str, mut session: Session) needs { blo
             }
         }
         if changed && std.sys.Clock.wall().ns - stored > STORE_EVERY_NS {
-            store(name, mut session)?
+            // A full disk now may be fixed by the end, where a failure counts.
+            let _ = try store(name, mut session)
             stored = std.sys.Clock.wall().ns
             changed = false
         }
@@ -133,8 +138,11 @@ priv fn follow(d: ClientDispatcher, name: str, mut session: Session) needs { blo
 
 priv fn take_keys(mut session: Session) needs { bloodgram.mtproto.Network } { for k in bloodgram.mtproto.Network.keys() { session.set_key(k.dc, k.auth_key) } }
 
-priv fn store(name: str, mut session: Session) needs { bloodgram.mtproto.Network, Client, SessionStore } fails { SessionError } {
+priv fn store(name: str, mut session: Session) needs { bloodgram.mtproto.Network, Centers, Client, SessionStore } fails { SessionError } {
     take_keys(mut session)
+    session.dc = Centers.home()
+    session.me = Client.me()
+    session.bot = Client.is_bot()
     session.peers = Client.everyone()
     session.save(name)?
 }

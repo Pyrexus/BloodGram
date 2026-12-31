@@ -6,6 +6,8 @@ pub shareable service Client {
     /// The account's own user ID.
     fn me() -> i64;
     fn is_bot() -> bool;
+    /// Notes who logged in.
+    fn became(id: i64, bot: bool);
     fn known(id: i64) -> Option<KnownPeer>;
     fn known_username(name: str) -> Option<KnownPeer>;
     fn known_phone(phone: str) -> Option<KnownPeer>;
@@ -19,13 +21,25 @@ pub shareable service Client {
 
 priv fn shared_book(peers: Vec<KnownPeer>) -> std.sync.Shared<std.sync.Mutex<PeerBook>> { std.sync.Shared.new_mutex<PeerBook>(PeerBook.from(peers)) }
 
-/// Keeps the peers in memory, beginning with `peers`.
+priv struct Account { id: i64, bot: bool }
+
+priv fn shared_account(id: i64, bot: bool) -> std.sync.Shared<std.sync.Mutex<Account>> { std.sync.Shared.new_mutex<Account>(Account { id, bot }) }
+
+/// Keeps the peers in memory, beginning with `peers`. `me` is 0 before the login.
 pub layer Client.Local(me: i64, bot: bool, move peers: Vec<KnownPeer>): Client {
+    let account: std.sync.Shared<std.sync.Mutex<Account>> = shared_account(me, bot)
     let book: std.sync.Shared<std.sync.Mutex<PeerBook>> = shared_book(peers)
 
-    fn me() -> i64 { me }
+    fn me() -> i64 { std.sync.Shared.with_mutex(account, { a => a.id }) }
 
-    fn is_bot() -> bool { bot }
+    fn is_bot() -> bool { std.sync.Shared.with_mutex(account, { a => a.bot }) }
+
+    fn became(id: i64, bot: bool) {
+        std.sync.Shared.with_mutex(account, { mut a =>
+            a.id = id
+            a.bot = bot
+        })
+    }
 
     fn known(id: i64) -> Option<KnownPeer> { std.sync.Shared.with_mutex(book, { b => b.get(id) }) }
 

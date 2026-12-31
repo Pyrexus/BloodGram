@@ -29,6 +29,10 @@ pub enum NetworkEvent {
     KeyMade(DcKey),
     /// The server no longer knows the key of `dc`. The login there is gone.
     KeyRefused { dc: i32 },
+    /// A connection is ready for queries.
+    Connected { dc: i32 },
+    /// A connection broke.
+    Disconnected { dc: i32 },
 }
 
 /// Connections to Telegram's data centers. They are opened by the first call and opened again when
