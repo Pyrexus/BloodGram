@@ -1,0 +1,95 @@
+/// Invite links and requests to join.
+namespace bloodgram.client
+
+/// The limits of an invite link.
+pub struct InviteOptions {
+    pub name: Option<str> = .None
+    /// Unix time after which the link no longer works.
+    pub expires: Option<i32> = .None
+    /// How many people may use it.
+    pub limit: Option<i32> = .None
+    /// Whether an administrator has to let everyone in.
+    pub approval: bool = false
+}
+
+pub fn Client.create_chat_invite_link(chat: Who, i: InviteOptions = InviteOptions {}) -> bloodgram.tl.ExportedChatInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_export_chat_invite(bloodgram.tl.MessagesExportChatInvite { request_needed: i.approval, peer: Client.input_peer(chat)?, expire_date: i.expires, usage_limit: i.limit, title: i.name.clone() })?
+}
+
+/// Replaces the chat's main link with a new one. The old one stops working.
+pub fn Client.export_chat_invite_link(chat: Who) -> bloodgram.tl.ExportedChatInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_export_chat_invite(bloodgram.tl.MessagesExportChatInvite { legacy_revoke_permanent: true, peer: Client.input_peer(chat)? })?
+}
+
+priv fn read_invite(r: bloodgram.tl.MessagesExportedChatInvite) -> bloodgram.tl.ExportedChatInvite needs { Client } {
+    match r {
+        .ExportedChatInvite { invite, users } => {
+            Client.learn(users, [])
+            invite.clone()
+        },
+        .Replaced { new_invite, users, .. } => {
+            Client.learn(users, [])
+            new_invite.clone()
+        },
+    }
+}
+
+pub fn Client.edit_chat_invite_link(chat: Who, link: str, i: InviteOptions) -> bloodgram.tl.ExportedChatInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    read_invite(bloodgram.tl.Api.messages_edit_exported_chat_invite(bloodgram.tl.MessagesEditExportedChatInvite { peer: Client.input_peer(chat)?, link: link.clone(), expire_date: i.expires, usage_limit: i.limit, request_needed: .Some(i.approval), title: i.name.clone() })?)
+}
+
+/// Makes a link useless. If it was the main link, the answer is the new one.
+pub fn Client.revoke_chat_invite_link(chat: Who, link: str) -> bloodgram.tl.ExportedChatInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    read_invite(bloodgram.tl.Api.messages_edit_exported_chat_invite(bloodgram.tl.MessagesEditExportedChatInvite { revoked: true, peer: Client.input_peer(chat)?, link: link.clone() })?)
+}
+
+/// Removes a revoked link from the list.
+pub fn Client.delete_chat_invite_link(chat: Who, link: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.messages_delete_exported_chat_invite(bloodgram.tl.MessagesDeleteExportedChatInvite { peer: Client.input_peer(chat)?, link: link.clone() })? }
+
+/// Removes all revoked links of one administrator.
+pub fn Client.delete_chat_admin_invite_links(chat: Who, admin: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.messages_delete_revoked_exported_chat_invites(bloodgram.tl.MessagesDeleteRevokedExportedChatInvites { peer: Client.input_peer(chat)?, admin_id: Client.input_user(admin)? })? }
+
+pub fn Client.get_chat_invite_link(chat: Who, link: str) -> bloodgram.tl.ExportedChatInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_invite(bloodgram.tl.Api.messages_get_exported_chat_invite(bloodgram.tl.MessagesGetExportedChatInvite { peer: Client.input_peer(chat)?, link: link.clone() })?) }
+
+priv fn admin_links(chat: Who, admin: Who, revoked: bool, limit: i32) -> bloodgram.tl.MessagesExportedChatInvites needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_exported_chat_invites(bloodgram.tl.MessagesGetExportedChatInvites { revoked, peer: Client.input_peer(chat)?, admin_id: Client.input_user(admin)?, limit })?
+    Client.learn(r.users, [])
+    r
+}
+
+pub fn Client.get_chat_admin_invite_links(chat: Who, admin: Who, revoked: bool = false, limit: i32 = 100) -> Vec<bloodgram.tl.ExportedChatInvite> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { admin_links(chat, admin, revoked, limit)?.invites }
+
+pub fn Client.get_chat_admin_invite_links_count(chat: Who, admin: Who, revoked: bool = false) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { admin_links(chat, admin, revoked, 1)?.count }
+
+pub fn Client.get_chat_admins_with_invite_links(chat: Who) -> Vec<bloodgram.tl.ChatAdminWithInvites> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_admins_with_invites(bloodgram.tl.MessagesGetAdminsWithInvites { peer: Client.input_peer(chat)? })?
+    Client.learn(r.users, [])
+    r.admins
+}
+
+priv fn importers(chat: Who, link: Option<str>, waiting: bool, text: Option<str>, limit: i32) -> bloodgram.tl.MessagesChatInviteImporters needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_chat_invite_importers(bloodgram.tl.MessagesGetChatInviteImporters { requested: waiting, peer: Client.input_peer(chat)?, link: link.clone(), q: text.clone(), offset_date: 0, offset_user: .Empty, limit })?
+    Client.learn(r.users, [])
+    r
+}
+
+/// Who came through a link.
+pub fn Client.get_chat_invite_link_joiners(chat: Who, link: str, limit: i32 = 100) -> Vec<bloodgram.tl.ChatInviteImporter> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { importers(chat, .Some(link.clone()), false, .None, limit)?.importers }
+
+pub fn Client.get_chat_invite_link_joiners_count(chat: Who, link: str) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { importers(chat, .Some(link.clone()), false, .None, 1)?.count }
+
+/// Who is waiting to be let in, or those of them whose name contains `text`.
+pub fn Client.get_chat_join_requests(chat: Who, text: Option<str> = .None, limit: i32 = 100) -> Vec<bloodgram.tl.ChatInviteImporter> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { importers(chat, .None, true, text, limit)?.importers }
+
+priv fn answer_request(chat: Who, user: Who, approved: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_hide_chat_join_request(bloodgram.tl.MessagesHideChatJoinRequest { approved, peer: Client.input_peer(chat)?, user_id: Client.input_user(user)? })?) }
+
+pub fn Client.approve_chat_join_request(chat: Who, user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { answer_request(chat, user, true)? }
+
+pub fn Client.decline_chat_join_request(chat: Who, user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { answer_request(chat, user, false)? }
+
+priv fn answer_requests(chat: Who, link: Option<str>, approved: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_hide_all_chat_join_requests(bloodgram.tl.MessagesHideAllChatJoinRequests { approved, peer: Client.input_peer(chat)?, link: link.clone() })?) }
+
+/// Lets everyone in who is waiting, or only those who came through `link`.
+pub fn Client.approve_all_chat_join_requests(chat: Who, link: Option<str> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { answer_requests(chat, link, true)? }
+
+pub fn Client.decline_all_chat_join_requests(chat: Who, link: Option<str> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { answer_requests(chat, link, false)? }

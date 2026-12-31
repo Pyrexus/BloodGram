@@ -1,0 +1,64 @@
+namespace bloodgram.client
+
+/// Accepts only the query `want` and answers it with `answer`.
+priv layer Expect(want: Vec<u8>, answer: Vec<u8>): bloodgram.tl.Api {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        if query != want { fail .Rpc { code: 400, message: "WRONG_QUERY" } }
+        answer.clone()
+    }
+}
+
+priv fn nothing() -> Vec<u8> { bloodgram.tl.encode(bloodgram.tl.Updates.Updates { updates: [], users: [], chats: [], date: 0, seq: 0 }) }
+
+priv fn friends() -> Vec<KnownPeer> { [KnownPeer { id: 5, access_hash: 50 }, KnownPeer { id: channel_id(7), access_hash: 70 }] }
+
+priv fn test_place() -> bloodgram.tl.InputChannel { .InputChannel { channel_id: 7, access_hash: 70 } }
+
+priv fn history_part(left: i32) -> Vec<u8> { bloodgram.tl.encode(bloodgram.tl.MessagesAffectedHistory { pts: 1, pts_count: 1, offset: left }) }
+
+priv fn album_part(id: i32, album: Option<i64>) -> bloodgram.tl.Message { .Message(bloodgram.tl.MessageData { id, peer_id: .User { user_id: 5 }, date: 1, message: "", grouped_id: album }) }
+
+test "groups and channels are asked in their own ways" {
+    let title: str = "new"
+    provide { Client.Local(1, false, friends()) } {
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.MessagesEditChatTitle { chat_id: 4, title: title.clone() }), nothing()) } { Client.set_chat_title(.Id(group_id(4)), title)? }
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.ChannelsEditTitle { channel: test_place(), title: title.clone() }), nothing()) } { Client.set_chat_title(.Id(channel_id(7)), title)? }
+        provide { Always([], "NOT_REACHED") } {
+            let wrong = try { Client.set_chat_title(.Id(5), title)?; false } catch { PeerError.NotAGroup => true, _ => false }
+            assert wrong
+        }
+    }
+}
+
+test "a ban forbids everything and names the member" {
+    let q = bloodgram.tl.ChannelsEditBanned { channel: test_place(), participant: .User { user_id: 5, access_hash: 50 }, banned_rights: bloodgram.tl.ChatBannedRights { view_messages: true, until_date: 9 } }
+    provide { Client.Local(1, false, friends()), Expect(bloodgram.tl.encode(q), nothing()) } { Client.ban_chat_member(.Id(channel_id(7)), .Id(5), 9)? }
+}
+
+test "someone outside the chat is no member" {
+    provide { Client.Local(1, false, friends()), Always([], "USER_NOT_PARTICIPANT") } { assert Client.get_chat_member(.Id(channel_id(7)), .Id(5))? is .None }
+}
+
+test "invite links are recognised" {
+    assert invite_hash("https://t.me/+AbC_1?x") == .Some("AbC_1") && invite_hash("t.me/joinchat/Q") == .Some("Q")
+    assert invite_hash("@news") is .None && invite_hash("https://t.me/+") is .None
+    provide { Client.Local(1, false, []), Expect(bloodgram.tl.encode(bloodgram.tl.MessagesImportChatInvite { hash: "Q" }), bloodgram.tl.encode(bloodgram.tl.MessagesChatInviteJoinResult.WebView { bot_id: 1, query_id: 2, users: [] })) } {
+        assert Client.join_chat(.Username("t.me/joinchat/Q"))? is .WebView { .. }
+    }
+}
+
+test "deleting goes on until nothing is left" {
+    provide { Client.Local(1, false, friends()), Script([history_part(3), history_part(0)]) } { Client.delete_forum_topic(.Id(channel_id(7)), 2)? }
+}
+
+test "an album is found among its neighbours" {
+    let near = bloodgram.tl.MessagesMessages.Messages { messages: [album_part(1, .Some(8)), album_part(2, .Some(8)), album_part(3, .None)], topics: [], chats: [], users: [] }
+    provide { Client.Local(1, false, friends()), Script([bloodgram.tl.encode(near)]) } { assert Client.get_media_group(.Id(5), 2)?.len() == 2 }
+}
+
+test "a poll's vote names the answer's own key" {
+    let poll = bloodgram.tl.Poll { id: 1, question: bloodgram.tl.TextWithEntities { text: "?", entities: [] }, answers: [.PollAnswer { text: bloodgram.tl.TextWithEntities { text: "a", entities: [] }, option: bloodgram.tl.Blob { data: [65] } }], hash: 0 }
+    let results = bloodgram.tl.PollResults {}
+    let m = bloodgram.tl.Message.Message(bloodgram.tl.MessageData { id: 3, peer_id: .User { user_id: 5 }, date: 1, message: "", media: .Some(.Poll { poll, results }) })
+    provide { Client.Local(1, false, friends()), Script([bloodgram.tl.encode(bloodgram.tl.MessagesMessages.Messages { messages: [m], topics: [], chats: [], users: [] }), nothing()]) } { Client.vote_poll(.Id(5), 3, [0])? }
+}
