@@ -724,24 +724,24 @@ Differences from aiogram, on purpose:
 
 | Feature | Kurigram location | Phase | Status |
 |---|---|---|---|
-| TCP transports: abridged, intermediate, padded intermediate, full, obfuscated variants | `connection/transport/tcp` | 4 | todo |
-| SOCKS4, SOCKS5 and HTTP proxies | `connection/proxy.py` | 4 | todo |
-| MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | todo |
-| Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | todo |
-| MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | todo |
-| Multi-DC sessions, DC migration, media sessions | `session/` | 5 | todo |
-| Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | todo |
-| Session storage: file, memory, exportable string | `storage/` | 5 | todo |
-| Peer cache and access hashes | `storage/, methods/advanced` | 5 | todo |
-| Update handling with gap recovery (getDifference) | `client.py, dispatcher.py` | 5 | todo |
-| Raw API: invoke any TL function | `methods/advanced/invoke` | 4 | todo |
-| Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | todo |
-| HTML and Markdown parsers and unparsers | `parser/` | 3 | todo |
+| TCP transports: abridged, intermediate, padded intermediate, full, obfuscated variants | `connection/transport/tcp` | 4 | tested offline: framing and obfuscation; sockets are in progress |
+| SOCKS4, SOCKS5 and HTTP proxies | `connection/proxy.py` | 4 | wip |
+| MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | wip: the framing is tested offline |
+| Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested against a fake server with the full 2048-bit maths |
+| MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | wip: encryption and codec tested, session under review |
+| Multi-DC sessions, DC migration, media sessions | `session/` | 5 | wip: following accounts and files is tested against scripted answers; connections missing |
+| Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers |
+| Session storage: file, memory, exportable string | `storage/` | 5 | tested |
+| Peer cache and access hashes | `storage/, methods/advanced` | 5 | tested |
+| Update handling with gap recovery (getDifference) | `client.py, dispatcher.py` | 5 | tested against scripted answers |
+| Raw API: invoke any TL function | `methods/advanced/invoke` | 4 | tested against scripted answers |
+| Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | wip: tested against scripted answers; content servers (CDN) missing |
+| HTML and Markdown parsers and unparsers | `parser/` | 3 | tested |
 | Bot API compatible file_id codec | `file_id.py` | 6 | tested against a separate encoder; not yet with an ID from Telegram |
-| Decorators and handler groups, stop and continue propagation | `methods/decorators, dispatcher.py` | 5 | todo |
+| Decorators and handler groups, stop and continue propagation | `methods/decorators, dispatcher.py` | 5 | tested against scripted answers; routes are data |
 | Smart plugins (Blood has no dynamic import; use compile-time registration) | `client.py` | 5 | todo |
-| Built-in filters | `filters.py` | 5 | todo |
-| FloodWait auto-sleep, typed RPC errors | `errors/` | 4 | todo |
+| Built-in filters | `filters.py` | 5 | tested |
+| FloodWait auto-sleep, typed RPC errors | `errors/` | 4 | tested against scripted answers |
 | idle, compose (run several clients) | `methods/utilities` | 5 | todo |
 | Handlers: `business_connection_handler`, `business_message_handler`, `callback_query_handler`, `chat_boost_handler`, `chat_join_request_handler`, `chat_member_updated_handler`, `chosen_inline_result_handler`, `connect_handler`, `deleted_business_messages_handler`, `deleted_messages_handler`, `disconnect_handler`, `edited_business_message_handler`, `edited_message_handler`, `error_handler`, `guest_message_handler`, `inline_query_handler`, `managed_bot_updated_handler`, `message_handler`, `message_reaction_count_handler`, `message_reaction_handler`, `poll_handler`, `pre_checkout_query_handler`, `purchased_paid_media_handler`, `raw_update_handler`, `shared_widget_query_handler`, `shipping_query_handler`, `start_handler`, `stop_handler`, `stopped_message_generation_handler`, `story_handler`, `user_status_handler`, `widget_query_handler` | `handlers/` | 5 | todo |
 
@@ -1303,15 +1303,15 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `add_handler` | todo |
+| `add_handler` | skip: routes are fixed when the program is built |
 | `compose` | todo |
 | `export_session_string` | tested |
 | `idle` | todo |
-| `remove_handler` | todo |
+| `remove_handler` | skip: routes are fixed when the program is built |
 | `restart` | todo |
-| `run` | todo |
+| `run` | tested: `serve_client`, over a scripted network |
 | `start` | todo |
-| `stop` | todo |
+| `stop` | tested: `ClientSwitch.stop` |
 | `stop_transmission` | todo |
 
 #### wallet (9)

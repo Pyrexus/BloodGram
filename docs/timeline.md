@@ -6,7 +6,7 @@
 - **Work in progress:** client package (lead); session and network (Neon, branch `phase4/crypto-transport`)
 - **Active sub-agents:** agy (Antigravity CLI, Gemini 4 Neon XHigh), at the owner's request; the lead reviews its work before merging
 - **Blockers:** none. A test bot token and an `api_id` are needed later for live tests
-- **Exact next step:** file_id codec; then review Neon's session and network parts and join them with the client (start, stop, run, reconnect, data center changes)
+- **Exact next step:** review Neon's session, link and network parts, then run the client over them against Telegram's test servers
 
 ## LOG
 
@@ -61,6 +61,9 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T044 | 2026-12-31 21:49 | lead | create | client/src | Bot management, Mini Apps, gift market, wallet, direct messages, business accounts | done; CI passes, 246 tests | 5119bad to 5d79c41 |
 | T045 | 2026-12-31 21:49 | lead | review and merge | mtproto/ | Neon's crypto, transports, codec and handshake. Every test ran natively, the slow 2048-bit ones too | merged; its session part goes back with 7 findings (rejected containers, repeated messages, empty msg_id fraction, queries sent twice) | bba281a to 4f8065a |
 | T046 | 2026-12-31 21:49 | lead | create | client/src/password.blood and others | Second password, chat ownership, the last methods that need no connection | done; CI passes, 249 tests; the password proof is checked with the server's side of the maths | next commits |
+| T047 | 2026-12-31 21:58 | lead | create | client/src/file_id.blood | file_id codec, layout from TDLib's source (Boost licence) | done; matches a separate Python encoder; no ID from Telegram tried yet | see git log |
+| T048 | 2026-12-31 21:58 | lead | decision, create | mtproto/src/network.blood, client/src/online.blood | One service `Network` separates the connections (Neon) from the API side (lead), so both can be written and tested apart | done; CI passes, 255 tests | see git log |
+| T049 | 2026-12-31 21:58 | lead | create | client/src/run.blood | Login steps, update loop, storing the session, stopping | done against a scripted network; CI passes, 257 tests | see git log |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".
