@@ -1,0 +1,45 @@
+/// The border between MTProto and Telegram's API: queries and answers as bytes, to any data center.
+namespace bloodgram.mtproto
+
+/// The authorization key of one data center. Whoever has it can act as the account.
+pub struct DcKey {
+    pub dc: i32
+    pub auth_key: Vec<u8>
+    pub salt: u64 = 0
+    /// The server's time minus the computer's, in seconds.
+    pub time_offset: i64 = 0
+}
+
+@derive(std.Eq, std.Show)
+pub enum CallError {
+    /// Telegram refused the query.
+    Rpc { code: i32, message: str },
+    /// The connection could not be made or was lost. Whether Telegram acted on the query is unknown.
+    Lost { detail: str },
+    /// The network was closed.
+    Closed,
+}
+
+pub enum NetworkEvent {
+    /// An object that no query asked for, mostly updates.
+    Update { dc: i32, body: Vec<u8> },
+    /// The server began a new session: updates may be missing.
+    NewSession { dc: i32 },
+    /// A key was made for a data center that had none. It should be saved.
+    KeyMade(DcKey),
+    /// The server no longer knows the key of `dc`. The login there is gone.
+    KeyRefused { dc: i32 },
+}
+
+/// Connections to Telegram's data centers. They are opened by the first call and opened again when
+/// they break. Many tasks may call at the same time.
+pub shareable service Network {
+    /// Sends `query` to `dc` and waits for its answer.
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { CallError };
+    /// What happened since the last time; waits up to `wait_ms` if there is nothing yet.
+    fn events(wait_ms: u64) -> Vec<NetworkEvent>;
+    /// The keys in use, to save them.
+    fn keys() -> Vec<DcKey>;
+    /// Ends all connections. Waiting calls fail with `Closed`.
+    fn close();
+}
