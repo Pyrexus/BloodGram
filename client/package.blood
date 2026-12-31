@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "bloodgram", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "bloodgram.tl", caps: [] }
+        Dep { name: "bloodgram.mtproto", caps: [.Clock, .Net, .Random, .Scheduler] }
         Dep { name: "regex", source: .Blood, caps: [] }
     ]
 }
