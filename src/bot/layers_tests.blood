@@ -1,0 +1,73 @@
+namespace bloodgram
+
+priv fn sample_message() -> MockReply { .Result(r#"{"message_id":1,"date":1,"chat":{"id":5,"type":"private"}}"#) }
+
+test "defaults fill only the gaps they fit" {
+    let d = BotDefaults { parse_mode: .Some(ParseMode.HTML), protect_content: .Some(true), link_preview_options: .Some(LinkPreviewOptions { is_disabled: .Some(true) }) }
+    std.test.assert_eq("message", with_defaults("sendMessage", r#"{"chat_id":5,"text":"a"}"#, d), r#"{"chat_id":5,"text":"a","protect_content":true,"link_preview_options":{"is_disabled":true},"parse_mode":"HTML"}"#)
+    std.test.assert_eq("own mode", with_defaults("sendPhoto", r#"{"caption":"a","parse_mode":"X","protect_content":false}"#, d), r#"{"caption":"a","parse_mode":"X","protect_content":false}"#)
+    std.test.assert_eq("entities", with_defaults("editMessageCaption", r#"{"caption":"a","caption_entities":[]}"#, d), r#"{"caption":"a","caption_entities":[]}"#)
+    std.test.assert_eq("no text", with_defaults("answerCallbackQuery", r#"{"text":"a"}"#, d), r#"{"text":"a"}"#)
+    std.test.assert_eq("nested", with_defaults("answerInlineQuery", r#"{"results":[{"title":"t","input_message_content":{"message_text":"m"}}]}"#, d), r#"{"results":[{"title":"t","input_message_content":{"message_text":"m","parse_mode":"HTML"}}]}"#)
+    std.test.assert_eq("poll", with_defaults("sendPoll", r#"{"question":"q","options":[{"text":"o"}]}"#, BotDefaults { parse_mode: .Some("HTML") }), r#"{"question":"q","options":[{"text":"o","text_parse_mode":"HTML"}],"question_parse_mode":"HTML"}"#)
+}
+
+test "the defaults layer reaches the bot below it" {
+    provide { Bot.Mock, Bot.Defaults(BotDefaults { disable_notification: .Some(true) }) } {
+        MockBot.on("sendMessage", sample_message())
+        let _ = Bot.send_message(chat_id: .Some(.Id(5)), text: "a")?
+        assert MockBot.calls()[0].params == r#"{"chat_id":5,"text":"a","disable_notification":true}"#
+        assert Bot.id() == 42
+    }
+}
+
+test "a flood wait is waited out, other errors are not repeated" {
+    provide { std.tasks.PoolTasks, Bot.Mock, Bot.Retry(RetryOptions {}) } {
+        MockBot.on("sendMessage", .Fail(.RetryAfter { seconds: 0, description: "slow" }))
+        MockBot.on("sendMessage", sample_message())
+        let _ = Bot.send_message(chat_id: .Some(.Id(5)), text: "a")?
+        assert MockBot.calls().len() == 2
+        MockBot.clear()
+        MockBot.on("sendDice", .Fail(.Network { detail: "lost" }))
+        let lost = try { let _ = Bot.send_dice(chat_id: .Id(5))?; false } catch { BotError.Network { .. } => true, _ => false }
+        assert lost && MockBot.calls().len() == 1
+        MockBot.on("sendVenue", .Fail(.RetryAfter { seconds: 3600, description: "slow" }))
+        let long = try { let _ = Bot.send_venue(chat_id: .Some(.Id(5)), latitude: 0.0, longitude: 0.0, title: "t", address: "a")?; false } catch { BotError.RetryAfter { .. } => true, _ => false }
+        assert long
+    }
+}
+
+test "messages are spaced out per chat" {
+    let p = Pace { until: Map.new() }
+    let o = ThrottleOptions { chat_burst: 2 }
+    let second: u64 = 1_000_000_000
+    assert take_slot(mut p, "5", 0, o) == 0
+    assert take_slot(mut p, "5", 0, o) == 0
+    assert take_slot(mut p, "5", 0, o) == second
+    // Another chat has its own turn, and time gives turns back.
+    assert take_slot(mut p, "6", 0, o) == 0
+    assert take_slot(mut p, "5", 10 * second, o) == 0
+    assert is_message("sendPhoto") && !is_message("sendChatAction") && !is_message("getMe")
+}
+
+test "the throttle passes requests on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Bot.Mock, Bot.Throttle(ThrottleOptions { chat_burst: 1, chat_pause_ms: 20 }) } {
+        MockBot.on("sendMessage", sample_message())
+        let from = std.sys.Clock.now()
+        for _ in 0..3 { let _ = Bot.send_message(chat_id: .Some(.Id(5)), text: "a")? }
+        assert MockBot.calls().len() == 3
+        assert std.sys.Clock.now() - from >= 39_000_000
+    }
+}
+
+test "a chat action is shown while work runs" {
+    provide { std.tasks.PoolTasks, Bot.Mock } {
+        let n = with_chat_action<i64>(.Id(5), ChatAction.TYPING) {
+            std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => {} }
+            7
+        }
+        assert n == 7
+        let calls = MockBot.calls()
+        assert calls.len() == 1 && calls[0].params == r#"{"chat_id":5,"action":"typing"}"#
+    }
+}

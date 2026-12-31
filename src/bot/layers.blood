@@ -1,0 +1,207 @@
+/// Layers that go around a `Bot` and change how all its requests are sent:
+/// `provide { Bot.Live(config), Bot.Throttle(..), Bot.Retry(..), Bot.Defaults(..) }`.
+namespace bloodgram
+
+/// Settings for every request that has a place for them. A request's own setting wins.
+pub struct BotDefaults {
+    /// Used for texts and captions, also inside media and inline results, that bring neither a
+    /// parse mode nor entities.
+    pub parse_mode: Option<str> = .None
+    pub disable_notification: Option<bool> = .None
+    pub protect_content: Option<bool> = .None
+    pub link_preview_options: Option<LinkPreviewOptions> = .None
+    pub show_caption_above_media: Option<bool> = .None
+}
+
+/// Fills `defaults` into requests.
+pub layer Bot.Defaults(move defaults: BotDefaults): Bot needs { Bot } {
+    fn send(call: Call) -> str fails { BotError } {
+        let params = with_defaults(call.method, call.params, defaults)
+        Bot.send(Call { method: call.method.clone(), params, form: call.form.clone() })?
+    }
+
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError } { Bot.fetch(file_path)? }
+
+    fn id() -> i64 { Bot.id() }
+}
+
+/// The parameters `params` of `method` with `d` filled in.
+priv fn with_defaults(method: str, params: str, d: BotDefaults) -> str {
+    let whole = std.json.decode<std.json.Value>(params) ?? return params.clone()
+    let extra: Vec<(str, str)> = []
+    let takes = default_params(method)
+    if d.disable_notification is .Some(x) { extra.push(("disable_notification", "$x")) }
+    if d.protect_content is .Some(x) { extra.push(("protect_content", "$x")) }
+    if d.link_preview_options is .Some(x) { extra.push(("link_preview_options", std.json.encode(x))) }
+    if d.show_caption_above_media is .Some(x) { extra.push(("show_caption_above_media", "$x")) }
+    let fitting: Vec<(str, str)> = []
+    for e in extra { if takes.contains(" ${e.0} ") { fitting.push(e.clone()) } }
+    let out = ""
+    fill(whole, method, "", d.parse_mode, fitting, mut out)
+    out
+}
+
+/// Writes `v`, found under the name `within` (`""` for the parameters themselves), to `out`.
+priv fn fill(v: std.json.Value, method: str, within: str, mode: Option<str>, extra: Vec<(str, str)>, mut out: str) {
+    match v {
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                fill(items[i], method, within, mode, [], mut out)
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            let more: Vec<(str, str)> = []
+            for e in extra { if !has_key(keys, e.0) { more.push(e.clone()) } }
+            if mode is .Some(m) {
+                for i in 0..keys.len() {
+                    let (mode_key, entities_key) = mode_keys(method, within, keys[i])
+                    if !mode_key.is_empty() && !has_key(keys, mode_key) && !has_key(keys, entities_key) { more.push((mode_key, std.json.encode(m))) }
+                }
+            }
+            out.push("{")
+            let first = true
+            for i in 0..keys.len() {
+                if !first { out.push(",") }
+                first = false
+                out.push(std.json.encode(keys[i]))
+                out.push(":")
+                fill(values[i], method, keys[i], mode, [], mut out)
+            }
+            for e in more {
+                if !first { out.push(",") }
+                first = false
+                out.push("\"${e.0}\":${e.1}")
+            }
+            out.push("}")
+        },
+        _ => out.push(std.json.encode(v)),
+    }
+}
+
+priv fn has_key(keys: buf<str>, name: str) -> bool {
+    for i in 0..keys.len() { if keys[i] == name { return true } }
+    false
+}
+
+/// The names of the parse mode and the entities that belong to the text `key`, or `""`.
+priv fn mode_keys(method: str, within: str, key: str) -> (str, str) {
+    let top = within.is_empty()
+    match key {
+        "text" if top && default_params(method).contains(" parse_mode ") => ("parse_mode", "entities"),
+        "text" if top && (method == "sendGift" || method == "giftPremiumSubscription") => ("text_parse_mode", "text_entities"),
+        "text" if within == "options" && (method == "sendPoll") => ("text_parse_mode", "text_entities"),
+        "text" if within == "tasks" => ("parse_mode", "text_entities"),
+        "title" if within == "checklist" => ("parse_mode", "title_entities"),
+        "caption" => ("parse_mode", "caption_entities"),
+        "message_text" => ("parse_mode", "entities"),
+        "quote" if within == "reply_parameters" => ("quote_parse_mode", "quote_entities"),
+        "question" if top => ("question_parse_mode", "question_entities"),
+        "explanation" if top => ("explanation_parse_mode", "explanation_entities"),
+        "description" if top && method == "sendPoll" => ("description_parse_mode", "description_entities"),
+        _ => ("", ""),
+    }
+}
+
+@derive(Copy)
+pub struct RetryOptions {
+    /// How often one request is sent again.
+    pub times: u64 = 5
+    /// Longest pause that Telegram may ask for, in seconds. A longer one fails at once.
+    pub max_wait_s: i64 = 60
+    /// Also repeats requests that change something after a lost connection or a server error.
+    /// Telegram may have acted on the first one, so a message can arrive twice.
+    pub repeat_unsure: bool = false
+}
+
+/// Waits and sends again when Telegram says there were too many requests. Requests that only
+/// read, whose names start with `get`, are also repeated after lost connections.
+pub layer Bot.Retry(options: RetryOptions): Bot needs { Bot, std.tasks.Tasks } {
+    fn send(call: Call) -> str fails { BotError } {
+        let tries: u64 = 0
+        loop {
+            let why = match move (try Bot.send(call)) { .Ok(text) => return text, .Err(e) => e }
+            tries += 1
+            // Polling has a rhythm of its own.
+            if tries > options.times || call.method == "getUpdates" { fail why }
+            let pause = match why {
+                .RetryAfter { seconds, .. } => if seconds > options.max_wait_s { fail why } else { seconds.to_u64() * 1000 },
+                .Network { .. } | .Server { .. } => if options.repeat_unsure || call.method.starts_with("get") { backoff_ms(tries, 30_000) } else { fail why },
+                _ => fail why,
+            }
+            std.tasks.sleep(std.time.millis(pause.to_i64())) catch { std.tasks.Cancelled { .. } => fail why }
+        }
+    }
+
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError } { Bot.fetch(file_path)? }
+
+    fn id() -> i64 { Bot.id() }
+}
+
+/// Telegram's published limits, a little rounded; see the Bots FAQ, "My bot is hitting limits".
+@derive(Copy)
+pub struct ThrottleOptions {
+    /// Messages per second over all chats.
+    pub per_second: u64 = 30
+    /// Pause between messages to one private chat, and how many may go out before it applies.
+    pub chat_pause_ms: u64 = 1000
+    pub chat_burst: u64 = 3
+    /// The same for a group or a channel, where 20 messages a minute are allowed.
+    pub group_pause_ms: u64 = 3000
+    pub group_burst: u64 = 5
+}
+
+/// When each chat, and `""` for all of them together, will have used up its messages, in ns.
+priv struct Pace { until: Map<str, u64> }
+
+/// Holds messages back so that they stay under Telegram's limits. Other requests pass freely.
+pub layer Bot.Throttle(options: ThrottleOptions): Bot needs { Bot, std.sys.Clock, std.tasks.Tasks } {
+    let pace: std.sync.Shared<std.sync.Mutex<Pace>> = std.sync.Shared.new_mutex(Pace { until: Map.new() })
+
+    fn send(call: Call) -> str fails { BotError } {
+        if is_message(call.method) {
+            let chat = target_chat(call.params)
+            let now = std.sys.Clock.now()
+            let wait = std.sync.Shared.with_mutex(pace, { mut p => take_slot(mut p, chat, now, options) })
+            if wait > 0 { std.tasks.sleep(std.time.Duration { ns: wait.to_i64() }) catch { std.tasks.Cancelled { .. } => fail BotError.Network { detail: "cancelled" } } }
+        }
+        Bot.send(call)?
+    }
+
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError } { Bot.fetch(file_path)? }
+
+    fn id() -> i64 { Bot.id() }
+}
+
+priv fn is_message(method: str) -> bool {
+    method != "sendChatAction" && (method.starts_with("send") || method.starts_with("forward") || method.starts_with("copy") || method.starts_with("editMessage"))
+}
+
+priv fn target_chat(params: str) -> str {
+    let whole = std.json.decode<std.json.Value>(params) ?? return ""
+    let chat = whole.get("chat_id") ?? return ""
+    std.json.encode(chat)
+}
+
+/// Books the next message to `chat` and returns how long to wait for its turn, in ns.
+priv fn take_slot(mut p: Pace, chat: str, now: u64, o: ThrottleOptions) -> u64 {
+    let ms: u64 = 1_000_000
+    // Forget chats whose pause is over, now and then.
+    if p.until.len() > 10_000 { p.until.retain({ _, t => t >= now }) }
+    let wait = book(mut p, "", now, 1000 * ms / std.num.max(o.per_second, 1), std.num.max(o.per_second, 1))
+    if chat.is_empty() { return wait }
+    // Usernames, written in quotes, belong to groups and channels; so do negative numbers.
+    let private = !chat.starts_with("-") && !chat.starts_with("\"")
+    let own = if private { book(mut p, chat, now, o.chat_pause_ms * ms, std.num.max(o.chat_burst, 1)) } else { book(mut p, chat, now, o.group_pause_ms * ms, std.num.max(o.group_burst, 1)) }
+    std.num.max(wait, own)
+}
+
+/// One bucket holds `burst` messages and gains one every `gap`.
+priv fn book(mut p: Pace, key: str, now: u64, gap: u64, burst: u64) -> u64 {
+    let until = std.num.max(p.until.lookup(key) ?? now, now) + gap
+    p.until.insert(key.clone(), until)
+    let allowed = now + gap * burst
+    if until > allowed { until - allowed } else { 0 }
+}

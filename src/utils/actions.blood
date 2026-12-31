@@ -1,0 +1,22 @@
+/// "typing…" and the other signs of work in a chat.
+namespace bloodgram
+
+/// Shows `action`, one of `ChatAction`, in the chat for as long as `work` runs, and returns what
+/// `work` returns. Work that can fail returns a `Result`, made with `try`. Telegram clears the sign after 5 seconds, so it is sent again every 4.
+pub fn with_chat_action<T>(chat_id: ChatId, action: str, work: || -> T) -> T needs { Bot, std.tasks.Tasks } {
+    let request = SendChatAction { chat_id: chat_id.clone(), action: action.clone() }
+    scope {
+        let sign = fork { keep_showing(request) }
+        let r = work()
+        sign.cancel()
+        r
+    }
+}
+
+/// A sign that cannot be shown is no reason to stop the work, so errors are not reported.
+priv fn keep_showing(request: SendChatAction) needs { Bot, std.tasks.Tasks } {
+    loop {
+        let _ = try Bot.send_chat_action(request.clone())
+        std.tasks.sleep(std.time.seconds(4)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
