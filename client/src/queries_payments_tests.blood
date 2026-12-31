@@ -1,0 +1,372 @@
+/// Query and answer tests for payments, Stars, gifts, collections, boosts, subscriptions, and TON wallet.
+namespace bloodgram.client
+
+priv fn sample_star_gift() -> bloodgram.tl.StarGift {
+    .StarGift(bloodgram.tl.StarGiftData {
+        id: 101,
+        sticker: .Empty { id: 1 },
+        stars: 50,
+        convert_stars: 40,
+    })
+}
+
+priv fn stars_form_answer(form_id: i64) -> Vec<u8> {
+    bloodgram.tl.encode(bloodgram.tl.PaymentsPaymentForm.StarGift {
+        form_id,
+        invoice: bloodgram.tl.Invoice {
+            currency: "XTR",
+            prices: [bloodgram.tl.LabeledPrice { label: "Gift", amount: 50 }],
+        },
+    })
+}
+
+priv fn paid_answer() -> Vec<u8> {
+    bloodgram.tl.encode(bloodgram.tl.PaymentsPaymentResult.PaymentResult {
+        updates: .Updates { updates: [], users: [], chats: [], date: 100, seq: 1 },
+    })
+}
+
+test "queries: balances, available/chat gifts, show/hide/convert/delete, pay_with_stars, upgrade, transfer, resale" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let sg = bloodgram.tl.InputSavedStarGift.User { msg_id: 44 }
+    let u95 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 95, access_hash: .Some(950) })
+    let status_stars = bloodgram.tl.encode(bloodgram.tl.PaymentsStarsStatus {
+        balance: .StarsAmount { amount: 250, nanos: 0 }, chats: [], users: [u95.clone()],
+    })
+    let status_ton = bloodgram.tl.encode(bloodgram.tl.PaymentsStarsStatus {
+        balance: .Ton { amount: 1000 }, chats: [], users: [],
+    })
+    let avail = bloodgram.tl.encode(bloodgram.tl.PaymentsStarGifts.StarGifts {
+        hash: 1, gifts: [sample_star_gift()], chats: [], users: [],
+    })
+    let saved = bloodgram.tl.encode(bloodgram.tl.PaymentsSavedStarGifts {
+        count: 7, gifts: [], chats: [], users: [],
+    })
+    let inv = bloodgram.tl.InputInvoice.StarGiftUpgrade { stargift: sg.clone() }
+    let preview = bloodgram.tl.encode(bloodgram.tl.PaymentsStarGiftUpgradePreview {
+        sample_attributes: [], prices: [], next_prices: [],
+    })
+    let uniq = bloodgram.tl.encode(bloodgram.tl.PaymentsUniqueStarGift {
+        gift: sample_star_gift(), chats: [], users: [],
+    })
+    let resale = bloodgram.tl.encode(bloodgram.tl.PaymentsResaleStarGifts {
+        count: 2, gifts: [], chats: [], users: [],
+    })
+    let answers: Vec<Vec<u8>> = [
+        status_stars,
+        status_ton,
+        avail,
+        saved.clone(),
+        saved,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        stars_form_answer(9001),
+        paid_answer(),
+        nothing(),
+        nothing(),
+        preview,
+        uniq,
+        nothing(),
+        resale,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let b1 = Client.get_stars_balance(ch.clone())?
+        assert(b1 is .StarsAmount { amount: 250, .. } && Client.known(95) is .Some(_))
+        assert only_asked(bloodgram.tl.PaymentsGetStarsStatus { ton: false, peer: channel() })
+
+        let b2 = Client.get_ton_balance(ch.clone())?
+        assert(b2 is .Ton { amount: 1000 })
+        assert only_asked(bloodgram.tl.PaymentsGetStarsStatus { ton: true, peer: channel() })
+
+        assert(Client.get_available_gifts()?.len() == 1)
+        assert only_asked(bloodgram.tl.PaymentsGetStarGifts { hash: 0 })
+
+        assert(Client.get_chat_gifts(u5.clone(), "off1", 20, .Some(3))?.count == 7)
+        assert only_asked(bloodgram.tl.PaymentsGetSavedStarGifts { peer: ada(), collection_id: .Some(3), offset: "off1", limit: 20 })
+
+        assert(Client.get_chat_gifts_count(u5.clone())? == 7)
+        assert only_asked(bloodgram.tl.PaymentsGetSavedStarGifts { peer: ada(), offset: "", limit: 1 })
+
+        Client.show_gift(sg.clone())?
+        assert only_asked(bloodgram.tl.PaymentsSaveStarGift { unsave: false, stargift: sg.clone() })
+
+        Client.hide_gift(sg.clone())?
+        assert only_asked(bloodgram.tl.PaymentsSaveStarGift { unsave: true, stargift: sg.clone() })
+
+        Client.convert_gift_to_stars(sg.clone())?
+        assert only_asked(bloodgram.tl.PaymentsConvertStarGift { stargift: sg.clone() })
+
+        Client.delete_gift(sg.clone())?
+        assert only_asked(bloodgram.tl.PaymentsDeleteStarGift { stargift: sg.clone() })
+
+        let _ = Client.pay_with_stars(inv.clone())?
+        let got_pay = Asked.queries()
+        Asked.forget()
+        assert(got_pay == [
+            bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv.clone() }),
+            bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 9001, invoice: inv }),
+        ])
+
+        Client.upgrade_gift(sg.clone(), true)?
+        assert only_asked(bloodgram.tl.PaymentsUpgradeStarGift { keep_original_details: true, stargift: sg.clone() })
+
+        Client.transfer_gift(sg.clone(), u5.clone())?
+        assert only_asked(bloodgram.tl.PaymentsTransferStarGift { stargift: sg.clone(), to_id: ada() })
+
+        let _ = Client.get_gift_upgrade_preview(101)?
+        assert only_asked(bloodgram.tl.PaymentsGetStarGiftUpgradePreview { gift_id: 101 })
+
+        let _ = Client.get_upgraded_gift("plush-1")?
+        assert only_asked(bloodgram.tl.PaymentsGetUniqueStarGift { slug: "plush-1" })
+
+        Client.set_gift_resale_price(sg, .StarsAmount { amount: 500, nanos: 0 })?
+        assert only_asked(bloodgram.tl.PaymentsUpdateStarGiftPrice { stargift: .User { msg_id: 44 }, resell_amount: .StarsAmount { amount: 500, nanos: 0 } })
+
+        assert(Client.search_gifts_for_resale(101, true, "p2", 15)?.count == 2)
+        assert only_asked(bloodgram.tl.PaymentsGetResaleStarGifts { sort_by_price: true, gift_id: 101, offset: "p2", limit: 15 })
+    }
+}
+
+test "queries: gift collections, gift codes, boosts" {
+    let ch = Who.Id(channel_id(7))
+    let sg = bloodgram.tl.InputSavedStarGift.User { msg_id: 55 }
+    let coll = bloodgram.tl.StarGiftCollection { collection_id: 9, title: "Rare", gifts_count: 1, hash: 1 }
+    let checked = bloodgram.tl.encode(bloodgram.tl.PaymentsCheckedGiftCode { date: 100, days: 90, chats: [], users: [] })
+    let my_boosts = bloodgram.tl.encode(bloodgram.tl.PremiumMyBoosts { my_boosts: [], chats: [], users: [] })
+    let bstatus = bloodgram.tl.encode(bloodgram.tl.PremiumBoostsStatus { level: 2, current_level_boosts: 1, boosts: 3, boost_url: "https://t.me/boost" })
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.PaymentsStarGiftCollections.StarGiftCollections { collections: [coll.clone()] }),
+        bloodgram.tl.encode(coll.clone()),
+        bloodgram.tl.encode(coll.clone()),
+        bloodgram.tl.encode(coll.clone()),
+        bloodgram.tl.encode(coll.clone()),
+        bloodgram.tl.encode(coll),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        checked,
+        nothing(),
+        my_boosts.clone(),
+        my_boosts,
+        bstatus,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.set_pinned_gifts([sg.clone()], ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsToggleStarGiftsPinnedToTop { peer: channel(), stargift: [sg.clone()] })
+
+        assert(Client.get_gift_collections(ch.clone())?.len() == 1)
+        assert only_asked(bloodgram.tl.PaymentsGetStarGiftCollections { peer: channel(), hash: 0 })
+
+        let _ = Client.create_gift_collection("Rare", [sg.clone()], ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsCreateStarGiftCollection { peer: channel(), title: "Rare", stargift: [sg.clone()] })
+
+        let _ = Client.set_gift_collection_name(9, "Very Rare", ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: channel(), collection_id: 9, title: .Some("Very Rare") })
+
+        let _ = Client.add_collection_gifts(9, [sg.clone()], ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: channel(), collection_id: 9, add_stargift: .Some([sg.clone()]) })
+
+        let _ = Client.remove_collection_gifts(9, [sg.clone()], ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: channel(), collection_id: 9, delete_stargift: .Some([sg.clone()]) })
+
+        let _ = Client.reorder_collection_gifts(9, [sg.clone()], ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsUpdateStarGiftCollection { peer: channel(), collection_id: 9, order: .Some([sg]) })
+
+        Client.reorder_gift_collections([9, 10], ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsReorderStarGiftCollections { peer: channel(), order: [9, 10] })
+
+        Client.delete_gift_collection(9, ch.clone())?
+        assert only_asked(bloodgram.tl.PaymentsDeleteStarGiftCollection { peer: channel(), collection_id: 9 })
+
+        assert(Client.check_gift_code("abc")?.days == 90)
+        assert only_asked(bloodgram.tl.PaymentsCheckGiftCode { slug: "abc" })
+
+        Client.apply_gift_code("abc")?
+        assert only_asked(bloodgram.tl.PaymentsApplyGiftCode { slug: "abc" })
+
+        let _ = Client.apply_boost(ch.clone(), .Some([1, 2]))?
+        assert only_asked(bloodgram.tl.PremiumApplyBoost { slots: .Some([1, 2]), peer: channel() })
+
+        let _ = Client.get_boosts()?
+        assert only_asked(bloodgram.tl.PremiumGetMyBoosts {})
+
+        assert(Client.get_boosts_status(ch.clone())?.level == 2)
+        assert only_asked(bloodgram.tl.PremiumGetBoostsStatus { peer: channel() })
+    }
+}
+
+test "queries: market gifts, crafting, offers, auctions, subscriptions, suggest_birthday" {
+    let u5 = Who.Id(5)
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let sg = bloodgram.tl.InputSavedStarGift.User { msg_id: 66 }
+    let saved = bloodgram.tl.encode(bloodgram.tl.PaymentsSavedStarGifts { count: 1, gifts: [], chats: [], users: [] })
+    let val_info = bloodgram.tl.encode(bloodgram.tl.PaymentsUniqueStarGiftValueInfo {
+        currency: "USD", value: 1000, initial_sale_date: 100, initial_sale_stars: 50, initial_sale_price: 100,
+    })
+    let auc_state = bloodgram.tl.encode(bloodgram.tl.PaymentsStarGiftAuctionState {
+        gift: sample_star_gift(), state: .NotModified,
+        user_state: bloodgram.tl.StarGiftAuctionUserState { acquired_count: 0 },
+        timeout: 10, users: [], chats: [],
+    })
+    let answers: Vec<Vec<u8>> = [
+        stars_form_answer(1), paid_answer(),
+        stars_form_answer(2), paid_answer(),
+        stars_form_answer(3), paid_answer(),
+        stars_form_answer(4), paid_answer(),
+        stars_form_answer(5), paid_answer(),
+        stars_form_answer(6),
+        bloodgram.tl.encode(bloodgram.tl.PaymentsStarGiftUpgradeAttributes { attributes: [] }),
+        val_info,
+        saved,
+        nothing(),
+        nothing(),
+        nothing(),
+        auc_state,
+        stars_form_answer(7), paid_answer(),
+        stars_form_answer(8), paid_answer(),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        nothing(),
+    ]
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.send_gift(u5.clone(), 101, "hb!", true, true)?
+        let inv1: bloodgram.tl.InputInvoice = .StarGift { hide_name: true, include_upgrade: true, peer: ada(), gift_id: 101, message: .Some(bloodgram.tl.TextWithEntities { text: "hb!", entities: [] }) }
+        let g1 = Asked.queries()
+        Asked.forget()
+        assert(g1 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv1.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 1, invoice: inv1 })])
+
+        let _ = Client.send_resold_gift("nft-1", u5.clone(), true)?
+        let inv2: bloodgram.tl.InputInvoice = .StarGiftResale { ton: true, slug: "nft-1", to_id: ada() }
+        let g2 = Asked.queries()
+        Asked.forget()
+        assert(g2 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv2.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 2, invoice: inv2 })])
+
+        let _ = Client.buy_gift_upgrade(u5.clone(), "h1")?
+        let inv3: bloodgram.tl.InputInvoice = .StarGiftPrepaidUpgrade { peer: ada(), hash: "h1" }
+        let g3 = Asked.queries()
+        Asked.forget()
+        assert(g3 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv3.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 3, invoice: inv3 })])
+
+        let _ = Client.gift_premium_with_stars(u5.clone(), 6, "enjoy")?
+        let inv4: bloodgram.tl.InputInvoice = .PremiumGiftStars { user_id: iu5.clone(), months: 6, message: .Some(bloodgram.tl.TextWithEntities { text: "enjoy", entities: [] }) }
+        let g4 = Asked.queries()
+        Asked.forget()
+        assert(g4 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv4.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 4, invoice: inv4 })])
+
+        let _ = Client.drop_gift_original_details(sg.clone())?
+        let inv5: bloodgram.tl.InputInvoice = .StarGiftDropOriginalDetails { stargift: sg.clone() }
+        let g5 = Asked.queries()
+        Asked.forget()
+        assert(g5 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv5.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 5, invoice: inv5 })])
+
+        let _ = Client.get_payment_form(.StarGiftDropOriginalDetails { stargift: sg.clone() })?
+        assert only_asked(bloodgram.tl.PaymentsGetPaymentForm { invoice: .StarGiftDropOriginalDetails { stargift: sg.clone() } })
+
+        let _ = Client.get_gift_upgrade_variants(101)?
+        assert only_asked(bloodgram.tl.PaymentsGetStarGiftUpgradeAttributes { gift_id: 101 })
+
+        let _ = Client.get_upgraded_gift_value_info("nft-1")?
+        assert only_asked(bloodgram.tl.PaymentsGetUniqueStarGiftValueInfo { slug: "nft-1" })
+
+        let _ = Client.get_gifts_for_crafting(101, "o1", 25)?
+        assert only_asked(bloodgram.tl.PaymentsGetCraftStarGifts { gift_id: 101, offset: "o1", limit: 25 })
+
+        Client.craft_gift([sg.clone()])?
+        assert only_asked(bloodgram.tl.PaymentsCraftStarGift { stargift: [sg] })
+
+        Client.send_gift_purchase_offer(u5.clone(), "nft-1", .StarsAmount { amount: 300, nanos: 0 }, 3600, .Some(10))?
+        let g_off = Asked.queries()
+        Asked.forget()
+        let q_off = bloodgram.tl.decode<bloodgram.tl.PaymentsSendStarGiftOffer>(g_off[0].clone())?
+        q_off.random_id = 0
+        assert(bloodgram.tl.encode(q_off) == bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarGiftOffer {
+            peer: ada(), slug: "nft-1", price: .StarsAmount { amount: 300, nanos: 0 }, duration: 3600, random_id: 0, allow_paid_stars: .Some(10),
+        }))
+
+        Client.process_gift_purchase_offer(77, false)?
+        assert only_asked(bloodgram.tl.PaymentsResolveStarGiftOffer { decline: true, offer_msg_id: 77 })
+
+        let _ = Client.get_gift_auction_state(.InputStarGiftAuction { gift_id: 101 })?
+        assert only_asked(bloodgram.tl.PaymentsGetStarGiftAuctionState { auction: .InputStarGiftAuction { gift_id: 101 }, version: 0 })
+
+        let _ = Client.place_gift_auction_bid(101, 500, u5.clone(), "bid!", true)?
+        let inv7: bloodgram.tl.InputInvoice = .StarGiftAuctionBid { hide_name: true, peer: .Some(ada()), gift_id: 101, bid_amount: 500, message: .Some(bloodgram.tl.TextWithEntities { text: "bid!", entities: [] }) }
+        let g7 = Asked.queries()
+        Asked.forget()
+        assert(g7 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv7.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 7, invoice: inv7 })])
+
+        let _ = Client.increase_gift_auction_bid(101, 700)?
+        let inv8: bloodgram.tl.InputInvoice = .StarGiftAuctionBid { update_bid: true, gift_id: 101, bid_amount: 700 }
+        let g8 = Asked.queries()
+        Asked.forget()
+        assert(g8 == [bloodgram.tl.encode(bloodgram.tl.PaymentsGetPaymentForm { invoice: inv8.clone() }), bloodgram.tl.encode(bloodgram.tl.PaymentsSendStarsForm { form_id: 8, invoice: inv8 })])
+
+        Client.edit_star_subscription("sub1", true)?
+        assert only_asked(bloodgram.tl.PaymentsChangeStarsSubscription { peer: .Me, subscription_id: "sub1", canceled: .Some(true) })
+
+        Client.reuse_star_subscription("sub1")?
+        assert only_asked(bloodgram.tl.PaymentsFulfillStarsSubscription { peer: .Me, subscription_id: "sub1" })
+
+        Client.suggest_birthday(u5.clone(), bloodgram.tl.Birthday { day: 10, month: 12, year: .Some(1815) })?
+        assert only_asked(bloodgram.tl.UsersSuggestBirthday { id: iu5, birthday: bloodgram.tl.Birthday { day: 10, month: 12, year: .Some(1815) } })
+    }
+}
+
+test "queries: TON wallet methods" {
+    let u5 = Who.Id(5)
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let wstate = bloodgram.tl.encode(bloodgram.tl.WalletState.Empty { creating: false })
+    let addrs = bloodgram.tl.encode(bloodgram.tl.WalletUserAddresses { addresses: [], users: [] })
+    let chal = bloodgram.tl.encode(bloodgram.tl.WalletProofChallenge { payload: "p", expires: 999, domain: "tg" })
+    let stake_info = bloodgram.tl.encode(bloodgram.tl.WalletStakingInfo { apr: 3.5, staked: 10, available: 20, pending_ton: 0, round_closes_at: 500 })
+    let prep = bloodgram.tl.encode(bloodgram.tl.WalletStakingPrepared { destination: "EQ...", value: 100, body: bloodgram.tl.Blob { data: [1] } })
+    let proof = bloodgram.tl.WalletOwnershipProof { timestamp: 1234, signature: bloodgram.tl.Blob { data: [9, 8] } }
+    let answers: Vec<Vec<u8>> = [
+        wstate.clone(),
+        addrs.clone(),
+        addrs.clone(),
+        chal,
+        stake_info,
+        prep.clone(),
+        prep,
+        addrs,
+        wstate.clone(),
+        wstate,
+    ]
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.get_ton_wallet()?
+        assert only_asked(bloodgram.tl.WalletGetState {})
+
+        let _ = Client.get_user_ton_wallet_addresses([u5.clone()])?
+        assert only_asked(bloodgram.tl.WalletGetUserAddresses { id: [iu5.clone()], addresses: [] })
+
+        let _ = Client.get_address_ton_wallet(["EQ1", "EQ2"])?
+        assert only_asked(bloodgram.tl.WalletGetUserAddresses { id: [], addresses: ["EQ1", "EQ2"] })
+
+        let _ = Client.get_ton_wallet_ownership_proof_challenge()?
+        assert only_asked(bloodgram.tl.WalletGetProofChallenge {})
+
+        let _ = Client.get_ton_wallet_staking_info()?
+        assert only_asked(bloodgram.tl.WalletGetStakingInfo {})
+
+        let _ = Client.get_ton_wallet_stake_transaction(1000, true)?
+        assert only_asked(bloodgram.tl.WalletStake { stake_all: true, amount: 1000 })
+
+        let _ = Client.get_ton_wallet_unstake_transaction(500, true)?
+        assert only_asked(bloodgram.tl.WalletUnstake { withdraw_all: true, amount: 500 })
+
+        let _ = Client.create_user_wallet(u5.clone())?
+        assert only_asked(bloodgram.tl.WalletGetUserAddresses { force: true, id: [iu5], addresses: [] })
+
+        let _ = Client.delete_ton_wallet(.None)?
+        assert only_asked(bloodgram.tl.WalletReplaceWallet { wallet: .New })
+
+        let _ = Client.replace_ton_wallet([1, 2, 3], proof.clone(), .Some([4, 5]), .None)?
+        assert only_asked(bloodgram.tl.WalletReplaceWallet {
+            wallet: .Imported { public_key: bloodgram.tl.Blob { data: [1, 2, 3] }, anchor_public_key: .Some(bloodgram.tl.Blob { data: [4, 5] }), proof },
+        })
+    }
+}
