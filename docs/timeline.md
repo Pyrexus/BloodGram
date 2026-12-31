@@ -95,7 +95,7 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T078 | 2027-01-01 01:20 | owner, lead | test | real.yml | The owner gave the secrets; they are only in the repository's encrypted secrets | the bot logged in to the real Telegram over HTTPS and over MTProto, 2 of 2 | run 53026962985 |
 | T079 | 2027-01-01 01:20 | lead | create | bot/src/bot/world.blood | The last open row of the Bot API side: a simulated Telegram for tests | `Bot.World`; no payments, polls, albums or inline messages in it | see git log |
 | T080 | 2027-01-01 01:20 | lead | create | client/src/kinds_tests.blood, examples/src/real_tests.blood | A route for each kind of update; against the real Telegram also file IDs, uploads and downloads | all pass; the first real run failed because Telegram writes a newer version number into file IDs than BloodGram, on purpose; now Telegram has to accept BloodGram's ID | run 53028814497 |
-| T081 | 2027-01-01 01:50 | lead | release | CHANGELOG.md, tag v0.1.0 | Everything in scope is built and tested as far as it can be without a user account | PLANNED: tag, trial installation by tag, then the release | |
+| T081 | 2027-01-01 01:50 | lead | release | CHANGELOG.md, tag v0.1.0 | Everything in scope is built and tested as far as it can be without a user account | released; a bot, an account and a bot with SQLite installed it by tag and pass `blood check`; temporary branches deleted | v0.1.0 |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".
