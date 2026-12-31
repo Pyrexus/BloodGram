@@ -2,14 +2,14 @@
 
 A Telegram library for the [Blood](https://github.com/anomalyco/blood) language. Typed, with no hidden state, and tested against a mock Telegram.
 
-> **Status: in development, no release yet.** The Bot API side is built and passes its tests, but it has not been run against the real Telegram. The MTProto client side is being written. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
+> **Status: in development, no release yet.** The Bot API side is built and passes its tests, but it has not been run against the real Telegram. The MTProto client side connects to Telegram's test servers and gets answers, but no account has logged in with it yet. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
 
 | Part | State |
 |---|---|
 | Bot API 10.5: 194 methods, 426 types, uploads, downloads, typed errors | built |
 | Routes, filters, conversations, hooks, long polling, webhooks | built |
 | Formatting, keyboards, deep links, albums, Mini App and login checks, translations | built |
-| MTProto client: user accounts, updates, files | in progress |
+| MTProto client: user accounts, updates, files | built, many methods not tested yet |
 
 [docs/parity.md](docs/parity.md) lists every feature and its state.
 
@@ -42,6 +42,8 @@ The whole program, with its `main`, is [examples/src/echo.blood](examples/src/ec
 - [menu](examples/src/menu.blood): buttons, formatting, default settings, and staying within Telegram's limits
 - [parts](examples/src/parts.blood): a larger bot in parts, with a test
 - [many](examples/src/many.blood): several bots in one process
+
+For user accounts read **[Using an account](docs/client.md)**; its examples are [account](examples/src/account.blood), [note](examples/src/note.blood) and [accounts](examples/src/accounts.blood).
 
 Run one from this repository with Blood 0.0.28:
 
