@@ -1,0 +1,128 @@
+/// Formatted text, in the client's terms.
+namespace bloodgram.client
+
+/// How the text of a message is written.
+@derive(std.Eq, std.Show, Copy)
+pub enum Markup { Plain, Html, Markdown }
+
+/// A text with its formatting, as queries need them.
+priv struct Text { text: str, entities: Option<Vec<bloodgram.tl.MessageEntity>> }
+
+priv fn read_text(s: str, how: Markup) -> Text needs { Client } fails { bloodgram.MarkupError } {
+    let styled = match how {
+        .Plain => return Text { text: s.clone(), entities: .None },
+        .Html => bloodgram.parse_html(s)?,
+        .Markdown => bloodgram.parse_markdown(s)?,
+    }
+    let entities = client_entities(styled.entities)
+    Text { text: styled.text.clone(), entities: if entities.is_empty() { .None } else { .Some(entities) } }
+}
+
+/// Turns Bot API entities into those of the client. Mentions of users the account has never met are left out.
+pub fn client_entities(list: Vec<bloodgram.MessageEntity>) -> Vec<bloodgram.tl.MessageEntity> needs { Client } {
+    let out: Vec<bloodgram.tl.MessageEntity> = []
+    for e in list { if client_entity(e) is .Some(x) { out.push(x) } }
+    out
+}
+
+priv fn client_entity(e: bloodgram.MessageEntity) -> Option<bloodgram.tl.MessageEntity> needs { Client } {
+    let offset = e.offset.to_i32()
+    let length = e.length.to_i32()
+    let x: bloodgram.tl.MessageEntity = match e.type {
+        "mention" => .Mention { offset, length },
+        "hashtag" => .Hashtag { offset, length },
+        "cashtag" => .Cashtag { offset, length },
+        "bot_command" => .BotCommand { offset, length },
+        "url" => .Url { offset, length },
+        "email" => .Email { offset, length },
+        "phone_number" => .Phone { offset, length },
+        "bold" => .Bold { offset, length },
+        "italic" => .Italic { offset, length },
+        "underline" => .Underline { offset, length },
+        "strikethrough" => .Strike { offset, length },
+        "spoiler" => .Spoiler { offset, length },
+        "blockquote" => .Blockquote { offset, length },
+        "expandable_blockquote" => .Blockquote { collapsed: true, offset, length },
+        "code" => .Code { offset, length },
+        "pre" => .Pre { offset, length, language: (e.language ?? "").clone() },
+        "text_link" => .TextUrl { offset, length, url: (e.url ?? "").clone() },
+        "text_mention" => {
+            let .Some(u) = e.user else { return .None }
+            let p = Client.known(u.id) ?? return .None
+            let user_id = p.input_user() ?? return .None
+            .InputMessageEntityMentionName { offset, length, user_id }
+        },
+        "custom_emoji" => {
+            let document_id = std.num.parse_i64(e.custom_emoji_id ?? "") ?? return .None
+            .CustomEmoji { offset, length, document_id }
+        },
+        "date_time" => {
+            let f = e.date_time_format ?? ""
+            let date = (e.unix_time ?? 0).to_i32()
+            .FormattedDate(bloodgram.tl.MessageEntityFormattedDateData { relative: f.contains("r"), short_time: f.contains("t"), long_time: f.contains("T"), short_date: f.contains("d"), long_date: f.contains("D"), day_of_week: f.contains("w"), offset, length, date })
+        },
+        _ => return .None,
+    }
+    .Some(x)
+}
+
+/// Turns the entities of a received message into Bot API ones, for `bloodgram.to_html` and `to_markdown`.
+pub fn bot_entities(list: Vec<bloodgram.tl.MessageEntity>) -> Vec<bloodgram.MessageEntity> {
+    let out: Vec<bloodgram.MessageEntity> = []
+    for e in list { if bot_entity(e) is .Some(x) { out.push(x) } }
+    out
+}
+
+priv fn plain_entity(type: str, offset: i32, length: i32) -> bloodgram.MessageEntity { bloodgram.MessageEntity { type: type.clone(), offset: offset.to_i64(), length: length.to_i64() } }
+
+priv fn bot_entity(e: bloodgram.tl.MessageEntity) -> Option<bloodgram.MessageEntity> {
+    .Some(match e {
+        .Mention { offset, length } => plain_entity("mention", offset, length),
+        .Hashtag { offset, length } => plain_entity("hashtag", offset, length),
+        .Cashtag { offset, length } => plain_entity("cashtag", offset, length),
+        .BotCommand { offset, length } => plain_entity("bot_command", offset, length),
+        .Url { offset, length } => plain_entity("url", offset, length),
+        .Email { offset, length } => plain_entity("email", offset, length),
+        .Phone { offset, length } => plain_entity("phone_number", offset, length),
+        .Bold { offset, length } => plain_entity("bold", offset, length),
+        .Italic { offset, length } => plain_entity("italic", offset, length),
+        .Underline { offset, length } => plain_entity("underline", offset, length),
+        .Strike { offset, length } => plain_entity("strikethrough", offset, length),
+        .Spoiler { offset, length } => plain_entity("spoiler", offset, length),
+        .Code { offset, length } => plain_entity("code", offset, length),
+        .Blockquote { collapsed, offset, length } => plain_entity(if collapsed { "expandable_blockquote" } else { "blockquote" }, offset, length),
+        .Pre { offset, length, language } => {
+            let x = plain_entity("pre", offset, length)
+            if !language.is_empty() { x.language = .Some(language.clone()) }
+            x
+        },
+        .TextUrl { offset, length, url } => {
+            let x = plain_entity("text_link", offset, length)
+            x.url = .Some(url.clone())
+            x
+        },
+        .MentionName { offset, length, user_id } => {
+            let x = plain_entity("text_mention", offset, length)
+            x.user = .Some(bloodgram.User { id: user_id, is_bot: false, first_name: "" })
+            x
+        },
+        .CustomEmoji { offset, length, document_id } => {
+            let x = plain_entity("custom_emoji", offset, length)
+            x.custom_emoji_id = .Some("$document_id")
+            x
+        },
+        _ => return .None,
+    })
+}
+
+/// The message's text as HTML.
+pub fn message_html(m: bloodgram.tl.Message) -> str {
+    let .Message(d) = m else { return "" }
+    bloodgram.to_html(d.message, bot_entities(d.entities ?? []))
+}
+
+/// The message's text as MarkdownV2.
+pub fn message_markdown(m: bloodgram.tl.Message) -> str {
+    let .Message(d) = m else { return "" }
+    bloodgram.to_markdown(d.message, bot_entities(d.entities ?? []))
+}
