@@ -1,0 +1,38 @@
+namespace bloodgram.client
+
+priv fn sample() -> Session {
+    let key: Vec<u8> = []
+    for i in 0..256 { key.push(std.u64.to_u8(i)) }
+    let s = Session { dc: 4, me: 77, updates: UpdateState { pts: 9 }, peers: [KnownPeer { id: 5, access_hash: -3, usernames: ["ada"] }] }
+    s.set_key(4, key)
+    s.set_key(2, key)
+    s
+}
+
+test "a session survives storing" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/s")?
+        provide { SessionStore.File("/s") } {
+            assert Session.load("main")? is .None
+            sample().save("main")?
+            sample().save("main")?
+            let .Some(back) = Session.load("main")? else { fail SessionError { detail: "lost" } }
+            assert back.dc == 4 && back.me == 77 && back.key(4) == sample().key(4) && back.keys.len() == 2
+            assert back.updates == sample().updates && back.peers == sample().peers
+            assert std.sys.Fs.list("/s")?.len() == 1
+            SessionStore.save("main", .None)?
+            assert Session.load("main")? is .None
+            let refused = try { SessionStore.save("../up", .None)?; false } catch { SessionError { .. } => true }
+            assert refused
+        }
+    }
+}
+
+test "an exported session holds the login only" {
+    let back = Session.import(sample().export())?
+    assert back.key(4) == sample().key(4) && back.key(2) is .None && back.peers.is_empty() && back.me == 77
+    for bad in ["", "!!", "e30", std.enc.base64_str(std.bytes.of_str("{\"version\":9,\"dc\":1}"), .UrlNoPad), std.enc.base64_str(std.bytes.of_str("{\"dc\":1,\"keys\":[{\"dc\":1,\"key\":\"AA\"}]}"), .UrlNoPad)] {
+        let refused = try { let _ = Session.import(bad)?; false } catch { SessionError { .. } => true }
+        assert refused
+    }
+}

@@ -1,0 +1,151 @@
+/// The login of one account: its keys, its position in the updates, and the peers it knows.
+namespace bloodgram.client
+
+/// Everything needed to go on without logging in again. Whoever has it controls the account, so it
+/// has no text form for logs; `encode` and `export` are the only ways out.
+pub struct Session {
+    /// The data center the account lives in.
+    pub dc: i32 = 2
+    pub test_servers: bool = false
+    /// The account's own user ID, or 0 before the login.
+    pub me: i64 = 0
+    pub bot: bool = false
+    pub keys: Vec<DcKey> = []
+    pub updates: UpdateState = UpdateState {}
+    pub peers: Vec<KnownPeer> = []
+}
+
+/// The key shared with one data center.
+pub struct DcKey { pub dc: i32, pub key: Vec<u8> }
+
+/// Keeps sessions by name.
+pub shareable service SessionStore {
+    fn load(name: str) -> Option<str> fails { SessionError };
+    /// `.None` removes the session.
+    fn save(name: str, session: Option<str>) fails { SessionError };
+}
+
+/// What is wrong with a stored session. It never holds a part of the session.
+@derive(std.Eq, std.Show)
+pub struct SessionError { pub detail: str }
+
+/// Forgets the sessions on exit.
+pub layer SessionStore.Memory: SessionStore {
+    let kept: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = std.sync.Shared.new_mutex<Map<str, str>>(Map.new())
+
+    fn load(name: str) -> Option<str> fails { SessionError } { std.sync.Shared.with_mutex(kept, { m => m.lookup(name) }) }
+
+    fn save(name: str, session: Option<str>) fails { SessionError } {
+        std.sync.Shared.with_mutex(kept, { mut m =>
+            if session is .Some(s) { m.insert(name.clone(), s.clone()) } else { let _ = m.remove(name) }
+        })
+    }
+}
+
+/// One file `<name>.session` per session in the folder `dir`, which must exist. Only the owner can
+/// read the files, and each is replaced as a whole.
+pub layer SessionStore.File(move dir: str): SessionStore needs { std.sys.Fs } {
+    fn load(name: str) -> Option<str> fails { SessionError } {
+        let path = session_path(dir, name)?
+        if !(std.sys.Fs.exists(path) ?? false) { return .None }
+        let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail SessionError { detail: "cannot read $path" } }
+        .Some(text)
+    }
+
+    fn save(name: str, session: Option<str>) fails { SessionError } {
+        let path = session_path(dir, name)?
+        if session is .Some(s) {
+            write_private(path, s) catch { std.sys.IoError { .. } => fail SessionError { detail: "cannot write $path" } }
+        } else if std.sys.Fs.exists(path) ?? false {
+            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail SessionError { detail: "cannot remove $path" } }
+        }
+    }
+}
+
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    std.sys.AtomicFile.write_all(file, std.bytes.of_str(text)) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        },
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
+
+/// A name becomes a file name as it is, so it may hold only letters, digits, `-` and `_`.
+priv fn session_path(dir: str, name: str) -> str fails { SessionError } {
+    let ok = !name.is_empty()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { ok = false }
+    }
+    if !ok { fail SessionError { detail: "a session name may hold only letters, digits, - and _" } }
+    std.path.join(dir, "$name.session")
+}
+
+pub fn Session.key(s: Session, dc: i32) -> Option<Vec<u8>> {
+    for k in s.keys { if k.dc == dc { return .Some(k.key.clone()) } }
+    .None
+}
+
+pub fn Session.set_key(mut s: Session, dc: i32, key: Vec<u8>) {
+    s.keys.retain({ k => k.dc != dc })
+    s.keys.push(DcKey { dc, key: key.clone() })
+}
+
+@derive(std.Json)
+priv struct Stored {
+    version: i32 = 1
+    dc: i32
+    test_servers: bool = false
+    me: i64 = 0
+    bot: bool = false
+    @std.Json(omit_empty: true) keys: Vec<StoredKey> = []
+    updates: UpdateState = UpdateState {}
+    @std.Json(omit_empty: true) peers: Vec<KnownPeer> = []
+}
+
+@derive(std.Json)
+priv struct StoredKey { dc: i32, key: str }
+
+/// The session as JSON, for a `SessionStore`.
+pub fn Session.encode(s: Session) -> str {
+    let keys: Vec<StoredKey> = []
+    for k in s.keys { keys.push(StoredKey { dc: k.dc, key: std.enc.base64_str(k.key, .UrlNoPad) }) }
+    std.json.encode(Stored { dc: s.dc, test_servers: s.test_servers, me: s.me, bot: s.bot, keys, updates: s.updates.clone(), peers: s.peers.clone() })
+}
+
+pub fn Session.decode(text: str) -> Session fails { SessionError } {
+    let s = std.json.decode<Stored>(text) catch { _ => fail SessionError { detail: "the session is damaged" } }
+    if s.version != 1 { fail SessionError { detail: "the session has version ${s.version}, which this library does not know" } }
+    let keys: Vec<DcKey> = []
+    for k in s.keys {
+        let key = std.enc.base64_decode_vec(std.bytes.of_str(k.key), .UrlNoPad) catch { std.Malformed { .. } => fail SessionError { detail: "the session is damaged" } }
+        if key.len() != 256 { fail SessionError { detail: "the session holds a key of a wrong length" } }
+        keys.push(DcKey { dc: k.dc, key })
+    }
+    Session { dc: s.dc, test_servers: s.test_servers, me: s.me, bot: s.bot, keys, updates: s.updates.clone(), peers: s.peers.clone() }
+}
+
+/// The login alone as one short line, for an environment variable or a secret store. Peers and
+/// the position in the updates are left out. Read it with `Session.import`.
+pub fn Session.export(s: Session) -> str {
+    let small = Session { dc: s.dc, test_servers: s.test_servers, me: s.me, bot: s.bot }
+    if s.key(s.dc) is .Some(k) { small.set_key(s.dc, k) }
+    std.enc.base64_str(std.bytes.of_str(small.encode()), .UrlNoPad)
+}
+
+pub fn Session.import(line: str) -> Session fails { SessionError } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(line.trim()), .UrlNoPad) catch { std.Malformed { .. } => fail SessionError { detail: "not an exported session" } }
+    let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail SessionError { detail: "not an exported session" } }
+    Session.decode(text)?
+}
+
+/// The stored session `name`, or `.None` if there is none.
+pub fn Session.load(name: str) -> Option<Session> needs { SessionStore } fails { SessionError } {
+    let .Some(text) = SessionStore.load(name)? else { return .None }
+    .Some(Session.decode(text)?)
+}
+
+pub fn Session.save(s: Session, name: str) needs { SessionStore } fails { SessionError } { SessionStore.save(name, .Some(s.encode()))? }
