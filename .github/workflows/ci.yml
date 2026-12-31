@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [check, test-1, test-2, test-3]
+        task: [check, test-1, test-2, test-3, test-4, test-5]
     name: ${{ matrix.task }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -48,5 +48,5 @@ jobs:
         run: |
           if git grep -lE '^test "' -- '*.blood' | grep -v '_tests\.blood$'; then echo "tests belong in *_tests.blood"; exit 1; fi
           task=${{ matrix.task }}
-          files=$(git ls-files '*_tests.blood' | awk -v n="${task#test-}" 'NR % 3 == n % 3')
+          files=$(git ls-files '*_tests.blood' | awk -v n="${task#test-}" 'NR % 5 == n % 5')
           if [ -n "$files" ]; then echo "$files"; blood test $files; fi
