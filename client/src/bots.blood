@@ -1,0 +1,114 @@
+/// What bots do over MTProto, and what people do with bots.
+namespace bloodgram.client
+
+/// Answers the press of a button. `alert` shows the text in a window that has to be closed.
+pub fn Client.answer_callback_query(query_id: i64, text: Option<str> = .None, alert: bool = false, url: Option<str> = .None, cache_seconds: i32 = 0) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.messages_set_bot_callback_answer(bloodgram.tl.MessagesSetBotCallbackAnswer { alert, query_id, message: text.clone(), url: url.clone(), cache_time: cache_seconds })?
+}
+
+pub fn Client.answer_inline_query(query_id: i64, results: Vec<bloodgram.tl.InputBotInlineResult>, cache_seconds: i32 = 300, personal: bool = false, gallery: bool = false, next_offset: Option<str> = .None) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.messages_set_inline_bot_results(bloodgram.tl.MessagesSetInlineBotResults { gallery, private: personal, query_id, results: results.clone(), cache_time: cache_seconds, next_offset: next_offset.clone() })?
+}
+
+/// Lets a payment go on, or stops it with a reason for the buyer. Must come within 10 seconds.
+pub fn Client.answer_pre_checkout_query(query_id: i64, error: Option<str> = .None) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.messages_set_bot_precheckout_results(bloodgram.tl.MessagesSetBotPrecheckoutResults { success: error.is_none(), query_id, error: error.clone() })?
+}
+
+/// Offers ways of delivery, or says with `error` why there is none.
+pub fn Client.answer_shipping_query(query_id: i64, options: Vec<bloodgram.tl.ShippingOption>, error: Option<str> = .None) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let ways: Option<Vec<bloodgram.tl.ShippingOption>> = if error.is_none() { .Some(options.clone()) } else { .None }
+    let _ = bloodgram.tl.Api.messages_set_bot_shipping_results(bloodgram.tl.MessagesSetBotShippingResults { query_id, error: error.clone(), shipping_options: ways })?
+}
+
+/// Sends a message in the name of the user who used a Mini App.
+pub fn Client.answer_web_app_query(query_id: str, result: bloodgram.tl.InputBotInlineResult) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.messages_send_web_view_result_message(bloodgram.tl.MessagesSendWebViewResultMessage { bot_query_id: query_id.clone(), result: result.clone() })?
+}
+
+/// Presses a button under a bot's message and returns the bot's answer.
+pub fn Client.request_callback_answer(chat: Who, id: i32, data: Vec<u8>) -> bloodgram.tl.MessagesBotCallbackAnswer needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_get_bot_callback_answer(bloodgram.tl.MessagesGetBotCallbackAnswer { peer: Client.input_peer(chat)?, msg_id: id, data: .Some(bloodgram.tl.Blob { data: data.clone() }) })?
+}
+
+/// What a bot offers for `@bot text` in a chat.
+pub fn Client.get_inline_bot_results(bot: Who, text: str = "", chat: Who = .Me, offset: str = "") -> bloodgram.tl.MessagesBotResults needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_inline_bot_results(bloodgram.tl.MessagesGetInlineBotResults { bot: Client.input_user(bot)?, peer: Client.input_peer(chat)?, query: text.clone(), offset: offset.clone() })?
+    Client.learn(r.users, [])
+    r
+}
+
+/// Sends one of the results of `get_inline_bot_results`.
+pub fn Client.send_inline_bot_result(chat: Who, query_id: i64, result_id: str, o: Send = Send {}) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    sent_messages(bloodgram.tl.Api.messages_send_inline_bot_result(bloodgram.tl.MessagesSendInlineBotResult {
+        silent: o.silent, peer: Client.input_peer(chat)?, reply_to: reply_of(o), random_id: random_id()?, query_id, id: result_id.clone(), schedule_date: o.at, send_as: sender_of(o)?, allow_paid_stars: o.pay_stars,
+    })?)
+}
+
+/// Starts a bot, with the text after `?start=` if there is one.
+pub fn Client.start_bot(bot: Who, parameter: str = "") -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let user = Client.input_user(bot)?
+    sent_messages(bloodgram.tl.Api.messages_start_bot(bloodgram.tl.MessagesStartBot { bot: user, peer: Client.input_peer(bot)?, random_id: random_id()?, start_param: parameter.clone() })?)
+}
+
+/// Sets the commands shown in the menu, for all chats or for those in `place`.
+pub fn Client.set_bot_commands(commands: Vec<bloodgram.tl.BotCommand>, place: bloodgram.tl.BotCommandScope = .Default, language: str = "") needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.bots_set_bot_commands(bloodgram.tl.BotsSetBotCommands { r#scope: place.clone(), lang_code: language.clone(), commands: commands.clone() })?
+}
+
+pub fn Client.get_bot_commands(place: bloodgram.tl.BotCommandScope = .Default, language: str = "") -> Vec<bloodgram.tl.BotCommand> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    bloodgram.tl.Api.bots_get_bot_commands(bloodgram.tl.BotsGetBotCommands { r#scope: place.clone(), lang_code: language.clone() })?
+}
+
+pub fn Client.delete_bot_commands(place: bloodgram.tl.BotCommandScope = .Default, language: str = "") needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.bots_reset_bot_commands(bloodgram.tl.BotsResetBotCommands { r#scope: place.clone(), lang_code: language.clone() })?
+}
+
+/// The bot a method is about: a bot itself leaves it out, its owner names it.
+priv fn some_bot(bot: Option<Who>) -> Option<bloodgram.tl.InputUser> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { if bot is .Some(b) { .Some(Client.input_user(b)?) } else { .None } }
+
+pub fn Client.set_bot_name(name: str, language: str = "", bot: Option<Who> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.bots_set_bot_info(bloodgram.tl.BotsSetBotInfo { bot: some_bot(bot)?, lang_code: language.clone(), name: .Some(name.clone()) })? }
+
+/// The text on the bot's profile page.
+pub fn Client.set_bot_info_short_description(text: str, language: str = "", bot: Option<Who> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.bots_set_bot_info(bloodgram.tl.BotsSetBotInfo { bot: some_bot(bot)?, lang_code: language.clone(), about: .Some(text.clone()) })? }
+
+/// The text in an empty chat with the bot.
+pub fn Client.set_bot_info_description(text: str, language: str = "", bot: Option<Who> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.bots_set_bot_info(bloodgram.tl.BotsSetBotInfo { bot: some_bot(bot)?, lang_code: language.clone(), description: .Some(text.clone()) })? }
+
+/// Name, short description (`about`) and description at once.
+pub fn Client.get_bot_info(language: str = "", bot: Option<Who> = .None) -> bloodgram.tl.BotsBotInfo needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_get_bot_info(bloodgram.tl.BotsGetBotInfo { bot: some_bot(bot)?, lang_code: language.clone() })? }
+
+pub fn Client.get_bot_name(language: str = "", bot: Option<Who> = .None) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.get_bot_info(language, bot)?.name }
+
+pub fn Client.get_bot_info_short_description(language: str = "", bot: Option<Who> = .None) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.get_bot_info(language, bot)?.about }
+
+pub fn Client.get_bot_info_description(language: str = "", bot: Option<Who> = .None) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.get_bot_info(language, bot)?.description }
+
+/// The button next to the text field, for one user or for all.
+pub fn Client.set_chat_menu_button(button: bloodgram.tl.BotMenuButton, user: Option<Who> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.bots_set_bot_menu_button(bloodgram.tl.BotsSetBotMenuButton { user_id: some_bot(user)? ?? .Empty, button: button.clone() })? }
+
+pub fn Client.get_chat_menu_button(user: Option<Who> = .None) -> bloodgram.tl.BotMenuButton needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_get_bot_menu_button(bloodgram.tl.BotsGetBotMenuButton { user_id: some_bot(user)? ?? .Empty })? }
+
+/// Enters a player's score. A lower score than the present one needs `force`.
+pub fn Client.set_game_score(chat: Who, id: i32, user: Who, score: i32, force: bool = false, edit_message: bool = true) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_set_game_score(bloodgram.tl.MessagesSetGameScore { edit_message, force, peer: Client.input_peer(chat)?, id, user_id: Client.input_user(user)?, score })?)
+}
+
+pub fn Client.get_game_high_scores(chat: Who, id: i32, user: Who) -> Vec<bloodgram.tl.HighScore> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_game_high_scores(bloodgram.tl.MessagesGetGameHighScores { peer: Client.input_peer(chat)?, id, user_id: Client.input_user(user)? })?
+    Client.learn(r.users, [])
+    r.scores
+}
+
+/// Sends a game that `bot` offers under `short_name`.
+pub fn Client.send_game(chat: Who, short_name: str, bot: Who = .Me, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_media(chat, .Game { id: .ShortName { bot_id: Client.input_user(bot)?, short_name: short_name.clone() } }, "", o)?
+}
+
+/// Gives Stars back to the user who paid them.
+pub fn Client.refund_star_payment(user: Who, charge_id: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.payments_refund_stars_charge(bloodgram.tl.PaymentsRefundStarsCharge { user_id: Client.input_user(user)?, charge_id: charge_id.clone() })?) }
+
+pub fn Client.send_invoice(chat: Who, invoice: bloodgram.tl.InputMediaInvoiceData, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } { Client.send_media(chat, .Invoice(invoice.clone()), "", o)? }
+
+/// A link under which anyone can pay the invoice.
+pub fn Client.create_invoice_link(invoice: bloodgram.tl.InputMediaInvoiceData) -> str needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.payments_export_invoice(bloodgram.tl.PaymentsExportInvoice { invoice_media: .Invoice(invoice.clone()) })?.url }
