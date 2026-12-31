@@ -735,7 +735,7 @@ Differences from aiogram, on purpose:
 | Peer cache and access hashes | `storage/, methods/advanced` | 5 | tested |
 | Update handling with gap recovery (getDifference) | `client.py, dispatcher.py` | 5 | tested against scripted answers |
 | Raw API: invoke any TL function | `methods/advanced/invoke` | 4 | tested against scripted answers |
-| Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | wip: tested against scripted answers; content servers (CDN) missing |
+| Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | tested against scripted answers, content servers (CDN) too |
 | HTML and Markdown parsers and unparsers | `parser/` | 3 | tested |
 | Bot API compatible file_id codec | `file_id.py` | 6 | tested against a separate encoder; not yet with an ID from Telegram |
 | Decorators and handler groups, stop and continue propagation | `methods/decorators, dispatcher.py` | 5 | tested against scripted answers; routes are data |

@@ -82,4 +82,4 @@ std.tasks.for_n_unordered(names.len(), names.len()) { i =>
 
 ## What is missing
 
-Calls, secret chats, and downloads from Telegram's content servers (CDN). Telegram does not send clients there that do not ask for it, so downloads work without them.
+Calls and secret chats.

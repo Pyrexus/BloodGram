@@ -66,6 +66,50 @@ priv fn file_of(query: Vec<u8>) -> Option<Vec<u8>> {
     .Some(query[0..query.len() - GET_FILE_TAIL].to_vec())
 }
 
+priv const CDN_REDIRECT: u32 = 0xf18cda44
+
+/// Queries about a file that a content server gives out. They name it by its token.
+priv fn token_of(query: Vec<u8>) -> Option<Vec<u8>> {
+    if (try bloodgram.tl.decode<bloodgram.tl.UploadReuploadCdnFile>(query.clone())) is .Ok(q) { return .Some(q.file_token.data.clone()) }
+    if (try bloodgram.tl.decode<bloodgram.tl.UploadGetCdnFileHashes>(query.clone())) is .Ok(q) { return .Some(q.file_token.data.clone()) }
+    .None
+}
+
+/// The token names the file at the server that redirected; with this in front, at the content server.
+priv fn at_content_server(token: Vec<u8>) -> Vec<u8> {
+    let key = std.bytes.of_str("cdn:")
+    key.append_copy(token)
+    key
+}
+
+/// `dc` answered that a content server has the file: remembers where, and makes that server known.
+/// If this fails, the query to the content server fails and the caller asks `dc` for the file itself.
+/// See [content servers](https://core.telegram.org/cdn).
+priv fn follow_redirect(app: AppKeys, d: Device, dc: i32, answer: Vec<u8>) needs { bloodgram.mtproto.Network, Centers } fails { bloodgram.tl.ApiError } {
+    let .CdnRedirect { dc_id, file_token, .. } = bloodgram.tl.decode<bloodgram.tl.UploadFile>(answer.clone()) catch { e => fail bloodgram.tl.ApiError.Decode(e) } else { return }
+    if !Centers.signed_in(dc_id) {
+        let home = Centers.home()
+        let keys_answer = call_center(app, d, home, bloodgram.tl.encode(bloodgram.tl.HelpGetCdnConfig {}))?
+        let keys = bloodgram.tl.decode<bloodgram.tl.CdnConfig>(move keys_answer) catch { e => fail bloodgram.tl.ApiError.Decode(e) }
+        let config_answer = call_center(app, d, home, bloodgram.tl.encode(bloodgram.tl.HelpGetConfig {}))?
+        let config = bloodgram.tl.decode<bloodgram.tl.Config>(move config_answer) catch { e => fail bloodgram.tl.ApiError.Decode(e) }
+        let pems: Vec<str> = []
+        for k in keys.public_keys { if k.dc_id == dc_id { pems.push(k.public_key.clone()) } }
+        let found = false
+        for o in config.dc_options {
+            if !found && o.cdn && !o.ipv6 && o.id == dc_id {
+                bloodgram.mtproto.Network.add_center(bloodgram.mtproto.ExtraDcConfig { dc_id, host: o.ip_address.clone(), port: o.port.to_u16(), is_cdn: true, rsa_keys_pem: pems.clone() })
+                found = true
+            }
+        }
+        if !found || pems.is_empty() { return }
+        // Content servers know no accounts; here this means that the server was made known.
+        Centers.set_signed_in(dc_id, true)
+    }
+    Centers.set_file_place(file_token.data, dc)
+    Centers.set_file_place(at_content_server(file_token.data), dc_id)
+}
+
 priv fn greeting(app: AppKeys, d: Device, query: Vec<u8>) -> Vec<u8> {
     let hello = bloodgram.tl.encode(bloodgram.tl.InitConnection {
         api_id: app.api_id, device_model: d.model.clone(), system_version: d.system.clone(), app_version: d.version.clone(), system_lang_code: d.language.clone(),
@@ -111,14 +155,24 @@ priv fn sign_in_at(app: AppKeys, d: Device, dc: i32) needs { bloodgram.mtproto.N
 /// account or a file lives there.
 pub layer Online(app: AppKeys, device: Device): bloodgram.tl.Api needs { bloodgram.mtproto.Network, Centers } {
     fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
-        let file = file_of(query)
+        if (try bloodgram.tl.decode<bloodgram.tl.UploadGetCdnFile>(query.clone())) is .Ok(q) {
+            let .Some(there) = Centers.file_place(at_content_server(q.file_token.data)) else { fail bloodgram.tl.ApiError.Rpc { code: 400, message: "FILE_TOKEN_INVALID" } }
+            return call_center(app, device, there, query)?
+        }
+        let file: Option<Vec<u8>> = match file_of(query) { .Some(f) => .Some(f), .None => token_of(query) }
         let away: Option<i32> = if file is .Some(f) { Centers.file_place(f) } else { .None }
         let moves: u64 = 0
         loop {
             let home = Centers.home()
             let dc = away ?? home
             if dc != home && !Centers.signed_in(dc) { sign_in_at(app, device, dc)? }
-            let why = match move (try call_center(app, device, dc, query)) { .Ok(answer) => return answer, .Err(e) => e }
+            let why = match move (try call_center(app, device, dc, query)) {
+                .Ok(answer) => {
+                    if answer.len() >= 4 && std.bytes.load_u32_le(answer, 0) == CDN_REDIRECT { let _: Option<()> = try follow_redirect(app, device, dc, answer) }
+                    return answer
+                },
+                .Err(e) => e,
+            }
             moves += 1
             if moves > 4 { fail why }
             let name = why.name()

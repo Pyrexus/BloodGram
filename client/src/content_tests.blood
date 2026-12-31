@@ -1,0 +1,122 @@
+namespace bloodgram.client
+
+/// How the content server behaves.
+@derive(Copy, std.Eq, std.Show)
+priv enum Mood { Good, Forgetful, Lying, Cutting, Dead }
+
+priv shareable service ContentLog { fn note(what: str); fn all() -> Vec<str>; }
+
+priv layer ContentLog.Memory: ContentLog {
+    let log: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn note(what: str) { std.sync.Shared.with_mutex(log, { mut l => l.push(what.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Shared.with_mutex(log, { l => l.clone() }) }
+}
+
+priv const PIECE: u64 = 131072
+
+priv fn slice_of(data: Vec<u8>, at: u64, n: u64) -> Vec<u8> {
+    let from = std.num.min(at, data.len())
+    data[from..std.num.min(from + n, data.len())].to_vec()
+}
+
+priv fn hashes_from(data: Vec<u8>, from: u64, count: u64) -> Vec<bloodgram.tl.FileHash> {
+    let out: Vec<bloodgram.tl.FileHash> = []
+    for i in 0..count {
+        let piece = slice_of(data, from + i * PIECE, PIECE)
+        if piece.len() > 0 { out.push(bloodgram.tl.FileHash { offset: (from + i * PIECE).to_i64(), limit: piece.len().to_i32(), hash: bloodgram.tl.Blob { data: std.crypto.sha256(piece).to_vec() } }) }
+    }
+    out
+}
+
+/// Telegram's own servers and one content server, as the file methods see them.
+priv layer BothServers(data: Vec<u8>, mood: Mood): bloodgram.tl.Api needs { ContentLog } {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let token = bloodgram.tl.Blob { data: [7, 7, 7] }
+        let key = Vec.filled(32, 3u8)
+        let iv = Vec.filled(16, 4u8)
+        if (try bloodgram.tl.decode<bloodgram.tl.UploadGetFile>(query.clone())) is .Ok(q) {
+            if q.cdn_supported {
+                // Only the first piece has its hash here; the others have to be asked for.
+                return bloodgram.tl.encode(bloodgram.tl.UploadFile.CdnRedirect { dc_id: 203, file_token: token.clone(), encryption_key: bloodgram.tl.Blob { data: key.clone() }, encryption_iv: bloodgram.tl.Blob { data: iv.clone() }, file_hashes: hashes_from(data, q.offset.to_u64(), 1) })
+            }
+            ContentLog.note("ordinary")
+            return bloodgram.tl.encode(bloodgram.tl.UploadFile.File { type: .Unknown, mtime: 0, bytes: bloodgram.tl.Blob { data: slice_of(data, q.offset.to_u64(), q.limit.to_u64()) } })
+        }
+        if (try bloodgram.tl.decode<bloodgram.tl.UploadGetCdnFileHashes>(query.clone())) is .Ok(q) { return bloodgram.tl.encode(hashes_from(data, q.offset.to_u64(), 3)) }
+        if (try bloodgram.tl.decode<bloodgram.tl.UploadReuploadCdnFile>(query.clone())) is .Ok(_) {
+            ContentLog.note("given back")
+            return bloodgram.tl.encode(hashes_from(data, 0, 1))
+        }
+        let q = bloodgram.tl.decode<bloodgram.tl.UploadGetCdnFile>(query.clone()) catch { e => fail bloodgram.tl.ApiError.Decode(e) }
+        if mood == .Dead { fail bloodgram.tl.ApiError.Network { detail: "no connection" } }
+        if mood == .Forgetful && ContentLog.all().is_empty() { return bloodgram.tl.encode(bloodgram.tl.UploadCdnFile.ReuploadNeeded { request_token: token.clone() }) }
+        let plain = slice_of(data, q.offset.to_u64(), if mood == .Cutting { PIECE } else { q.limit.to_u64() })
+        if mood == .Lying { plain[plain.len() - 1] ^= 1 }
+        // Encrypting and decrypting are the same step in this mode.
+        let sent = bloodgram.mtproto.cdn_decrypt_part(key, iv, q.offset.to_u64(), plain) catch { _ => fail bloodgram.tl.ApiError.Network { detail: "test data" } }
+        ContentLog.note("content")
+        bloodgram.tl.encode(bloodgram.tl.UploadCdnFile.CdnFile { bytes: bloodgram.tl.Blob { data: sent } })
+    }
+}
+
+priv fn fetched(mood: Mood) -> (bool, Vec<str>) fails { TransferError } {
+    let data = sample_file(PIECE * 2 + 9)
+    provide { ContentLog.Memory } { provide { BothServers(data, mood) } {
+        let got = RemoteFile { location: .Takeout }.part(0) catch { e => fail TransferError.Api(e) }
+        (got == data, ContentLog.all())
+    } }
+}
+
+test "content servers: a good one is used, a forgetful one gets the file back" {
+    assert fetched(.Good)? == (true, ["content"])
+    assert fetched(.Forgetful)? == (true, ["given back", "content"])
+}
+
+test "content servers: changed, cut and missing parts come from the ordinary server" {
+    assert fetched(.Lying)? == (true, ["content", "ordinary"])
+    assert fetched(.Cutting)? == (true, ["content", "ordinary"])
+    assert fetched(.Dead)? == (true, ["ordinary"])
+}
+
+/// The data centers behind `Online`: 4 is home and sends to the content server 203.
+priv layer ContentNetwork(helpful: bool): bloodgram.mtproto.Network needs { ContentLog } {
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { bloodgram.mtproto.CallError } {
+        let blob = bloodgram.tl.Blob { data: [7, 7, 7] }
+        if ends_with(query, ask_file(0)) {
+            ContentLog.note("$dc file")
+            return bloodgram.tl.encode(bloodgram.tl.UploadFile.CdnRedirect { dc_id: 203, file_token: blob.clone(), encryption_key: blob.clone(), encryption_iv: blob.clone(), file_hashes: [] })
+        }
+        if ends_with(query, bloodgram.tl.encode(bloodgram.tl.HelpGetCdnConfig {})) {
+            return bloodgram.tl.encode(bloodgram.tl.CdnConfig { public_keys: [bloodgram.tl.CdnPublicKey { dc_id: 201, public_key: "other" }, bloodgram.tl.CdnPublicKey { dc_id: 203, public_key: "pem" }] })
+        }
+        ContentLog.note("$dc other")
+        if ends_with(query, bloodgram.tl.encode(bloodgram.tl.HelpGetConfig {})) {
+            if !helpful { fail .Rpc { code: 500, message: "NO_CONFIG" } }
+            return bloodgram.tl.encode(bloodgram.tl.Config { date: 0, expires: 0, test_mode: false, this_dc: 0, dc_options: [bloodgram.tl.DcOption { cdn: true, ipv6: true, id: 203, ip_address: "::1", port: 443 }, bloodgram.tl.DcOption { cdn: true, id: 203, ip_address: "192.0.2.3", port: 443 }], dc_txt_domain_name: "", chat_size_max: 0, megagroup_size_max: 0, forwarded_count_max: 0, online_update_period_ms: 0, offline_blur_timeout_ms: 0, offline_idle_timeout_ms: 0, online_cloud_timeout_ms: 0, notify_cloud_delay_ms: 0, notify_default_delay_ms: 0, push_chat_period_ms: 0, push_chat_limit: 0, edit_time_limit: 0, revoke_time_limit: 0, revoke_pm_time_limit: 0, rating_e_decay: 0, stickers_recent_limit: 0, channels_read_media_period: 0, call_receive_timeout_ms: 0, call_ring_timeout_ms: 0, call_connect_timeout_ms: 0, call_packet_timeout_ms: 0, me_url_prefix: "", caption_length_max: 0, message_length_max: 0, webfile_dc_id: 0 })
+        }
+        bloodgram.tl.encode(true)
+    }
+    fn events(wait_ms: u64) -> Vec<bloodgram.mtproto.NetworkEvent> { [] }
+    fn keys() -> Vec<bloodgram.mtproto.DcKey> { [] }
+    fn add_center(center: bloodgram.mtproto.ExtraDcConfig) { ContentLog.note("${center.dc_id} is ${center.host}, content ${center.is_cdn}, ${center.rsa_keys_pem.len()} key ${center.rsa_keys_pem[0]}") }
+    fn close() {}
+}
+
+test "content servers: queries about a file go to the right server" {
+    let token = bloodgram.tl.Blob { data: [7, 7, 7] }
+    let part = bloodgram.tl.encode(bloodgram.tl.UploadGetCdnFile { file_token: token.clone(), offset: 0, limit: 4096 })
+    provide { ContentLog.Memory, Centers.Local(4), ContentNetwork(false), Online(app_keys(), Device {}) } {
+        // Without its address the content server stays unknown, and nothing is sent there.
+        let _ = bloodgram.tl.Api.invoke(ask_file(0))?
+        let why = try { let _ = bloodgram.tl.Api.invoke(part)?; "" } catch { e => e.name() }
+        assert why == "FILE_TOKEN_INVALID"
+        assert ContentLog.all() == ["4 file", "4 other"]
+    }
+    provide { ContentLog.Memory, Centers.Local(4), ContentNetwork(true), Online(app_keys(), Device {}) } {
+        let _ = bloodgram.tl.Api.invoke(ask_file(0))?
+        let _ = bloodgram.tl.Api.invoke(part)?
+        let _ = bloodgram.tl.Api.invoke(bloodgram.tl.encode(bloodgram.tl.UploadGetCdnFileHashes { file_token: token.clone(), offset: 0 }))?
+        // The hashes come from the server that redirected, never from the content server.
+        assert ContentLog.all() == ["4 file", "4 other", "203 is 192.0.2.3, content true, 1 key pem", "203 other", "4 other"]
+    }
+}

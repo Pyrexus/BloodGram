@@ -166,11 +166,59 @@ priv fn largest(sizes: Vec<i32>) -> u64 {
 
 /// Fetches one part. `offset` must be a multiple of `PART_SIZE`; an empty answer is the file's end.
 pub fn RemoteFile.part(f: RemoteFile, offset: u64) -> Vec<u8> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let redirect = match move bloodgram.tl.Api.upload_get_file(bloodgram.tl.UploadGetFile { cdn_supported: true, location: f.location.clone(), offset: offset.to_i64(), limit: PART_SIZE.to_i32() })? {
+        .File { bytes, .. } => return bytes.data.clone(),
+        .CdnRedirect { file_token, encryption_key, encryption_iv, file_hashes, .. } => ContentPlace { token: file_token.clone(), key: encryption_key.data.clone(), iv: encryption_iv.data.clone(), hashes: file_hashes.clone() },
+    }
+    // A content server is only a faster way: whatever goes wrong there, the ordinary one has the file too.
+    if (try redirect.part(offset)) is .Ok(data) { return data }
     match bloodgram.tl.Api.upload_get_file(bloodgram.tl.UploadGetFile { location: f.location.clone(), offset: offset.to_i64(), limit: PART_SIZE.to_i32() })? {
         .File { bytes, .. } => bytes.data.clone(),
-        // Telegram sends this only to those who set `cdn_supported`.
         .CdnRedirect { .. } => fail bloodgram.tl.ApiError.Network { detail: "unexpected redirect to a content server" },
     }
+}
+
+/// Where Telegram keeps an encrypted copy of a popular file.
+priv struct ContentPlace { token: bloodgram.tl.Blob, key: Vec<u8>, iv: Vec<u8>, hashes: Vec<bloodgram.tl.FileHash> }
+
+/// One part from the content server. These servers are not trusted: every byte is checked against
+/// hashes from Telegram's own servers.
+priv fn ContentPlace.part(c: ContentPlace, offset: u64) -> Vec<u8> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    for _ in 0..3 {
+        match bloodgram.tl.Api.upload_get_cdn_file(bloodgram.tl.UploadGetCdnFile { file_token: c.token.clone(), offset: offset.to_i64(), limit: PART_SIZE.to_i32() })? {
+            .CdnFile { bytes } => {
+                let plain = bloodgram.mtproto.cdn_decrypt_part(c.key, c.iv, offset, bytes.data) catch { _ => fail bloodgram.tl.ApiError.Network { detail: "a content server's part cannot be decrypted" } }
+                c.check(offset, plain)?
+                return plain
+            },
+            // The content server lost the file; Telegram's own server gives it back.
+            .ReuploadNeeded { request_token } => { let _ = bloodgram.tl.Api.upload_reupload_cdn_file(bloodgram.tl.UploadReuploadCdnFile { file_token: c.token.clone(), request_token: request_token.clone() })? },
+        }
+    }
+    fail bloodgram.tl.ApiError.Network { detail: "the content server does not get the file" }
+}
+
+priv fn hash_at(hashes: Vec<bloodgram.tl.FileHash>, at: u64) -> Option<bloodgram.tl.FileHash> {
+    for h in hashes { if h.offset >= 0 && h.offset.to_u64() == at && h.limit > 0 { return .Some(h.clone()) } }
+    .None
+}
+
+/// The hash of the piece that begins at `at`; `.None` behind the end of the file.
+priv fn ContentPlace.hash(c: ContentPlace, at: u64) -> Option<bloodgram.tl.FileHash> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if hash_at(c.hashes, at) is .Some(h) { return .Some(h) }
+    hash_at(bloodgram.tl.Api.upload_get_cdn_file_hashes(bloodgram.tl.UploadGetCdnFileHashes { file_token: c.token.clone(), offset: at.to_i64() })?, at)
+}
+
+priv fn ContentPlace.check(c: ContentPlace, offset: u64, data: Vec<u8>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let at: u64 = 0
+    while at < data.len() {
+        let .Some(h) = c.hash(offset + at)? else { fail bloodgram.tl.ApiError.Network { detail: "no hash for a content server's part" } }
+        let end = std.num.min(at + h.limit.to_u64(), data.len())
+        bloodgram.mtproto.cdn_verify_part_hash(data[at..end], h.hash.data) catch { _ => fail bloodgram.tl.ApiError.Network { detail: "a content server sent a changed file" } }
+        at = end
+    }
+    // A short part is the end of the file, but only if Telegram's own server knows of nothing behind it.
+    if at < PART_SIZE && c.hash(offset + at)? is .Some(_) { fail bloodgram.tl.ApiError.Network { detail: "a content server cut the file short" } }
 }
 
 /// Fetches the file piece by piece, in order, and gives each piece to `take`. `take` answers
