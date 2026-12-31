@@ -1,0 +1,64 @@
+/// Pretend users, for testing a bot without Telegram.
+namespace bloodgram
+
+/// Someone who uses the bot in a test. What they do becomes an update for `Dispatcher.feed`:
+/// `d.feed(Actor {}.writes("/start"))`, `d.feed(ada.presses("vote:1"))`.
+pub struct Actor {
+    pub id: i64 = 5
+    pub name: str = "Ada"
+    pub username: Option<str> = .None
+    pub language: Option<str> = .None
+    /// Where they act; 0 is their private chat with the bot. Groups are negative, supergroups
+    /// begin with `-100`.
+    pub chat: i64 = 0
+    /// The Unix time of what they do.
+    pub now: i64 = 1_700_000_000
+}
+
+pub fn Actor.user(a: Actor) -> User { User { id: a.id, is_bot: false, first_name: a.name.clone(), username: a.username.clone(), language_code: a.language.clone() } }
+
+/// The chat they act in.
+pub fn Actor.place(a: Actor) -> Chat {
+    if a.chat == 0 || a.chat == a.id { return Chat { id: a.id, type: "private", first_name: .Some(a.name.clone()), username: a.username.clone() } }
+    Chat { id: a.chat, type: if a.chat < -1_000_000_000_000 { "supergroup" } else { "group" }, title: .Some("Test group") }
+}
+
+/// A message of theirs, to add a photo, a reply and the like before `message_update`.
+pub fn Actor.message(a: Actor, text: str) -> Message { Message { message_id: 1, from: .Some(a.user()), date: a.now, chat: a.place(), text: .Some(text.clone()) } }
+
+/// `m` arrives at the bot.
+pub fn message_update(move m: Message) -> Update { Update { update_id: 1, event: .Message(m) } }
+
+/// They send a text or a command.
+pub fn Actor.writes(a: Actor, text: str) -> Update { message_update(a.message(text)) }
+
+/// They change an earlier message to `text`.
+pub fn Actor.edits(a: Actor, text: str) -> Update {
+    let m = a.message(text)
+    m.edit_date = .Some(a.now)
+    Update { update_id: 1, event: .EditedMessage(m) }
+}
+
+/// They press the button with this callback data, under a message of the bot.
+pub fn Actor.presses(a: Actor, data: str) -> Update {
+    let under = Message { message_id: 2, from: .Some(User { id: 1, is_bot: true, first_name: "Bot" }), date: a.now, chat: a.place(), text: .Some("buttons") }
+    Update { update_id: 1, event: .CallbackQuery(CallbackQuery { id: "1", from: a.user(), chat_instance: "1", message: .Some(.Message(Ref.new(under))), data: .Some(data.clone()) }) }
+}
+
+/// They write `@your_bot query` in some chat.
+pub fn Actor.searches(a: Actor, query: str) -> Update { Update { update_id: 1, event: .InlineQuery(InlineQuery { id: "1", from: a.user(), query: query.clone(), offset: "" }) } }
+
+/// They are about to pay `amount` of `currency` for the invoice with this payload.
+pub fn Actor.checks_out(a: Actor, payload: str, currency: str, amount: i64) -> Update {
+    Update { update_id: 1, event: .PreCheckoutQuery(PreCheckoutQuery { id: "1", from: a.user(), currency: currency.clone(), total_amount: amount, invoice_payload: payload.clone() }) }
+}
+
+/// They come into the group `a.chat`.
+pub fn Actor.joins(a: Actor) -> Update { a.moves(.Left(ChatMemberLeft { user: a.user() }), .Member(ChatMemberMember { user: a.user() })) }
+
+/// They go out of the group `a.chat`.
+pub fn Actor.leaves(a: Actor) -> Update { a.moves(.Member(ChatMemberMember { user: a.user() }), .Left(ChatMemberLeft { user: a.user() })) }
+
+priv fn Actor.moves(a: Actor, move old: ChatMember, move new: ChatMember) -> Update {
+    Update { update_id: 1, event: .ChatMember(ChatMemberUpdated { chat: a.place(), from: a.user(), date: a.now, old_chat_member: old, new_chat_member: new }) }
+}

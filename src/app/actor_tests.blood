@@ -1,0 +1,67 @@
+namespace bloodgram
+
+priv layer ActorApp: App needs { Bot, Storage } {
+    fn routes() -> Vec<Route> {
+        [
+            Route.message("start", Filter.command("start")),
+            Route.callback("vote", Filter.callback("vote")),
+            Route.chat_member("in", Filter.joined()),
+            Route.chat_member("out", Filter.left()),
+            Route.inline_query("search", .Any),
+        ]
+    }
+
+    fn handle(mut ctx: Context) fails { BotError, StorageError, AppError, Skip } {}
+}
+
+test "what actors do reaches the right routes" {
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, ActorApp } {
+        let d = Dispatcher.new("my_bot", DispatchOptions {})?
+        let ada = Actor { chat: -1001234567890, username: .Some("ada") }
+        assert d.feed(ada.writes("/start"))
+        assert !d.feed(ada.writes("hello"))
+        assert !d.feed(ada.edits("/start"))
+        assert d.feed(ada.presses("vote:1"))
+        assert d.feed(ada.searches("cats"))
+        assert d.feed(ada.joins())
+        assert d.feed(ada.leaves())
+        assert !d.feed(ada.checks_out("order", "XTR", 5))
+    }
+}
+
+test "actors have a private chat unless told otherwise" {
+    assert Actor {}.place().type == "private"
+    assert Actor {}.place().id == 5
+    assert Actor { chat: -7 }.place().type == "group"
+    assert Actor { chat: -1001234567890 }.place().type == "supergroup"
+    // The updates are what Telegram could send: they survive the way through JSON.
+    let u = Actor {}.presses("a")
+    assert std.json.encode(std.json.decode<Update>(std.json.encode(u))?) == std.json.encode(u)
+}
+
+priv layer CountingApp: App needs { Bot, Storage } {
+    fn routes() -> Vec<Route> { [Route.message("any", .Any)] }
+
+    fn handle(mut ctx: Context) fails { BotError, StorageError, AppError, Skip } {
+        let seen = Storage.load("seen")? ?? ""
+        Storage.save("seen", .Some("$seen${ctx.text()}"))?
+    }
+}
+
+/// Sends the bot three messages and answers what it stored.
+priv fn play(name: str) -> str needs { App, Bot, Storage, Hooks } fails { AppError, StorageError } {
+    let d = Dispatcher.new("bot_$name", DispatchOptions {})?
+    for _ in 0..3 { let _ = d.feed(Actor {}.writes(name)) }
+    Storage.load("seen")? ?? ""
+}
+
+test "bots in one process keep their conversations apart" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        let seen = std.tasks.par_map(["a", "b", "c"], { name =>
+            provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, CountingApp } {
+                try { play(name)? } catch { AppError { .. } | StorageError { .. } => "failed" }
+            }
+        })
+        assert seen == ["aaa", "bbb", "ccc"]
+    } }
+}
