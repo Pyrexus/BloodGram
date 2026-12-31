@@ -1,0 +1,151 @@
+namespace bloodgram.mtproto
+
+fn cdn_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "cdn_part_iv replaces last 4 bytes with big-endian offset / 16" {
+    let base_iv = cdn_hx("00112233445566778899aabbdeadbeef")?
+
+    // Offset 0 replaces trailing 4 bytes (0xdeadbeef) with 0x00000000 (not added!).
+    let iv0 = cdn_part_iv(base_iv, 0u64)?
+    assert std.enc.hex_str(iv0) == "00112233445566778899aabb00000000"
+
+    // Offset 4096 (0x1000) -> block index 256 (0x00000100).
+    let iv4k = cdn_part_iv(base_iv, 4096u64)?
+    assert std.enc.hex_str(iv4k) == "00112233445566778899aabb00000100"
+
+    // Offset 1_048_576 (1 MiB) -> block index 65536 (0x00010000).
+    let iv1m = cdn_part_iv(base_iv, 1_048_576u64)?
+    assert std.enc.hex_str(iv1m) == "00112233445566778899aabb00010000"
+
+    // Large offset near u32::MAX * 16: block index 0x12345678.
+    let big_off: u64 = 0x12345678u64 * 16u64
+    let iv_big = cdn_part_iv(base_iv, big_off)?
+    assert std.enc.hex_str(iv_big) == "00112233445566778899aabb12345678"
+}
+
+test "cdn_decrypt_part matches NIST SP 800-38A AES-256-CTR known vectors" {
+    // NIST SP 800-38A F.5.5 AES-256-CTR key.
+    let key = cdn_hx("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")?
+    // Base IV with prefix matching F.5.5 (f0f1f2f3f4f5f6f7f8f9fafb) and arbitrary trailing bytes
+    // that cdn_part_iv must overwrite with (offset / 16).
+    let base_iv = cdn_hx("f0f1f2f3f4f5f6f7f8f9fafbffffffff")?
+    // In F.5.5 the counter starts at 0xfcfdfeff -> offset = 0xfcfdfeff * 16.
+    let f55_offset: u64 = 0xfcfdfeffu64 * 16u64
+    let pt = cdn_hx("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")?
+    let ct = cdn_hx("601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c52b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6")?
+
+    // Full 4-block known vector at f55_offset.
+    let got = cdn_decrypt_part(key, base_iv, f55_offset, ct)?
+    assert got == pt
+
+    // Also verify block 2 alone (offset = f55_offset + 32 -> counter 0xfcfdff01, crossing a byte carry).
+    let got_mid = cdn_decrypt_part(key, base_iv, f55_offset + 32u64, ct[32..64])?
+    assert got_mid == pt[32..64].to_vec()
+
+    // Verify SHA-256 hash of decrypted vector passes.
+    let expected_hash = std.crypto.sha256(pt)
+    cdn_verify_part_hash(got, expected_hash)?
+    let verified = cdn_decrypt_and_verify_part(key, base_iv, f55_offset, ct, expected_hash)?
+    assert verified == pt
+}
+
+test "cdn decrypts and verifies a part from the middle of a multi-part file" {
+    let key = cdn_hx("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")?
+    // Trailing 4 bytes are non-zero in the server's encryption_iv; per Telegram's spec they
+    // are replaced by offset / 16 (starting at 0 for offset 0).
+    let base_iv = cdn_hx("a1a2a3a4a5a6a7a8a9aaabac99887766")?
+
+    // Build a 12 KiB (3 x 4096-byte) synthetic file and encrypt from offset 0 with IV suffix 0.
+    let total_len: u64 = 12288u64
+    let plain_file: Vec<u8> = Vec.filled(total_len, 0u8)
+    for i in 0..total_len {
+        plain_file[i] = ((i * 37u64 + 13u64) & 0xFFu64).to_u8()
+    }
+
+    let iv0 = cdn_part_iv(base_iv, 0u64)?
+    let enc = Ctr.new(key, iv0)?
+    let cipher_file = enc.process(plain_file)
+
+    // Decrypt the middle 4096-byte part directly at offset = 4096 without decrypting prefix.
+    let part_offset: u64 = 4096u64
+    let part_len: u64 = 4096u64
+    let mid_cipher = cipher_file[part_offset..part_offset + part_len]
+    let mid_plain_expected = plain_file[part_offset..part_offset + part_len]
+    let mid_hash = std.crypto.sha256(mid_plain_expected)
+
+    let mid_plain = cdn_decrypt_and_verify_part(key, base_iv, part_offset, mid_cipher, mid_hash)?
+    assert mid_plain == mid_plain_expected.to_vec()
+
+    // Also test a non-block-multiple final tail slice starting at offset = 8192 (len 137 bytes).
+    let tail_offset: u64 = 8192u64
+    let tail_len: u64 = 137u64
+    let tail_cipher = cipher_file[tail_offset..tail_offset + tail_len]
+    let tail_expected = plain_file[tail_offset..tail_offset + tail_len]
+    let tail_hash = std.crypto.sha256(tail_expected)
+    let tail_plain = cdn_decrypt_and_verify_part(key, base_iv, tail_offset, tail_cipher, tail_hash)?
+    assert tail_plain == tail_expected.to_vec()
+}
+
+test "cdn rejects wrong hash, tampered ciphertext, and bad parameters" {
+    let key = Vec.filled(32u64, 0x22u8)
+    let base_iv = Vec.filled(16u64, 0x33u8)
+    let plain = std.bytes.of_str("telegram cdn payload verification test data")
+    let iv_mid = cdn_part_iv(base_iv, 4096u64)?
+    let enc = Ctr.new(key, iv_mid)?
+    let ct = enc.process(plain)
+    let good_hash = std.crypto.sha256(plain)
+
+    // Wrong hash rejected.
+    let bad_hash = good_hash
+    bad_hash[31] = bad_hash[31] ^ 0x01u8
+    let rejected_bad_hash = try {
+        let _ = cdn_decrypt_and_verify_part(key, base_iv, 4096u64, ct, bad_hash)?
+        false
+    } catch { CdnError.HashMismatch => true, _ => false }
+    assert rejected_bad_hash
+
+    // Single-bit ciphertext tampering rejected by hash check.
+    let tampered_ct = ct.clone()
+    tampered_ct[10] = tampered_ct[10] ^ 0x80u8
+    let rejected_tampered = try {
+        let _ = cdn_decrypt_and_verify_part(key, base_iv, 4096u64, tampered_ct, good_hash)?
+        false
+    } catch { CdnError.HashMismatch => true, _ => false }
+    assert rejected_tampered
+
+    // Unaligned offset rejected.
+    let rejected_unaligned = try {
+        let _ = cdn_decrypt_part(key, base_iv, 15u64, ct)?
+        false
+    } catch { CdnError.UnalignedOffset { offset } => offset == 15u64, _ => false }
+    assert rejected_unaligned
+
+    // Offset overflow (offset / 16 > u32::MAX) rejected.
+    let overflow_off: u64 = 0x1_0000_0000u64 * 16u64
+    let rejected_overflow = try {
+        let _ = cdn_part_iv(base_iv, overflow_off)?
+        false
+    } catch { CdnError.OffsetOverflow { offset } => offset == overflow_off, _ => false }
+    assert rejected_overflow
+
+    // Bad key length rejected.
+    let rejected_key = try {
+        let _ = cdn_decrypt_part(Vec.filled(16u64, 0u8), base_iv, 0u64, ct)?
+        false
+    } catch { CdnError.InvalidKeyLength { got } => got == 16u64, _ => false }
+    assert rejected_key
+
+    // Bad IV length rejected.
+    let rejected_iv = try {
+        let _ = cdn_part_iv(Vec.filled(12u64, 0u8), 0u64)?
+        false
+    } catch { CdnError.InvalidIvLength { got } => got == 12u64, _ => false }
+    assert rejected_iv
+
+    // Bad hash length rejected.
+    let rejected_hash_len = try {
+        cdn_verify_part_hash(plain, Vec.filled(16u64, 0u8))?
+        false
+    } catch { CdnError.InvalidHashLength { got } => got == 16u64, _ => false }
+    assert rejected_hash_len
+}

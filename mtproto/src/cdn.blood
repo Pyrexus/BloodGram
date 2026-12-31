@@ -1,0 +1,114 @@
+/// Pure MTProto CDN file-part decryption and SHA-256 hash verification.
+///
+/// Reference: https://core.telegram.org/cdn and TDLib `td/telegram/files/FileDownloader.cpp`.
+/// - Each file part at byte `offset` (a multiple of 16; 4096 in Telegram API requests) is
+///   decrypted with AES-256-CTR using `encryption_key` (32 bytes) and `encryption_iv` (16 bytes)
+///   with its last 4 bytes (`iv[12..16]`) replaced by `(offset / 16)` in big-endian `u32`.
+/// - Each decrypted part is checked against its expected 32-byte SHA-256 `FileHash` supplied
+///   by the master data center before the caller trusts or stores the bytes.
+namespace bloodgram.mtproto
+
+/// Errors returned by CDN decryption and hash verification functions.
+@derive(Copy, Eq, Show)
+pub enum CdnError {
+    /// AES-256 key was not 32 bytes long.
+    InvalidKeyLength { got: u64 },
+    /// AES-256-CTR IV was not 16 bytes long.
+    InvalidIvLength { got: u64 },
+    /// Part byte offset was not a multiple of the 16-byte AES block size.
+    UnalignedOffset { offset: u64 },
+    /// Block counter `offset / 16` did not fit in an unsigned 32-bit integer.
+    OffsetOverflow { offset: u64 },
+    /// Expected SHA-256 hash was not 32 bytes long.
+    InvalidHashLength { got: u64 },
+    /// Computed SHA-256 digest of the part did not match the expected hash from the master DC.
+    HashMismatch,
+    /// Underlying AES-256-CTR error.
+    Aes(AesError),
+}
+
+/// Derives the 16-byte AES-256-CTR IV for a CDN file part at byte `offset`.
+///
+/// Copies `base_iv` (must be 16 bytes) and replaces bytes `12..16` with `(offset / 16)`
+/// encoded as a big-endian `u32`. Rejects offsets not divisible by 16 or where `offset / 16`
+/// exceeds `u32` range.
+pub fn cdn_part_iv(base_iv: [u8], offset: u64) -> [u8; 16] fails { CdnError } {
+    if base_iv.len != 16u64 {
+        fail CdnError.InvalidIvLength { got: base_iv.len }
+    }
+    if (offset % 16u64) != 0u64 {
+        fail CdnError.UnalignedOffset { offset }
+    }
+    let block_index = offset / 16u64
+    if block_index > 0xFFFF_FFFFu64 {
+        fail CdnError.OffsetOverflow { offset }
+    }
+    let iv: [u8; 16] = [0u8; 16]
+    for i in 0..12 {
+        iv[i] = base_iv[i]
+    }
+    std.bytes.store_u32_be_slice(mut iv, 12u64, block_index.to_u32())
+    iv
+}
+
+/// Decrypts a CDN file part in place using AES-256-CTR at byte `offset`.
+///
+/// Replaces the last 4 bytes of `base_iv` with `(offset / 16)` in big-endian before running
+/// AES-256-CTR with `key` (32 bytes).
+pub fn cdn_decrypt_part_in_place(
+    key: [u8],
+    base_iv: [u8],
+    offset: u64,
+    mut data: [u8],
+) fails { CdnError } {
+    if key.len != 32u64 {
+        fail CdnError.InvalidKeyLength { got: key.len }
+    }
+    let iv = cdn_part_iv(base_iv, offset)?
+    let ctr = try { Ctr.new(key, iv)? } catch { e => fail CdnError.Aes(e) }
+    ctr.apply(mut data)
+}
+
+/// Decrypts a CDN file part using AES-256-CTR at byte `offset`, returning the plaintext bytes.
+pub fn cdn_decrypt_part(
+    key: [u8],
+    base_iv: [u8],
+    offset: u64,
+    ciphertext: [u8],
+) -> Vec<u8> fails { CdnError } {
+    let out = ciphertext.to_vec()
+    cdn_decrypt_part_in_place(key, base_iv, offset, mut out)?
+    out
+}
+
+/// Verifies `data` against its expected 32-byte SHA-256 `fileHash` from the master DC.
+///
+/// Uses a constant-time 32-byte comparison and fails with `CdnError.HashMismatch` if the
+/// digest does not match.
+pub fn cdn_verify_part_hash(data: [u8], expected_sha256: [u8]) fails { CdnError } {
+    if expected_sha256.len != 32u64 {
+        fail CdnError.InvalidHashLength { got: expected_sha256.len }
+    }
+    let actual = std.crypto.sha256(data)
+    let diff: u8 = 0u8
+    for i in 0..32 {
+        diff = diff | (actual[i] ^ expected_sha256[i])
+    }
+    if diff != 0u8 {
+        fail CdnError.HashMismatch
+    }
+}
+
+/// Decrypts a CDN file part at `offset` and verifies the decrypted bytes against
+/// `expected_sha256`, failing with `CdnError.HashMismatch` if tampered.
+pub fn cdn_decrypt_and_verify_part(
+    key: [u8],
+    base_iv: [u8],
+    offset: u64,
+    ciphertext: [u8],
+    expected_sha256: [u8],
+) -> Vec<u8> fails { CdnError } {
+    let plain = cdn_decrypt_part(key, base_iv, offset, ciphertext)?
+    cdn_verify_part_hash(plain, expected_sha256)?
+    plain
+}
