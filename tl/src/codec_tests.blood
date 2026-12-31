@@ -30,3 +30,21 @@ test "damaged data is refused" {
     // A vector that claims four billion items.
     assert refused<Vec<i32>>([0x15, 0xc4, 0xb5, 0x1c, 255, 255, 255, 255]) == "short"
 }
+
+test "errors carry a name and a number" {
+    let e = ApiError.Rpc { code: 420, message: "FLOOD_WAIT_30" }
+    assert e.name() == "FLOOD_WAIT" && e.wait_seconds() == .Some(30) && e.migrate_to() is .None
+    let m = ApiError.Rpc { code: 303, message: "USER_MIGRATE_4" }
+    assert m.migrate_to() == .Some(4) && m.wait_seconds() is .None
+    let plain = ApiError.Rpc { code: 400, message: "PEER_ID_INVALID" }
+    assert plain.name() == "PEER_ID_INVALID" && plain.value() is .None
+    assert ApiError.Rpc { code: 400, message: "_1" }.value() == .Some(1)
+    assert ApiError.Network { detail: "x" }.name() == ""
+}
+
+test "updates know their sequence" {
+    let m = Message.Empty { id: 1, peer_id: .Some(Peer.Channel { channel_id: 77 }) }
+    assert Update.NewChannelMessage { message: m, pts: 5, pts_count: 1 }.sequence() == Sequence.Channel { id: 77, pts: 5, count: 1 }
+    assert Update.DeleteMessages { messages: [1], pts: 9, pts_count: 1 }.sequence() == Sequence.Common { pts: 9, count: 1 }
+    assert Update.Config.sequence() == Sequence.Free
+}

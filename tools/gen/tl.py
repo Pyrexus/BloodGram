@@ -254,6 +254,35 @@ def tests(kind, cases):
     return o
 
 
+def update_sequences():
+    """Which event sequence each update belongs to, by its `pts` and `qts` fields."""
+    o = ["/// The event sequence an update belongs to, with its position after the update.",
+         "/// See [Working with Updates](https://core.telegram.org/api/updates).", "@derive(std.Eq, std.Show, Copy)",
+         "pub enum Sequence {", "    /// The update has no order.", "    Free,", "    /// Private chats and basic groups.", "    Common { pts: i32, count: i32 },",
+         "    /// Secret chats and some bot events.", "    Secondary { qts: i32 },", "    Channel { id: i64, pts: i32, count: i32 },", "}", "",
+         "pub fn Update.sequence(u: Update) -> Sequence {", "    match u {"]
+    for v, c in ENUMS["Update"]:
+        names = {n for n, _, flag in c.visible if not flag}
+        big = len(c.visible) > INLINE
+        get = (lambda n: "d." + n) if big else (lambda n: n)
+        if "qts" in names:
+            use, value = ["qts"], f"Sequence.Secondary {{ qts: {get('qts')} }}"
+        elif "pts" in names:
+            count = get("pts_count") if "pts_count" in names else "0"
+            use = ["pts"] + (["pts_count"] if "pts_count" in names else [])
+            if "Channel" in c.name:
+                own = "channel_id" in names
+                assert own or "message" in names, c.name
+                use.append("channel_id" if own else "message")
+                value = f"Sequence.Channel {{ id: {get('channel_id') if own else get('message') + '.channel_id()'}, pts: {get('pts')}, count: {count} }}"
+            else:
+                value = f"Sequence.Common {{ pts: {get('pts')}, count: {count} }}"
+        else:
+            continue
+        o.append(f"        .{v}(d) => {value}," if big else f"        .{v} {{ {', '.join(use)}{', ..' if len(use) < len(c.visible) else ''} }} => {value},")
+    return o + ["        _ => .Free,", "    }", "}"]
+
+
 def main():
     for i, part in enumerate(chunks(list(types.items()), 170)):
         o = []
@@ -270,6 +299,7 @@ def main():
             o += struct_of(n, c, f"Calls `{c.name}`; see `Api.{snake(c.name)}`.") + struct_codec(n, c, True)
             o += [f"/// Calls [{c.name}](https://core.telegram.org/method/{c.name}).", f"pub fn Api.{snake(c.name)}(req: {n}) -> {r} needs {{ Api }} fails {{ ApiError }} {{ api_call<{n}, {r}>(req)? }}", ""]
         write(f"gen_functions_{i + 1}.blood", o)
+    write("gen_updates.blood", update_sequences())
     write("gen_layer.blood", ["/// The TL layer of the generated types.", f"pub const LAYER: i32 = {LAYER}"])
     cases = [(pascal(t), c.name, sample_item(c, 0)) for t, cs in types.items() for c in cs]
     for i, part in enumerate(chunks(cases, 620)):

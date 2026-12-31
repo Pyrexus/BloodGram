@@ -1,0 +1,19 @@
+/// Small helpers on the generated types.
+namespace bloodgram.tl
+
+/// The channel a message is in, or 0.
+pub fn Message.channel_id(m: Message) -> i64 {
+    match m {
+        .Message(d) => d.peer_id.channel_id(),
+        .Service(d) => d.peer_id.channel_id(),
+        .Empty { peer_id, .. } => if peer_id is .Some(p) { p.channel_id() } else { 0 },
+    }
+}
+
+/// The channel this peer is, or 0.
+pub fn Peer.channel_id(p: Peer) -> i64 {
+    match p {
+        .Channel { channel_id } => channel_id,
+        _ => 0,
+    }
+}
