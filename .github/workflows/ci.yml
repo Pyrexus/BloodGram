@@ -11,7 +11,13 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  test:
+  blood:
+    # The tasks do not depend on each other, so they run side by side.
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [check, test-1, test-2, test-3]
+    name: ${{ matrix.task }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -20,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Generated code is up to date
+        if: matrix.task == 'check'
         run: |
           for g in tools/gen/bot_api.py tools/gen/tl.py; do if [ -f "$g" ]; then python3 "$g"; fi; done
           git diff --exit-code
@@ -32,5 +39,14 @@ jobs:
           echo "$BLOOD_SHA256  blood-$BLOOD_VERSION-linux-x86_64.tar.gz" | sha256sum -c
           tar xzf *.tar.gz
           echo "$PWD" >> "$GITHUB_PATH"
-      - run: blood check
-      - run: blood test
+      - name: blood check
+        if: matrix.task == 'check'
+        run: blood check
+      - name: blood test
+        if: matrix.task != 'check'
+        # Test files are dealt out over the test jobs; a test outside them would never run.
+        run: |
+          if git grep -lE '^test "' -- '*.blood' | grep -v '_tests\.blood$'; then echo "tests belong in *_tests.blood"; exit 1; fi
+          task=${{ matrix.task }}
+          files=$(git ls-files '*_tests.blood' | awk -v n="${task#test-}" 'NR % 3 == n % 3')
+          if [ -n "$files" ]; then echo "$files"; blood test $files; fi
