@@ -16,8 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [check, test-1, test-2, test-3, test-4, test-5]
+        task: [check, test-1, test-2, test-3, test-4, test-5, live]
     name: ${{ matrix.task }}
+    # `live` talks to Telegram's test servers, which may be down: its failure is shown but does not count.
+    continue-on-error: ${{ matrix.task == 'live' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -43,10 +45,15 @@ jobs:
         if: matrix.task == 'check'
         run: blood check
       - name: blood test
-        if: matrix.task != 'check'
+        if: startsWith(matrix.task, 'test-')
         # Test files are dealt out over the test jobs; a test outside them would never run.
         run: |
           if git grep -lE '^test "' -- '*.blood' | grep -v '_tests\.blood$'; then echo "tests belong in *_tests.blood"; exit 1; fi
           task=${{ matrix.task }}
           files=$(git ls-files '*_tests.blood' | awk -v n="${task#test-}" 'NR % 5 == n % 5')
-          if [ -n "$files" ]; then echo "$files"; blood test $files; fi
+          if [ -n "$files" ]; then echo "$files"; blood test --skip-tag live $files; fi
+      - name: blood test against Telegram's test servers
+        if: matrix.task == 'live'
+        run: |
+          files=$(git grep -l '^@tag("live")' -- '*_tests.blood' || true)
+          if [ -n "$files" ]; then blood test --tag live $files; else echo "no live tests yet"; fi
