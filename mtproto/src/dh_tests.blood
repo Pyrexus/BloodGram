@@ -1,0 +1,139 @@
+namespace bloodgram.mtproto
+
+fn dh_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+fn dh_test_random(seed: u8, nbytes: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(nbytes)
+    let ctr: u64 = 0
+    while out.len() < nbytes {
+        let h = std.crypto.Sha256.new()
+        h.update([seed, (ctr & 0xff).to_u8(), ((ctr >> 8) & 0xff).to_u8()])
+        let d = h.finish()
+        for b in d {
+            if out.len() < nbytes { out.push(b) }
+        }
+        ctr += 1
+    }
+    out
+}
+
+test "dh known-good 2048-bit prime shortcut and generator checks" {
+    let p = dh_hx(KNOWN_DH_PRIME_HEX)?
+    assert is_known_dh_prime(p)
+    // Telegram's known dh_prime shortcut needs no random bytes (empty slice allowed)
+    validate_dh_params(p, 3u32, [])?
+    validate_dh_params(p, 4u32, [])?
+
+    // Unsupported generators rejected
+    let r_g1 = try { validate_dh_params(p, 1u32, [])?; false } catch { DhError.UnsupportedGenerator { g } => g == 1u32, _ => false }
+    assert r_g1
+    let r_g8 = try { validate_dh_params(p, 8u32, [])?; false } catch { DhError.UnsupportedGenerator { g } => g == 8u32, _ => false }
+    assert r_g8
+
+    // Test bad p mod 4g for g = 2 (p mod 8 != 7): KNOWN_DH_PRIME ends in 0x5b (0x5b % 8 = 3 != 7)
+    let r_g2 = try { check_dh_generator(p, 2u32)?; false } catch { DhError.InvalidGenerator { g } => g == 2u32, _ => false }
+    assert r_g2
+
+    // Wrong bit length rejected (p[1] = 0x1c -> 5 bits + 254*8 = 2037 bits)
+    let short_p = p.view_of()[1..256].to_vec()
+    let r_bits = try { validate_dh_params(short_p, 3u32, [])?; false } catch { DhError.InvalidPrimeBits { got } => got == 2037, _ => false }
+    assert r_bits
+}
+
+test "dh generator quadratic residue rules for g=2,3,5,6,7" {
+    // 23: safe prime, 23%8=7 (g=2 ok), 23%3=2 (g=3 ok), 23%5=3 (g=5 bad), 23%24=23 (g=6 ok), 23%7=2 (g=7 bad)
+    let p23: [u8; 1] = [23u8]
+    check_dh_generator(p23, 2u32)?
+    check_dh_generator(p23, 3u32)?
+    check_dh_generator(p23, 4u32)?
+    check_dh_generator(p23, 6u32)?
+    let r5 = try { check_dh_generator(p23, 5u32)?; false } catch { DhError.InvalidGenerator { g } => g == 5u32, _ => false }
+    assert r5
+    let r7 = try { check_dh_generator(p23, 7u32)?; false } catch { DhError.InvalidGenerator { g } => g == 7u32, _ => false }
+    assert r7
+
+    // 59: safe prime, 59%5=4 (g=5 ok), 59%7=3 (g=7 ok), 59%8=3 (g=2 bad), 59%24=11 (g=6 bad)
+    let p59: [u8; 1] = [59u8]
+    check_dh_generator(p59, 5u32)?
+    check_dh_generator(p59, 7u32)?
+    let r2 = try { check_dh_generator(p59, 2u32)?; false } catch { DhError.InvalidGenerator { g } => g == 2u32, _ => false }
+    assert r2
+    let r6 = try { check_dh_generator(p59, 6u32)?; false } catch { DhError.InvalidGenerator { g } => g == 6u32, _ => false }
+    assert r6
+}
+
+test "dh miller-rabin random bases and safe prime check" {
+    let rnd = dh_test_random(0x42u8, 320)
+
+    // Reject insufficient random bytes (< 160)
+    let r_short = try { let _ = is_probable_prime([23u8], rnd.view_of()[0..159])?; false } catch { DhError.InsufficientRandomBytes { got, need } => got == 159 && need == 160, _ => false }
+    assert r_short
+
+    // Safe primes: 23, 59, 479 (0x01df), 2039 (0x07f7)
+    assert is_safe_prime([23u8], rnd)?
+    assert is_safe_prime([59u8], rnd)?
+    assert is_safe_prime([0x01u8, 0xdfu8], rnd)?
+    assert is_safe_prime([0x07u8, 0xf7u8], rnd)?
+
+    // Prime that is NOT a safe prime: 13 ((13-1)/2 = 6 composite), 65537 ((65537-1)/2 = 32768 composite)
+    assert is_probable_prime([13u8], rnd)?
+    assert !is_safe_prime([13u8], rnd)?
+    assert is_probable_prime([0x01u8, 0x00u8, 0x01u8], rnd)?
+    assert !is_safe_prime([0x01u8, 0x00u8, 0x01u8], rnd)?
+
+    // Carmichael numbers 561, 1729, and 64-bit strong pseudoprime to all 9 small primes (2..23):
+    // 3825123056546413051 = 0x351500e4f708f9fb = 149491 * 747451 * 34233211
+    assert !is_probable_prime([0x02u8, 0x31u8], rnd)?
+    assert !is_probable_prime([0x06u8, 0xc1u8], rnd)?
+    assert !is_safe_prime([0x02u8, 0x31u8], rnd)?
+    let spsp9 = dh_hx("351500e4f708f9fb")?
+    assert !is_probable_prime(spsp9, rnd)?
+
+    // Unknown 2048-bit candidate with insufficient random bytes is rejected
+    let other_p = dh_hx(KNOWN_DH_PRIME_HEX)?
+    other_p[255] = other_p[255] - 1u8
+    let r_need_rnd = try { validate_dh_params(other_p, 4u32, [])?; false } catch { DhError.InsufficientRandomBytes { .. } => true, _ => false }
+    assert r_need_rnd
+    let r_even = try { validate_dh_params(other_p, 4u32, rnd)?; false } catch { DhError.NotSafePrime => true, _ => false }
+    assert r_even
+}
+
+test "dh public value g_a/g_b range checks (2^{2048-64} bounds)" {
+    let p = dh_hx(KNOWN_DH_PRIME_HEX)?
+    // Official sample g_a from mtproto_samples-auth_key.html
+    let good_ga = dh_hx("8539db1e497692ee8bd112463f5f26699039792151be8b575aa56d8914edbaa242c2a8096ffab06211b36291fc4994cb0fdfd37389df8886f2c6b634c0d01b1c8ebd3e9be1f49b4a8bd33c3952ef1cec5e9425cd9c2136ca482a521f9acc86bea7d8e224f3d6d78a7f734961eed863ea52ec399c58ae94b733e4cb0afc728926fb2f457d4ab89576d8067489e323df8702dec6efa2eaf1d85548748d2dfa62925920563076f143d8ae852bcae61553371beda580febd952ac7c7c1afbb3f15934ce815716c6c362f9382be91dc6f964e97c1a308d63fc1e4dfb2b8395a3e7b9a996c2dd3086488eb281301beec1ecedd00296d76ac7ef7b786ea82f0fa7896db")?
+    check_dh_public(good_ga, p)?
+
+    // Reject 0, 1, and exact lower bound 2^{2048-64}
+    let lo_exact: Vec<u8> = Vec.filled(256, 0u8)
+    lo_exact[7] = 1u8
+    let r_zero = try { check_dh_public([0u8], p)?; false } catch { DhError.PublicValueOutOfRange => true, _ => false }
+    assert r_zero
+    let r_one = try { check_dh_public([1u8], p)?; false } catch { DhError.PublicValueOutOfRange => true, _ => false }
+    assert r_one
+    let r_lo = try { check_dh_public(lo_exact, p)?; false } catch { DhError.PublicValueOutOfRange => true, _ => false }
+    assert r_lo
+
+    // lo_exact + 1 is accepted
+    let lo_ok = lo_exact.clone()
+    lo_ok[255] = 1u8
+    check_dh_public(lo_ok, p)?
+
+    // Reject exact upper bound p - 2^{2048-64}, p - 1, and p
+    let hi_exact = sub_be(p, lo_exact)?
+    let r_hi = try { check_dh_public(hi_exact, p)?; false } catch { DhError.PublicValueOutOfRange => true, _ => false }
+    assert r_hi
+    let r_p = try { check_dh_public(p, p)?; false } catch { DhError.PublicValueOutOfRange => true, _ => false }
+    assert r_p
+
+    // hi_exact - 1 is accepted
+    let hi_ok = sub_be(hi_exact, [1u8])?
+    check_dh_public(hi_ok, p)?
+}
+
+@tag("slow")
+test "dh miller-rabin verifies Telegram 2048-bit known safe prime" {
+    let p = dh_hx(KNOWN_DH_PRIME_HEX)?
+    let rnd = dh_test_random(0x99u8, 320)
+    assert is_safe_prime(p, rnd)?
+}

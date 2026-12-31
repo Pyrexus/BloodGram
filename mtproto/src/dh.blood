@@ -1,0 +1,227 @@
+namespace bloodgram.mtproto
+
+/// Errors returned by Diffie-Hellman parameter and public value validation.
+@derive(Copy, Eq, Show)
+pub enum DhError {
+    /// `dh_prime` does not have bit length 2048 (`2^2047 < p < 2^2048`).
+    InvalidPrimeBits { got: u64 },
+    /// Generator `g` is not in Telegram's allowed set `{2, 3, 4, 5, 6, 7}`.
+    UnsupportedGenerator { g: u32 },
+    /// Generator `g` fails the quadratic-residue `p mod 4g` condition for `dh_prime`.
+    InvalidGenerator { g: u32 },
+    /// `dh_prime` is not a safe prime (`p` and `(p - 1) / 2` must both be prime).
+    NotSafePrime,
+    /// `g_a` or `g_b` is outside the required safe range `(2^{2048-64}, dh_prime - 2^{2048-64})`.
+    PublicValueOutOfRange,
+    /// Caller supplied fewer than `DH_MR_MIN_RANDOM_BYTES` (160) random bytes for Miller-Rabin bases.
+    InsufficientRandomBytes { got: u64, need: u64 },
+    /// Underlying bignum error.
+    Bignum(BignumError),
+}
+
+/// Minimum number of random Miller-Rabin rounds (20 rounds -> false positive rate `< 4^-20 < 10^-12`).
+pub const DH_MR_MIN_ROUNDS: u64 = 20
+
+/// Minimum random byte length required for Miller-Rabin primality testing (20 bases * 8 bytes).
+pub const DH_MR_MIN_RANDOM_BYTES: u64 = 160
+
+/// Telegram's current known-good 2048-bit safe prime from `mtproto_security_guidelines.html`.
+pub const KNOWN_DH_PRIME_HEX: str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"
+
+priv const SMALL_PRIMES: [u64; 54] = [
+    2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
+    67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151,
+    157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
+]
+
+/// Returns `true` if `p` equals Telegram's known-good 2048-bit safe prime (ignoring leading zeros).
+pub fn is_known_dh_prime(p: [u8]) -> bool {
+    let known = try { std.enc.hex_decode_vec(KNOWN_DH_PRIME_HEX)? } catch { _ => return false }
+    cmp_be(p, known) == std.Ordering.Equal
+}
+
+/// Checks the `p mod 4g` quadratic-residue condition for `g` in `{2, 3, 4, 5, 6, 7}` per
+/// `mtproto_security_guidelines.html`.
+pub fn check_dh_generator(p: [u8], g: u32) fails { DhError } {
+    if g < 2u32 || g > 7u32 { fail DhError.UnsupportedGenerator { g } }
+    let ok = match g {
+        2u32 => {
+            let r = try { mod_u64_be(p, 8u64)? } catch { e => fail DhError.Bignum(e) }
+            r == 7u64
+        },
+        3u32 => {
+            let r = try { mod_u64_be(p, 3u64)? } catch { e => fail DhError.Bignum(e) }
+            r == 2u64
+        },
+        4u32 => true,
+        5u32 => {
+            let r = try { mod_u64_be(p, 5u64)? } catch { e => fail DhError.Bignum(e) }
+            r == 1u64 || r == 4u64
+        },
+        6u32 => {
+            let r = try { mod_u64_be(p, 24u64)? } catch { e => fail DhError.Bignum(e) }
+            r == 19u64 || r == 23u64
+        },
+        7u32 => {
+            let r = try { mod_u64_be(p, 7u64)? } catch { e => fail DhError.Bignum(e) }
+            r == 3u64 || r == 5u64 || r == 6u64
+        },
+        _ => false,
+    }
+    if !ok { fail DhError.InvalidGenerator { g } }
+}
+
+priv fn u64_to_be_bytes(v: u64) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    std.bytes.store_u64_be_slice(mut out, 0, v)
+    out
+}
+
+priv fn be_to_u64_small(b: [u8]) -> u64 {
+    let v: u64 = 0u64
+    for x in b {
+        v = (v << 8) | x.to_u64()
+    }
+    v
+}
+
+priv fn derive_q_random(random: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(DH_MR_MIN_RANDOM_BYTES)
+    for ctr in 0..5 {
+        let h = std.crypto.Sha256.new()
+        h.update(std.bytes.of_str("mtproto-dh-safe-prime-q"))
+        h.update([ctr.to_u8()])
+        h.update(random)
+        let d = h.finish()
+        out.push_bytes(d)
+    }
+    out
+}
+
+/// Runs small-prime trial division followed by Miller-Rabin primality testing using at least 20
+/// random 64-bit bases derived from `random` (reduced into `2..=n-2`).
+/// Fails with `DhError.InsufficientRandomBytes` if `random.len() < DH_MR_MIN_RANDOM_BYTES` (160).
+pub fn is_probable_prime(n: [u8], random: [u8]) -> bool fails { DhError } {
+    if random.len() < DH_MR_MIN_RANDOM_BYTES {
+        fail DhError.InsufficientRandomBytes { got: random.len(), need: DH_MR_MIN_RANDOM_BYTES }
+    }
+    let bits = bit_len_be(n)
+    if bits < 2 { return false }
+    let two = u64_to_be_bytes(2u64)
+    if cmp_be(n, two) == std.Ordering.Equal { return true }
+    if (n[n.len() - 1] & 1u8) == 0u8 { return false }
+
+    for sp in SMALL_PRIMES {
+        let sp_be = u64_to_be_bytes(sp)
+        let ord = cmp_be(n, sp_be)
+        if ord == std.Ordering.Equal { return true }
+        if ord == std.Ordering.Less { break }
+        let rem = try { mod_u64_be(n, sp)? } catch { _ => return false }
+        if rem == 0u64 { return false }
+    }
+
+    let one: [u8; 1] = [1u8]
+    let three: [u8; 1] = [3u8]
+    let n_minus_1 = try { sub_be(n, one)? } catch { _ => return false }
+    let n_minus_3 = try { sub_be(n, three)? } catch { _ => return false }
+    let s = ctz_be(n_minus_1)
+    if s == 0 { return false }
+    let d = n_minus_1.clone()
+    for _ in 0..s {
+        d = shr1_be(d)
+    }
+
+    let max_u64: [u8; 8] = [0xffu8; 8]
+    let big_n = cmp_be(n_minus_3, max_u64) == std.Ordering.Greater
+    let span: u64 = if big_n { 0u64 } else { be_to_u64_small(n_minus_3) }
+    if !big_n && span == 0u64 { return false }
+
+    let rounds = random.len() / 8
+    for r_idx in 0..rounds {
+        let r = std.bytes.load_u64_be(random, r_idx * 8)
+        let a_be: Vec<u8> = if big_n {
+            // n >= 2^64 + 3, so r + 2 is always in 2..=n-2
+            add_be(u64_to_be_bytes(r), [2u8])
+        } else {
+            // 2 + (r % (n - 3)) is in 2..=n-2 and never overflows u64 (n is odd, so span <= u64::MAX - 1)
+            u64_to_be_bytes(2u64 + (r % span)).to_vec()
+        }
+        let x = try { modexp(a_be, d, n)? } catch { _ => return false }
+        if cmp_be(x, one) == std.Ordering.Equal || cmp_be(x, n_minus_1) == std.Ordering.Equal {
+            continue
+        }
+        let witness_composite = true
+        for _ in 1..s {
+            let two_exp: [u8; 1] = [2u8]
+            x = try { modexp(x, two_exp, n)? } catch { _ => return false }
+            if cmp_be(x, n_minus_1) == std.Ordering.Equal {
+                witness_composite = false
+                break
+            }
+            if cmp_be(x, one) == std.Ordering.Equal {
+                return false
+            }
+        }
+        if witness_composite { return false }
+    }
+    true
+}
+
+/// Returns `true` if `p` is a safe prime (both `p` and `(p - 1) / 2` pass trial division and
+/// random-base Miller-Rabin). Requires at least `DH_MR_MIN_RANDOM_BYTES` (160) random bytes;
+/// when 320+ bytes are supplied, disjoint halves are used for `p` and `(p - 1) / 2`.
+pub fn is_safe_prime(p: [u8], random: [u8]) -> bool fails { DhError } {
+    if random.len() < DH_MR_MIN_RANDOM_BYTES {
+        fail DhError.InsufficientRandomBytes { got: random.len(), need: DH_MR_MIN_RANDOM_BYTES }
+    }
+    if bit_len_be(p) < 3 { return false }
+    if (p[p.len() - 1] & 1u8) == 0u8 { return false }
+    let q = shr1_be(p)
+    // Fast trial division on q before running Miller-Rabin on p
+    for sp in SMALL_PRIMES {
+        let sp_be = u64_to_be_bytes(sp)
+        let ord = cmp_be(q, sp_be)
+        if ord == std.Ordering.Equal { break }
+        if ord == std.Ordering.Less { break }
+        let rem = try { mod_u64_be(q, sp)? } catch { _ => return false }
+        if rem == 0u64 { return false }
+    }
+    if random.len() >= 2 * DH_MR_MIN_RANDOM_BYTES {
+        let half = (random.len() / 16) * 8
+        if !is_probable_prime(p, random[0..half])? { return false }
+        return is_probable_prime(q, random[half..random.len()])?
+    }
+    if !is_probable_prime(p, random)? { return false }
+    let q_rand = derive_q_random(random)
+    is_probable_prime(q, q_rand)?
+}
+
+/// Validates MTProto Diffie-Hellman parameters `(p, g)` per `mtproto_security_guidelines.html`:
+/// - `2^2047 < p < 2^2048` (2048-bit prime)
+/// - `g` in `{2..=7}` satisfying the `p mod 4g` condition
+/// - `p` is either Telegram's known-good safe prime (needs no random bytes) or passes random-base
+///   safe-prime Miller-Rabin checks using `random` (>= 160 bytes).
+pub fn validate_dh_params(p: [u8], g: u32, random: [u8]) fails { DhError } {
+    let bits = bit_len_be(p)
+    if bits != 2048 { fail DhError.InvalidPrimeBits { got: bits } }
+    check_dh_generator(p, g)?
+    if is_known_dh_prime(p) { return }
+    if !is_safe_prime(p, random)? { fail DhError.NotSafePrime }
+}
+
+/// Validates a Diffie-Hellman public value (`g_a` or `g_b`) against 2048-bit `dh_prime`:
+/// checks `2^{2048-64} < val < dh_prime - 2^{2048-64}` (which also implies `1 < val < dh_prime - 1`).
+pub fn check_dh_public(val: [u8], p: [u8]) fails { DhError } {
+    let bits = bit_len_be(p)
+    if bits != 2048 { fail DhError.InvalidPrimeBits { got: bits } }
+    // 2^(2048 - 64) = 2^1984 = 1 at byte index 7 of a 256-byte big-endian integer.
+    let lo_bound: [u8; 256] = [0u8; 256]
+    lo_bound[7] = 1u8
+    let hi_bound = try { sub_be(p, lo_bound)? } catch { e => fail DhError.Bignum(e) }
+    if cmp_be(val, lo_bound) != std.Ordering.Greater {
+        fail DhError.PublicValueOutOfRange
+    }
+    if cmp_be(val, hi_bound) != std.Ordering.Less {
+        fail DhError.PublicValueOutOfRange
+    }
+}
