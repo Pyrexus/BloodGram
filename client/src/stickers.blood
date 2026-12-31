@@ -1,0 +1,93 @@
+/// Stickers, custom emoji and their sets.
+namespace bloodgram.client
+
+/// A set by the last part of its `t.me/addstickers/..` link.
+priv fn set_named(name: str) -> bloodgram.tl.InputStickerSet { .ShortName { short_name: name.clone() } }
+
+pub fn Client.get_sticker_set(name: str) -> bloodgram.tl.MessagesStickerSet needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_get_sticker_set(bloodgram.tl.MessagesGetStickerSet { stickerset: set_named(name), hash: 0 })? }
+
+pub fn Client.get_recent_stickers() -> Vec<bloodgram.tl.Document> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if bloodgram.tl.Api.messages_get_recent_stickers(bloodgram.tl.MessagesGetRecentStickers { hash: 0 })? is .RecentStickers { stickers, .. } { stickers.clone() } else { [] }
+}
+
+pub fn Client.get_favorite_stickers() -> Vec<bloodgram.tl.Document> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if bloodgram.tl.Api.messages_get_faved_stickers(bloodgram.tl.MessagesGetFavedStickers { hash: 0 })? is .FavedStickers { stickers, .. } { stickers.clone() } else { [] }
+}
+
+pub fn Client.add_favorite_sticker(sticker: bloodgram.tl.InputDocument) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_fave_sticker(bloodgram.tl.MessagesFaveSticker { id: sticker.clone(), unfave: false })? }
+
+pub fn Client.remove_favorite_sticker(sticker: bloodgram.tl.InputDocument) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_fave_sticker(bloodgram.tl.MessagesFaveSticker { id: sticker.clone(), unfave: true })? }
+
+pub fn Client.add_recent_sticker(sticker: bloodgram.tl.InputDocument) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_save_recent_sticker(bloodgram.tl.MessagesSaveRecentSticker { id: sticker.clone(), unsave: false })? }
+
+pub fn Client.remove_recent_sticker(sticker: bloodgram.tl.InputDocument) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_save_recent_sticker(bloodgram.tl.MessagesSaveRecentSticker { id: sticker.clone(), unsave: true })? }
+
+pub fn Client.clear_recent_stickers() needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_clear_recent_stickers(bloodgram.tl.MessagesClearRecentStickers {})? }
+
+pub fn Client.search_sticker_sets(text: str) -> Vec<bloodgram.tl.StickerSetCovered> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if bloodgram.tl.Api.messages_search_sticker_sets(bloodgram.tl.MessagesSearchStickerSets { q: text.clone(), hash: 0 })? is .FoundStickerSets { sets, .. } { sets.clone() } else { [] }
+}
+
+/// Stickers that fit words or an emoji; with `emoji_only`, custom emoji.
+pub fn Client.search_stickers(text: str = "", emoji: str = "", emoji_only: bool = false, offset: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.Document> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if bloodgram.tl.Api.messages_search_stickers(bloodgram.tl.MessagesSearchStickers { emojis: emoji_only, q: text.clone(), emoticon: emoji.clone(), lang_code: [], offset, limit, hash: 0 })? is .FoundStickers { stickers, .. } { stickers.clone() } else { [] }
+}
+
+pub fn Client.get_custom_emoji_stickers(ids: Vec<i64>) -> Vec<bloodgram.tl.Document> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_get_custom_emoji_documents(bloodgram.tl.MessagesGetCustomEmojiDocuments { document_id: ids.clone() })? }
+
+/// The sets that the account created.
+pub fn Client.get_owned_sticker_sets(after: i64 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.StickerSetCovered> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_get_my_stickers(bloodgram.tl.MessagesGetMyStickers { offset_id: after, limit })?.sets }
+
+pub fn Client.reorder_installed_sticker_sets(ids: Vec<i64>, emoji: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_reorder_sticker_sets(bloodgram.tl.MessagesReorderStickerSets { emojis: emoji, order: ids.clone() })? }
+
+/// Sends a sticker's file, to be used in a set.
+pub fn Client.upload_sticker_file(file: Source) -> bloodgram.tl.InputDocument needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, TransferError } {
+    let media = build_media(file, .Sticker, FileInfo {})?
+    let stored = bloodgram.tl.Api.messages_upload_media(bloodgram.tl.MessagesUploadMedia { peer: .Me, media })?
+    if resend_media(stored) is .Some(.Document { id, .. }) { id.clone() } else { fail bloodgram.tl.ApiError.Network { detail: "Telegram did not store the sticker" } }
+}
+
+/// Creates a set. A bot does it for a user and has to name them. The short name of a bot's set ends in `_by_<bot>`.
+pub fn Client.create_new_sticker_set(short_name: str, title: str, stickers: Vec<bloodgram.tl.InputStickerSetItem>, owner: Who = .Me, emoji: bool = false) -> bloodgram.tl.MessagesStickerSet needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.stickers_create_sticker_set(bloodgram.tl.StickersCreateStickerSet { emojis: emoji, user_id: Client.input_user(owner)?, title: title.clone(), short_name: short_name.clone(), stickers: stickers.clone() })?
+}
+
+pub fn Client.add_sticker_to_set(set: str, sticker: bloodgram.tl.InputStickerSetItem) -> bloodgram.tl.MessagesStickerSet needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.stickers_add_sticker_to_set(bloodgram.tl.StickersAddStickerToSet { stickerset: set_named(set), sticker: sticker.clone() })? }
+
+pub fn Client.delete_sticker_from_set(sticker: bloodgram.tl.InputDocument) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_remove_sticker_from_set(bloodgram.tl.StickersRemoveStickerFromSet { sticker: sticker.clone() })? }
+
+pub fn Client.replace_sticker_in_set(old: bloodgram.tl.InputDocument, new: bloodgram.tl.InputStickerSetItem) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_replace_sticker(bloodgram.tl.StickersReplaceSticker { sticker: old.clone(), new_sticker: new.clone() })? }
+
+/// Moves a sticker within its set; 0 is the first place.
+pub fn Client.set_sticker_position_in_set(sticker: bloodgram.tl.InputDocument, position: i32) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_change_sticker_position(bloodgram.tl.StickersChangeStickerPosition { sticker: sticker.clone(), position })? }
+
+/// The emoji a sticker stands for, all in one text.
+pub fn Client.set_sticker_emoji_list(sticker: bloodgram.tl.InputDocument, emoji: str) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_change_sticker(bloodgram.tl.StickersChangeSticker { sticker: sticker.clone(), emoji: .Some(emoji.clone()) })? }
+
+/// Words to find a sticker by.
+pub fn Client.set_sticker_keywords(sticker: bloodgram.tl.InputDocument, words: Vec<str>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let line = ""
+    for w in words {
+        if !line.is_empty() { line.push(",") }
+        line.push(w)
+    }
+    let _ = bloodgram.tl.Api.stickers_change_sticker(bloodgram.tl.StickersChangeSticker { sticker: sticker.clone(), keywords: .Some(line) })?
+}
+
+/// Where on a face a mask belongs.
+pub fn Client.set_sticker_mask_position(sticker: bloodgram.tl.InputDocument, place: bloodgram.tl.MaskCoords) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_change_sticker(bloodgram.tl.StickersChangeSticker { sticker: sticker.clone(), mask_coords: .Some(place.clone()) })? }
+
+/// `.None` goes back to the first sticker.
+pub fn Client.set_sticker_set_thumbnail(set: str, thumbnail: Option<bloodgram.tl.InputDocument>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_set_sticker_set_thumb(bloodgram.tl.StickersSetStickerSetThumb { stickerset: set_named(set), thumb: thumbnail.clone() })? }
+
+pub fn Client.set_custom_emoji_sticker_set_thumbnail(set: str, emoji: Option<i64>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_set_sticker_set_thumb(bloodgram.tl.StickersSetStickerSetThumb { stickerset: set_named(set), thumb_document_id: emoji })? }
+
+pub fn Client.set_sticker_set_title(set: str, title: str) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_rename_sticker_set(bloodgram.tl.StickersRenameStickerSet { stickerset: set_named(set), title: title.clone() })? }
+
+pub fn Client.delete_sticker_set(set: str) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.stickers_delete_sticker_set(bloodgram.tl.StickersDeleteStickerSet { stickerset: set_named(set) })? }
+
+/// A free short name that fits a title.
+pub fn Client.get_suggested_sticker_set_name(title: str) -> str needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.stickers_suggest_short_name(bloodgram.tl.StickersSuggestShortName { title: title.clone() })?.short_name }
+
+/// Adds a video without sound to the saved GIFs, or takes it out.
+pub fn Client.add_to_gifs(file: bloodgram.tl.InputDocument, remove: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_save_gif(bloodgram.tl.MessagesSaveGif { id: file.clone(), unsave: remove })? }
