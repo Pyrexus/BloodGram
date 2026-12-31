@@ -1,23 +1,44 @@
 # BloodGram
 
-A Telegram library for the [Blood](https://github.com/anomalyco/blood) language. Typed, with no hidden state, and tested against a mock Telegram.
+[![CI](https://github.com/Pyrexus/BloodGram/actions/workflows/ci.yml/badge.svg)](https://github.com/Pyrexus/BloodGram/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Pyrexus/BloodGram)](https://github.com/Pyrexus/BloodGram/releases)
+[![Bot API](https://img.shields.io/badge/Bot%20API-10.5-26A5E4?logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
+[![Blood](https://img.shields.io/badge/Blood-0.0.28-B00020)](https://github.com/anomalyco/blood)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-> **Status: 0.1.0, the first release** ([changes](CHANGELOG.md)). With the real Telegram a bot was tried over the Bot API and over MTProto: login, file IDs, uploads, downloads. No user account has logged in yet. Everything else is tested against scripted answers. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
+A complete Telegram library for the [Blood](https://github.com/anomalyco/blood) language: a bot framework on the Bot API, and an MTProto client for bots and user accounts.
 
-| Part | State |
-|---|---|
-| Bot API 10.5: 194 methods, 426 types, uploads, downloads, typed errors | built |
-| Routes, filters, conversations, hooks, long polling, webhooks | built |
-| Formatting, keyboards, deep links, albums, Mini App and login checks, translations | built |
-| MTProto client: user accounts, updates, files | built |
+[Installation](docs/install.md) · [Bot guide](docs/guide.md) · [Client guide](docs/client.md) · [Examples](examples/src) · [Changelog](CHANGELOG.md)
 
-[docs/parity.md](docs/parity.md) lists every feature and its state.
+## Features
 
-## A bot
+**Bot framework**
+
+- All 194 methods and 426 types of Bot API 10.5, with typed errors
+- Routes and composable filters, multi-step conversations, hooks
+- Long polling and webhooks
+- Conversation storage in memory, files, SQLite, Redis or PostgreSQL
+- HTML and MarkdownV2, keyboards, albums, deep links, Mini App validation, translations
+- Rate limiting and automatic retries
+
+**MTProto client**
+
+- Login by phone code, two-step password, QR code or bot token
+- Every function of API layer 238, with short forms for common tasks
+- Updates with recovery of missed ones
+- Parallel uploads and downloads
+- SOCKS4, SOCKS5, HTTP and MTProxy
+
+**Testing**
+
+- `Bot.Mock` answers requests from a script
+- `Bot.World` simulates chats, messages, buttons and group members, without a network
+
+## Quick start
+
+Add BloodGram to your project as described in [Installation](docs/install.md), then write a bot:
 
 ```blood
-namespace my.bot
-
 layer Echo: bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
     fn routes() -> Vec<bloodgram.Route> {
         [
@@ -34,34 +55,81 @@ layer Echo: bloodgram.App needs { bloodgram.Bot, bloodgram.Storage } {
         }
     }
 }
+
+pub fn main() fails { bloodgram.BotError, bloodgram.AppError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let config = bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")
+        provide { bloodgram.Bot.Live(config), bloodgram.Storage.Memory, bloodgram.Hooks.None, Echo } {
+            bloodgram.run_polling()?
+        }
+    }
+}
 ```
 
-The whole program, with its `main`, is [examples/src/echo.blood](examples/src/echo.blood). **[Writing a bot](docs/guide.md)** explains the rest. More examples:
-
-- [survey](examples/src/survey.blood): a conversation in steps that survives a restart
-- [menu](examples/src/menu.blood): buttons, formatting, default settings, and staying within Telegram's limits
-- [parts](examples/src/parts.blood): a larger bot in parts, with a test
-- [many](examples/src/many.blood): several bots in one process
-
-For user accounts read **[Using an account](docs/client.md)**; its examples are [account](examples/src/account.blood), [note](examples/src/note.blood) and [accounts](examples/src/accounts.blood).
-
-To use BloodGram in a project of your own, see **[Installing BloodGram](docs/install.md)**. To run an example from this repository with Blood 0.0.28:
+To try it from a clone of this repository, with a token from [@BotFather](https://t.me/BotFather):
 
 ```sh
-BOT_TOKEN=... blood run examples.echo.main
+BOT_TOKEN=<token> blood run examples.echo.main
 ```
 
-## How it fits together
+### User accounts
 
-- **Your bot is one layer** of the `App` service. `routes()` says which updates you want; `handle` gets each one with the name of its route.
-- **Services are swapped, not configured.** `Bot.Live` talks to Telegram and `Bot.Mock` answers from a script, so handlers are tested without a network. In `Bot.World`, a simulated Telegram, pretend users write and press buttons: `d.feed(World.says(ada, "/start"))`. `Storage.Memory` and `Storage.File` keep conversations; the packages in [storage](storage) do so in SQLite, Redis and PostgreSQL.
-- **Extra behaviour is a layer around the bot**: `Bot.Throttle` keeps to the message limits, `Bot.Retry` waits when Telegram asks for it, `Bot.Defaults` sets the parse mode and more.
-- **Updates of one conversation run in order**; different conversations run at the same time.
+The client is built the same way. This account answers its own `.ping`:
+
+```blood
+layer Ping: bloodgram.client.ClientApp needs { bloodgram.client.Client, bloodgram.tl.Api, std.sys.Random } {
+    fn routes() -> Vec<bloodgram.client.ClientRoute> { [bloodgram.client.ClientRoute.message("ping", bloodgram.client.ClientFilter.commands(["ping"], ".").and(.Outgoing))] }
+
+    fn handle(mut ctx: bloodgram.client.ClientContext) fails { bloodgram.tl.ApiError, bloodgram.client.PeerError, bloodgram.client.TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip } {
+        let _ = ctx.answer("pong")?
+    }
+}
+```
+
+The [client guide](docs/client.md) covers login, sessions and proxies. You need an `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
+
+### Testing a bot
+
+```blood
+test "the bot answers the owner in the simulated Telegram" {
+    provide { bloodgram.Bot.World("my_bot"), bloodgram.Storage.Memory, std.sys.Stdio.Null, bloodgram.Hooks.None, Parts(7) } {
+        let d = bloodgram.Dispatcher.new("my_bot", bloodgram.DispatchOptions {})?
+        let owner = bloodgram.Actor { id: 7 }
+        assert d.feed(bloodgram.World.says(owner, "/ping"))
+        let seen = bloodgram.World.messages(7)
+        assert seen.len() == 2
+        assert seen[1].text == .Some("pong")
+    }
+}
+```
+
+## Packages
+
+Use only what you need; a bot does not compile the MTProto code.
+
+| Package | Folder | Purpose |
+|---|---|---|
+| `bloodgram` | [bot](bot) | Bot API and framework |
+| `bloodgram.client` | [client](client) | MTProto client |
+| `bloodgram.mtproto` | [mtproto](mtproto) | Encryption, transports and connections |
+| `bloodgram.tl` | [tl](tl) | Generated types and functions of Telegram's API |
+| `bloodgram.sqlite`, `bloodgram.redis`, `bloodgram.postgres` | [storage](storage) | Storage backends |
+
+## Status
+
+BloodGram is at 0.1.0, and its API may still change. Every change runs the full test suite. Bot login, file IDs, uploads and downloads were also verified against the real Telegram; user account login has only been tested against scripted servers.
+
+Blood is a pre-alpha language and the cryptography here is unaudited. Do not use BloodGram with an account you cannot afford to lose. Calls and secret chats are not supported.
 
 ## Development
 
-`blood check` and `blood test` cover all packages. The Bot API and TL types are generated by the scripts in [tools/gen](tools/gen) from [schema](schema). Plans, decisions and the work log are in [docs](docs).
+```sh
+blood check
+blood test --skip-tag live --skip-tag database --skip-tag real
+```
 
-## Licence
+The skipped tests need Telegram's servers, databases or a bot token; CI covers them. The API types are generated from [schema](schema) by the scripts in [tools/gen](tools/gen). [Architecture](docs/architecture.md) describes how the packages fit together. Bug reports and pull requests are welcome.
 
-[MIT](LICENSE). `schema/telegram_api.tl` comes from [TDLib](https://github.com/tdlib/td), under the Boost Software License 1.0.
+## License
+
+[MIT](LICENSE). `schema/telegram_api.tl` comes from [TDLib](https://github.com/tdlib/td) under the [Boost Software License 1.0](schema/telegram_api.LICENSE.txt).
