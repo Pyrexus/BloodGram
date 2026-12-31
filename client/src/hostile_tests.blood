@@ -1,0 +1,60 @@
+/// What comes from the server, from disk or from a user may be damaged. Reading it must end in a
+/// value or a failure, never in a trap.
+namespace bloodgram.client
+
+/// A small generator with a fixed start, so that a failure can be repeated.
+priv struct Dice { at: u64 }
+
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.at = d.at ^ (d.at << 13)
+    d.at = d.at ^ (d.at >> 7)
+    d.at = d.at ^ (d.at << 17)
+    d.at
+}
+
+priv fn Dice.bytes(mut d: Dice, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..d.next() % (max + 1) { out.push(((d.next() >> 24) & 0xff).to_u8()) }
+    out
+}
+
+/// `good` with up to four bytes changed, and sometimes cut short.
+priv fn Dice.spoil(mut d: Dice, good: [u8]) -> Vec<u8> {
+    let out = good.to_vec()
+    if out.len() == 0 { return out }
+    for _ in 0..d.next() % 4 + 1 {
+        let i = d.next() % out.len()
+        // Extreme values find more than random ones.
+        out[i] = match d.next() % 4 { 0 => 0xff, 1 => 0, 2 => 0x7f, _ => ((d.next() >> 24) & 0xff).to_u8() }
+    }
+    if d.next() % 3 == 0 { out[0..d.next() % out.len()].to_vec() } else { out }
+}
+
+test "hostile: updates survive damage" {
+    let d = Dice { at: 0x9e3779b97f4a7c15 }
+    let m: bloodgram.tl.Message = .Message(bloodgram.tl.MessageData { id: 2, peer_id: .User { user_id: 5 }, date: 1, message: "some text", entities: .Some([.Bold { offset: 0, length: 4 }]) })
+    let good = bloodgram.tl.encode(bloodgram.tl.Updates.Updates { updates: [.NewMessage { message: m, pts: 3, pts_count: 1 }], users: [.User(bloodgram.tl.UserData { id: 5, access_hash: .Some(50), first_name: .Some("Ada") })], chats: [], date: 2, seq: 0 })
+    let read: u64 = 0
+    for _ in 0..2000 {
+        if try { let _ = bloodgram.tl.decode<bloodgram.tl.Updates>(d.spoil(good))?; true } catch { _ => false } { read += 1 }
+        let _ = try { let _ = bloodgram.tl.decode<bloodgram.tl.Updates>(d.bytes(60))?; true } catch { _ => false }
+    }
+    // Damage in a number or a text still reads; damage in the structure must not.
+    assert read > 0 && read < 2000
+}
+
+test "hostile: stored sessions and file IDs survive damage" {
+    let d = Dice { at: 99 }
+    let s = Session { me: 5, updates: UpdateState { pts: 3 } }
+    s.set_key(2, Vec.filled(256, 7u8))
+    let samples: Vec<Vec<u8>> = [std.bytes.of_str(s.encode()), std.bytes.of_str(s.export())]
+    for _ in 0..500 {
+        for good in samples {
+            let text = std.text.from_utf8_lossy(d.spoil(good))
+            let _ = try { let _ = Session.decode(text)?; true } catch { _ => false }
+            let _ = try { let _ = Session.import(text)?; true } catch { _ => false }
+        }
+        let id = std.text.from_utf8_lossy(d.spoil(std.bytes.of_str("AgADBAADTQAH___________nAwAGAQADAgADbQADBQADGwQ")))
+        let _ = try { let _ = FileId.decode(id)?; true } catch { _ => false }
+    }
+}

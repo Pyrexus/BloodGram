@@ -1,0 +1,88 @@
+/// Bytes from outside may be anything. Whatever they are, reading them must end in a value or a
+/// failure, never in a trap that would end the program.
+namespace bloodgram.mtproto
+
+/// A small generator with a fixed start, so that a failure can be repeated.
+priv struct Dice { at: u64 }
+
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.at = d.at ^ (d.at << 13)
+    d.at = d.at ^ (d.at >> 7)
+    d.at = d.at ^ (d.at << 17)
+    d.at
+}
+
+priv fn Dice.bytes(mut d: Dice, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..d.next() % (max + 1) { out.push(((d.next() >> 24) & 0xff).to_u8()) }
+    out
+}
+
+/// `good` with up to four bytes changed, and sometimes cut short.
+priv fn Dice.spoil(mut d: Dice, good: [u8]) -> Vec<u8> {
+    let out = good.to_vec()
+    if out.len() == 0 { return out }
+    for _ in 0..d.next() % 4 + 1 {
+        let i = d.next() % out.len()
+        // Extreme values find more than random ones.
+        out[i] = match d.next() % 4 { 0 => 0xff, 1 => 0, 2 => 0x7f, _ => ((d.next() >> 24) & 0xff).to_u8() }
+    }
+    if d.next() % 3 == 0 { out[0..d.next() % out.len()].to_vec() } else { out }
+}
+
+test "hostile: transports survive any stream" {
+    let d = Dice { at: 0x9e3779b97f4a7c15 }
+    for round in 0..400 {
+        let mode: TransportMode = match round % 4 { 0 => .Abridged, 1 => .Intermediate, 2 => .PaddedIntermediate, _ => .Full }
+        let dec = TransportDecoder.new(mode)
+        let alive = true
+        for _ in 0..4 {
+            if !alive { break }
+            dec.feed(d.bytes(80))
+            // A stream of n bytes cannot hold more than n frames.
+            let frames: u64 = 0
+            while alive && frames < 400 {
+                let more = try { dec.next_frame()? is .Some(_) } catch { _ => { alive = false; false } }
+                if !more { break }
+                frames += 1
+            }
+            assert frames < 400
+        }
+    }
+}
+
+test "hostile: service messages survive any body" {
+    let d = Dice { at: 0x1234567890abcdef }
+    let info = MsgsStateInfo { req_msg_id: 5, info: [1u8, 2u8, 3u8] }.encode()?
+    // The constructors of a container, a packed message, an answer, an error, salts, and lists of messages.
+    let heads: Vec<u32> = [0x73f1f8dc, 0x3072cfa1, 0xf35c6d01, 0x2144ca19, 0xae500895, 0x62d6b459, 0x04deb57d, 0x8cc0d131, 0xedab447b, 0xa7eff811, 0x9ec20908]
+    let read: u64 = 0
+    for round in 0..3000 {
+        let body: Vec<u8> = []
+        if round % 3 == 0 { body = d.spoil(info) } else {
+            let head = heads[d.next() % heads.len()]
+            for k in 0..4 { body.push(((head >> (k.to_u32() * 8)) & 0xff).to_u8()) }
+            body.append_move(d.bytes(60))
+        }
+        if try { let _ = decode_mtproto_message(body)?; true } catch { _ => false } { read += 1 }
+    }
+    assert read > 0
+}
+
+test "hostile: a running session survives any packet" {
+    let d = Dice { at: 77 }
+    let key = Vec.filled(256, 9u8)
+    let s = Session.new(key, 42, 1, SessionConfig.default_with_offset(0))?
+    let now: i64 = 1_700_000_000_000
+    for round in 0..150 {
+        let body = d.bytes(100)
+        while body.len() % 4 != 0 { body.push(0) }
+        // Half of them are encrypted properly, so that the garbage gets past the first checks.
+        let id = ((now / 1000).to_u64() << 32) | (round * 4 + 1)
+        let packet = if round % 2 == 0 { encrypt_message(key, .ServerToClient, 1, 42, id, 1, body, Vec.filled(12 + (16 - (32 + body.len() + 12) % 16) % 16, 0u8))? } else { d.bytes(200) }
+        let _ = try { let _ = s.handle_incoming(packet, now)?; true } catch { _ => false }
+    }
+    // It still works afterwards.
+    let _ = s.enqueue_query([1u8, 2u8, 3u8, 4u8])?
+    assert s.flush_outgoing(now, Vec.filled(32, 0u8))?.len() == 1
+}

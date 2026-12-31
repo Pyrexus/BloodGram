@@ -1,0 +1,18 @@
+/// Bots often pass on what users wrote. No text may end the program.
+namespace bloodgram
+
+test "hostile: markup survives any text" {
+    let at: u64 = 0x9e3779b97f4a7c15
+    let parts: Vec<str> = ["<b>", "</b>", "<a href=\"", "\">", "</a>", "<", ">", "&", "&amp;", "&#x1F600;", "&#99999999999;", "<pre><code class=\"", "```", "``", "`", "**", "__", "*", "_", "~", "||", "[", "](", ")", "\\", "\n", ">", "tg://user?id=", "é", "😀", "\u{0}", "a", " "]
+    for _ in 0..4000 {
+        let text = ""
+        for _ in 0..12 {
+            at = at ^ (at << 13)
+            at = at ^ (at >> 7)
+            at = at ^ (at << 17)
+            text = "$text${parts[at % parts.len()]}"
+        }
+        let _ = try { let _ = bloodgram.parse_html(text)?; true } catch { _ => false }
+        let _ = try { let _ = bloodgram.parse_markdown(text)?; true } catch { _ => false }
+    }
+}
