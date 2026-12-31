@@ -1,0 +1,19 @@
+/// From a stored session to running connections.
+namespace bloodgram.client
+
+/// The stored session `name`, or a new one that is not logged in yet.
+pub fn Session.open(name: str, test_servers: bool = false) -> Session needs { SessionStore } fails { SessionError } { Session.load(name)? ?? Session { test_servers } }
+
+/// The keys of this session, for `bloodgram.mtproto.Network.Tcp`.
+pub fn Session.network_keys(s: Session) -> Vec<bloodgram.mtproto.DcKey> {
+    let out: Vec<bloodgram.mtproto.DcKey> = []
+    // The server corrects the salt with its first answer.
+    for k in s.keys { out.push(bloodgram.mtproto.DcKey { dc: k.dc, auth_key: k.key.clone() }) }
+    out
+}
+
+/// The settings for the servers this session belongs to. `proxy` and the rest are as in
+/// `bloodgram.mtproto.NetworkTcpConfig`.
+pub fn Session.network_config(s: Session, proxy: bloodgram.mtproto.ProxyConfig = .None, ipv6: bool = false) -> bloodgram.mtproto.NetworkTcpConfig {
+    bloodgram.mtproto.NetworkTcpConfig { is_test: s.test_servers, ipv6, proxy: proxy.clone(), obfuscated: true }
+}
