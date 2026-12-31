@@ -1,0 +1,88 @@
+/// Buying and trading gifts, subscriptions, and the TON wallet. Methods whose name begins with
+/// `send_`, `buy_`, `gift_`, `place_`, `increase_` or `drop_` spend the account's Stars or TON.
+namespace bloodgram.client
+
+/// Sends a gift from `get_available_gifts`.
+pub fn Client.send_gift(to: Who, gift: i64, text: str = "", hide_name: bool = false, with_upgrade: bool = false) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.pay_with_stars(.StarGift { hide_name, include_upgrade: with_upgrade, peer: Client.input_peer(to)?, gift_id: gift, message: note(text) })?
+}
+
+priv fn note(text: str) -> Option<bloodgram.tl.TextWithEntities> { if text.is_empty() { .None } else { .Some(bloodgram.tl.TextWithEntities { text: text.clone(), entities: [] }) } }
+
+/// Buys a unique gift that is for sale and gives it to `to`.
+pub fn Client.send_resold_gift(slug: str, to: Who = .Me, ton: bool = false) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.pay_with_stars(.StarGiftResale { ton, slug: slug.clone(), to_id: Client.input_peer(to)? })? }
+
+/// Pays for the upgrade of someone else's gift. `hash` is the `prepaid_upgrade_hash` of the gift.
+pub fn Client.buy_gift_upgrade(owner: Who, hash: str) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.pay_with_stars(.StarGiftPrepaidUpgrade { peer: Client.input_peer(owner)?, hash: hash.clone() })? }
+
+/// Gives Telegram Premium for 3, 6 or 12 months.
+pub fn Client.gift_premium_with_stars(user: Who, months: i32, text: str = "") -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.pay_with_stars(.PremiumGiftStars { user_id: Client.input_user(user)?, months, message: note(text) })? }
+
+/// Removes the sender and the text from a unique gift.
+pub fn Client.drop_gift_original_details(gift: bloodgram.tl.InputSavedStarGift) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.pay_with_stars(.StarGiftDropOriginalDetails { stargift: gift.clone() })? }
+
+/// Shows what an invoice asks for, without paying.
+pub fn Client.get_payment_form(invoice: bloodgram.tl.InputInvoice) -> bloodgram.tl.PaymentsPaymentForm needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.payments_get_payment_form(bloodgram.tl.PaymentsGetPaymentForm { invoice: invoice.clone() })? }
+
+/// All looks a gift can get by an upgrade.
+pub fn Client.get_gift_upgrade_variants(gift: i64) -> bloodgram.tl.PaymentsStarGiftUpgradeAttributes needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.payments_get_star_gift_upgrade_attributes(bloodgram.tl.PaymentsGetStarGiftUpgradeAttributes { gift_id: gift })? }
+
+/// What a unique gift is worth on the market.
+pub fn Client.get_upgraded_gift_value_info(slug: str) -> bloodgram.tl.PaymentsUniqueStarGiftValueInfo needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.payments_get_unique_star_gift_value_info(bloodgram.tl.PaymentsGetUniqueStarGiftValueInfo { slug: slug.clone() })? }
+
+/// The account's gifts that can be crafted into a rarer one.
+pub fn Client.get_gifts_for_crafting(gift: i64, offset: str = "", limit: i32 = 100) -> bloodgram.tl.PaymentsSavedStarGifts needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.payments_get_craft_star_gifts(bloodgram.tl.PaymentsGetCraftStarGifts { gift_id: gift, offset: offset.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// Tries to make one rarer gift out of several. The gifts are used up, also if it fails.
+pub fn Client.craft_gift(gifts: Vec<bloodgram.tl.InputSavedStarGift>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.payments_craft_star_gift(bloodgram.tl.PaymentsCraftStarGift { stargift: gifts.clone() })?) }
+
+/// Offers the owner of a unique gift a price; the offer holds for `seconds`.
+pub fn Client.send_gift_purchase_offer(owner: Who, slug: str, price: bloodgram.tl.StarsAmount, seconds: i32, pay_stars: Option<i64> = .None) needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.payments_send_star_gift_offer(bloodgram.tl.PaymentsSendStarGiftOffer { peer: Client.input_peer(owner)?, slug: slug.clone(), price: price.clone(), duration: seconds, random_id: random_id()?, allow_paid_stars: pay_stars })?)
+}
+
+/// Accepts or declines an offer for one of the account's gifts; `message` is the ID of the message with the offer.
+pub fn Client.process_gift_purchase_offer(message: i32, accept: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.payments_resolve_star_gift_offer(bloodgram.tl.PaymentsResolveStarGiftOffer { decline: !accept, offer_msg_id: message })?) }
+
+pub fn Client.get_gift_auction_state(auction: bloodgram.tl.InputStarGiftAuction) -> bloodgram.tl.PaymentsStarGiftAuctionState needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.payments_get_star_gift_auction_state(bloodgram.tl.PaymentsGetStarGiftAuctionState { auction: auction.clone(), version: 0 })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// Bids `stars` in the auction of a gift.
+pub fn Client.place_gift_auction_bid(gift: i64, stars: i64, to: Who = .Me, text: str = "", hide_name: bool = false) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.pay_with_stars(.StarGiftAuctionBid { hide_name, peer: .Some(Client.input_peer(to)?), gift_id: gift, bid_amount: stars, message: note(text) })? }
+
+/// Raises the account's bid to `stars` in all.
+pub fn Client.increase_gift_auction_bid(gift: i64, stars: i64) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.pay_with_stars(.StarGiftAuctionBid { update_bid: true, gift_id: gift, bid_amount: stars })? }
+
+/// Cancels or restores a subscription paid with Stars.
+pub fn Client.edit_star_subscription(id: str, canceled: bool) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.payments_change_stars_subscription(bloodgram.tl.PaymentsChangeStarsSubscription { peer: .Me, subscription_id: id.clone(), canceled: .Some(canceled) })? }
+
+/// Joins a channel again whose subscription is still paid for.
+pub fn Client.reuse_star_subscription(id: str) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.payments_fulfill_stars_subscription(bloodgram.tl.PaymentsFulfillStarsSubscription { peer: .Me, subscription_id: id.clone() })? }
+
+pub fn Client.suggest_birthday(user: Who, birthday: bloodgram.tl.Birthday) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.users_suggest_birthday(bloodgram.tl.UsersSuggestBirthday { id: Client.input_user(user)?, birthday: birthday.clone() })?) }
+
+/// The account's TON wallet.
+pub fn Client.get_ton_wallet() -> bloodgram.tl.WalletState needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_get_state(bloodgram.tl.WalletGetState {})? }
+
+/// The TON wallets of users.
+pub fn Client.get_user_ton_wallet_addresses(users: Vec<Who>) -> bloodgram.tl.WalletUserAddresses needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.wallet_get_user_addresses(bloodgram.tl.WalletGetUserAddresses { id: input_users(users)?, addresses: [] })? }
+
+/// The users to whom TON addresses belong.
+pub fn Client.get_address_ton_wallet(addresses: Vec<str>) -> bloodgram.tl.WalletUserAddresses needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_get_user_addresses(bloodgram.tl.WalletGetUserAddresses { id: [], addresses: addresses.clone() })? }
+
+/// What has to be signed to prove that a wallet belongs to the account.
+pub fn Client.get_ton_wallet_ownership_proof_challenge() -> bloodgram.tl.WalletProofChallenge needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_get_proof_challenge(bloodgram.tl.WalletGetProofChallenge {})? }
+
+pub fn Client.get_ton_wallet_staking_info() -> bloodgram.tl.WalletStakingInfo needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_get_staking_info(bloodgram.tl.WalletGetStakingInfo {})? }
+
+/// Prepares a transaction that stakes TON. Nothing moves until it is signed and sent.
+pub fn Client.get_ton_wallet_stake_transaction(amount: i64, everything: bool = false) -> bloodgram.tl.WalletStakingPrepared needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_stake(bloodgram.tl.WalletStake { stake_all: everything, amount })? }
+
+pub fn Client.get_ton_wallet_unstake_transaction(amount: i64, everything: bool = false) -> bloodgram.tl.WalletStakingPrepared needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_unstake(bloodgram.tl.WalletUnstake { withdraw_all: everything, amount })? }
