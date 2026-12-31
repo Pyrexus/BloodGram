@@ -1,0 +1,428 @@
+/// Query and answer tests for message editing, reading, searching, polls, checklists, AI, and widgets.
+namespace bloodgram.client
+
+priv fn edit_msg_answer(id: i32, peer: bloodgram.tl.Peer, text: str) -> Vec<u8> {
+    bloodgram.tl.encode(bloodgram.tl.Updates.Updates {
+        updates: [.EditMessage {
+            message: .Message(bloodgram.tl.MessageData { id, peer_id: peer.clone(), date: 100, message: text.clone() }),
+            pts: 10, pts_count: 1,
+        }],
+        users: [], chats: [], date: 100, seq: 1,
+    })
+}
+
+priv fn poll_msg_answer(id: i32, peer: bloodgram.tl.Peer) -> Vec<u8> {
+    let poll = bloodgram.tl.Poll {
+        id: 777,
+        question: bloodgram.tl.TextWithEntities { text: "Q?", entities: [] },
+        answers: [
+            .PollAnswer { text: bloodgram.tl.TextWithEntities { text: "Yes", entities: [] }, option: bloodgram.tl.Blob { data: [1] } },
+            .PollAnswer { text: bloodgram.tl.TextWithEntities { text: "No", entities: [] }, option: bloodgram.tl.Blob { data: [2] } },
+        ],
+        hash: 0,
+    }
+    bloodgram.tl.encode(bloodgram.tl.MessagesMessages.Messages {
+        messages: [.Message(bloodgram.tl.MessageData {
+            id, peer_id: peer.clone(), date: 100, message: "",
+            media: .Some(.Poll { poll, results: bloodgram.tl.PollResults {} }),
+        })],
+        topics: [], chats: [], users: [],
+    })
+}
+
+test "queries: edit_message_text, edit_message_caption, edit_message_reply_markup, edit_message_media, edit_message_checklist" {
+    let u5 = Who.Id(5)
+    let peer5 = bloodgram.tl.Peer.User { user_id: 5 }
+    let kb = bloodgram.tl.ReplyMarkup.KeyboardForceReply { single_use: true, selective: true, placeholder: .Some("type") }
+    let media = bloodgram.tl.InputMedia.Dice { emoticon: "🎲" }
+    let answers: Vec<Vec<u8>> = [
+        edit_msg_answer(11, peer5.clone(), "new text"),
+        edit_msg_answer(12, peer5.clone(), "new cap"),
+        edit_msg_answer(13, peer5.clone(), ""),
+        edit_msg_answer(14, peer5.clone(), "cap2"),
+        edit_msg_answer(15, peer5.clone(), ""),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let m1 = Client.edit_message_text(u5.clone(), 11, "<b>new</b> text", Send { markup: .Html, no_preview: true, text_first: true, keyboard: .Some(kb.clone()), at: .Some(9999) })?
+        assert(m1 is .Message(d) && d.id == 11)
+        assert only_asked(bloodgram.tl.MessagesEditMessage {
+            no_webpage: true, invert_media: true, peer: ada(), id: 11,
+            message: .Some("new text"), reply_markup: .Some(kb.clone()),
+            entities: .Some([.Bold { offset: 0, length: 3 }]), schedule_date: .Some(9999),
+        })
+
+        let _ = Client.edit_message_caption(u5.clone(), 12, "new cap", Send { no_preview: true })?
+        assert only_asked(bloodgram.tl.MessagesEditMessage {
+            no_webpage: true, peer: ada(), id: 12, message: .Some("new cap"),
+        })
+
+        let _ = Client.edit_message_reply_markup(u5.clone(), 13, .Some(kb.clone()))?
+        assert only_asked(bloodgram.tl.MessagesEditMessage {
+            peer: ada(), id: 13, reply_markup: .Some(kb.clone()),
+        })
+
+        let _ = Client.edit_message_media(u5.clone(), 14, media.clone(), "<i>cap2</i>", Send { markup: .Html, text_first: true, keyboard: .Some(kb.clone()) })?
+        assert only_asked(bloodgram.tl.MessagesEditMessage {
+            invert_media: true, peer: ada(), id: 14, message: .Some("cap2"),
+            media: .Some(media), reply_markup: .Some(kb.clone()),
+            entities: .Some([.Italic { offset: 0, length: 4 }]),
+        })
+
+        let _ = Client.edit_message_checklist(u5.clone(), 15, "Tasks", ["a", "b"], Send { keyboard: .Some(kb.clone()) })?
+        assert only_asked(bloodgram.tl.MessagesEditMessage {
+            peer: ada(), id: 15, message: .Some(""),
+            media: .Some(.Todo { todo: bloodgram.tl.TodoList {
+                title: bloodgram.tl.TextWithEntities { text: "Tasks", entities: [] },
+                list: [
+                    bloodgram.tl.TodoItem { id: 1, title: bloodgram.tl.TextWithEntities { text: "a", entities: [] } },
+                    bloodgram.tl.TodoItem { id: 2, title: bloodgram.tl.TextWithEntities { text: "b", entities: [] } },
+                ],
+            } }),
+            reply_markup: .Some(kb),
+        })
+    }
+}
+
+test "queries: delete_messages, get_messages, read_chat_history (user vs channel), get_chat_history_count, search_messages, search_messages_count" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let affected = bloodgram.tl.encode(bloodgram.tl.MessagesAffectedMessages { pts: 20, pts_count: 2 })
+    let learned_user = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 99, access_hash: .Some(990) })
+    let slice = bloodgram.tl.encode(bloodgram.tl.MessagesMessages.Slice(bloodgram.tl.MessagesMessagesSliceData {
+        count: 42,
+        messages: [.Message(bloodgram.tl.MessageData { id: 3, peer_id: .User { user_id: 5 }, date: 100, message: "hit" })],
+        topics: [], chats: [], users: [learned_user],
+    }))
+    let answers: Vec<Vec<u8>> = [
+        affected.clone(),
+        affected,
+        slice.clone(),
+        slice.clone(),
+        bloodgram.tl.encode(bloodgram.tl.MessagesAffectedMessages { pts: 21, pts_count: 0 }),
+        bloodgram.tl.encode(true),
+        slice.clone(),
+        slice.clone(),
+        slice,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        assert(Client.delete_messages(u5.clone(), [1, 2], false)? == 2)
+        assert only_asked(bloodgram.tl.MessagesDeleteMessages { revoke: false, id: [1, 2] })
+
+        assert(Client.delete_messages(ch.clone(), [3, 4], false)? == 2)
+        assert only_asked(bloodgram.tl.ChannelsDeleteMessages { channel: test_place(), id: [3, 4] })
+
+        let gm1 = Client.get_messages(u5.clone(), [10, 11])?
+        assert(gm1.len() == 1 && Client.known(99) is .Some(_))
+        assert only_asked(bloodgram.tl.MessagesGetMessages { id: [.ID { id: 10 }, .ID { id: 11 }] })
+
+        let _ = Client.get_messages(ch.clone(), [12])?
+        assert only_asked(bloodgram.tl.ChannelsGetMessages { channel: test_place(), id: [.ID { id: 12 }] })
+
+        Client.read_chat_history(u5.clone(), 55)?
+        assert only_asked(bloodgram.tl.MessagesReadHistory { peer: ada(), max_id: 55 })
+
+        Client.read_chat_history(ch.clone(), 66)?
+        assert only_asked(bloodgram.tl.ChannelsReadHistory { channel: test_place(), max_id: 66 })
+
+        assert(Client.get_chat_history_count(u5.clone())? == 42)
+        assert only_asked(bloodgram.tl.MessagesGetHistory { peer: ada(), offset_id: 0, offset_date: 0, add_offset: 0, limit: 1, max_id: 0, min_id: 0, hash: 0 })
+
+        let sm = Client.search_messages(ch.clone(), Search { text: "needle", filter: .Photos, from: .Some(u5.clone()), topic: .Some(8), limit: 25, before: 90, min_date: 1000, max_date: 2000 })?
+        assert(sm.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesSearch {
+            peer: channel(), q: "needle", from_id: .Some(ada()), top_msg_id: .Some(8), filter: .Photos,
+            min_date: 1000, max_date: 2000, offset_id: 90, add_offset: 0, limit: 25, max_id: 0, min_id: 0, hash: 0,
+        })
+
+        assert(Client.search_messages_count(ch.clone(), Search { text: "needle", filter: .Photos, limit: 50 })? == 42)
+        assert only_asked(bloodgram.tl.MessagesSearch {
+            peer: channel(), q: "needle", filter: .Photos, min_date: 0, max_date: 0, offset_id: 0, add_offset: 0, limit: 1, max_id: 0, min_id: 0, hash: 0,
+        })
+    }
+}
+
+test "queries: checklist tasks, retract_vote, stop_poll, add_poll_option" {
+    let u5 = Who.Id(5)
+    let peer5 = bloodgram.tl.Peer.User { user_id: 5 }
+    let answers: Vec<Vec<u8>> = [
+        nothing(),
+        nothing(),
+        nothing(),
+        poll_msg_answer(20, peer5.clone()),
+        nothing(),
+        nothing(),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.add_checklist_tasks(u5.clone(), 10, 4, ["<b>one</b>", "two"], .Html)?
+        assert only_asked(bloodgram.tl.MessagesAppendTodoList {
+            peer: ada(), msg_id: 10,
+            list: [
+                bloodgram.tl.TodoItem { id: 4, title: bloodgram.tl.TextWithEntities { text: "one", entities: [.Bold { offset: 0, length: 3 }] } },
+                bloodgram.tl.TodoItem { id: 5, title: bloodgram.tl.TextWithEntities { text: "two", entities: [] } },
+            ],
+        })
+
+        Client.mark_checklist_tasks_as_done(u5.clone(), 10, [1, 3], [2])?
+        assert only_asked(bloodgram.tl.MessagesToggleTodoCompleted {
+            peer: ada(), msg_id: 10, completed: [1, 3], incompleted: [2],
+        })
+
+        Client.retract_vote(u5.clone(), 20)?
+        assert only_asked(bloodgram.tl.MessagesSendVote { peer: ada(), msg_id: 20, options: [] })
+
+        Client.stop_poll(u5.clone(), 20)?
+        let got_stop = Asked.queries()
+        Asked.forget()
+        let closed_poll = bloodgram.tl.Poll {
+            id: 777, closed: true,
+            question: bloodgram.tl.TextWithEntities { text: "Q?", entities: [] },
+            answers: [
+                .PollAnswer { text: bloodgram.tl.TextWithEntities { text: "Yes", entities: [] }, option: bloodgram.tl.Blob { data: [1] } },
+                .PollAnswer { text: bloodgram.tl.TextWithEntities { text: "No", entities: [] }, option: bloodgram.tl.Blob { data: [2] } },
+            ],
+            hash: 0,
+        }
+        assert(got_stop == [
+            bloodgram.tl.encode(bloodgram.tl.MessagesGetMessages { id: [.ID { id: 20 }] }),
+            bloodgram.tl.encode(bloodgram.tl.MessagesEditMessage { peer: ada(), id: 20, media: .Some(.Poll { poll: closed_poll }) }),
+        ])
+
+        Client.add_poll_option(u5.clone(), 20, "Maybe")?
+        assert only_asked(bloodgram.tl.MessagesAddPollAnswer {
+            peer: ada(), msg_id: 20,
+            answer: .InputPollAnswer { text: bloodgram.tl.TextWithEntities { text: "Maybe", entities: [] } },
+        })
+    }
+}
+
+test "answers: delete_chat_history, read_mentions, read_reactions paging loops" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let answers: Vec<Vec<u8>> = [
+        history_part(5), history_part(0),
+        nothing(),
+        history_part(5), history_part(0),
+        history_part(5), history_part(0),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.delete_chat_history(u5.clone(), 100, true)?
+        let del_u = bloodgram.tl.encode(bloodgram.tl.MessagesDeleteHistory { revoke: true, peer: ada(), max_id: 100 })
+        let got1 = Asked.queries()
+        Asked.forget()
+        assert(got1 == [del_u.clone(), del_u])
+
+        Client.delete_chat_history(ch.clone(), 200, true)?
+        assert only_asked(bloodgram.tl.ChannelsDeleteHistory { for_everyone: true, channel: test_place(), max_id: 200 })
+
+        Client.read_mentions(u5.clone(), .Some(9))?
+        let rm = bloodgram.tl.encode(bloodgram.tl.MessagesReadMentions { peer: ada(), top_msg_id: .Some(9) })
+        let got2 = Asked.queries()
+        Asked.forget()
+        assert(got2 == [rm.clone(), rm])
+
+        Client.read_reactions(u5.clone(), .Some(10))?
+        let rr = bloodgram.tl.encode(bloodgram.tl.MessagesReadReactions { peer: ada(), top_msg_id: .Some(10) })
+        let got3 = Asked.queries()
+        Asked.forget()
+        assert(got3 == [rr.clone(), rr])
+    }
+}
+
+test "answers: discussion, search_global, search_posts, scheduled, view_messages" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let u88 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 88, access_hash: .Some(880) })
+    let u89 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 89, access_hash: .Some(890) })
+    let disc = bloodgram.tl.encode(bloodgram.tl.MessagesDiscussionMessage {
+        messages: [.Message(bloodgram.tl.MessageData { id: 300, peer_id: .Channel { channel_id: 7 }, date: 100, message: "post" })],
+        unread_count: 0, chats: [], users: [u88],
+    })
+    let slice = bloodgram.tl.encode(bloodgram.tl.MessagesMessages.Slice(bloodgram.tl.MessagesMessagesSliceData {
+        count: 15, next_rate: .Some(555),
+        messages: [.Message(bloodgram.tl.MessageData { id: 301, peer_id: .User { user_id: 5 }, date: 100, message: "found" })],
+        topics: [], chats: [], users: [],
+    }))
+    let views = bloodgram.tl.encode(bloodgram.tl.MessagesMessageViews {
+        views: [bloodgram.tl.MessageViews { views: .Some(123) }],
+        chats: [], users: [u89],
+    })
+    let answers: Vec<Vec<u8>> = [
+        disc,
+        slice.clone(),
+        slice.clone(),
+        slice.clone(),
+        slice.clone(),
+        slice.clone(),
+        slice.clone(),
+        slice.clone(),
+        slice,
+        views,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let dm = Client.get_discussion_message(ch.clone(), 40)?
+        assert(dm is .Some(.Message(d)) && d.id == 300 && Client.known(88) is .Some(_))
+        assert only_asked(bloodgram.tl.MessagesGetDiscussionMessage { peer: channel(), msg_id: 40 })
+
+        let reps = Client.get_discussion_replies(ch.clone(), 40, 310, 20)?
+        assert(reps.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesGetReplies { peer: channel(), msg_id: 40, offset_id: 310, offset_date: 0, add_offset: 0, limit: 20, max_id: 0, min_id: 0, hash: 0 })
+
+        assert(Client.get_discussion_replies_count(ch.clone(), 40)? == 15)
+        assert only_asked(bloodgram.tl.MessagesGetReplies { peer: channel(), msg_id: 40, offset_id: 0, offset_date: 0, add_offset: 0, limit: 1, max_id: 0, min_id: 0, hash: 0 })
+
+        let fg = Client.search_global("hello", .Channels, .Photos, .None, 30)?
+        assert(fg.count == 15 && fg.next is .Some(np) && np.rate == 555 && np.id == 301)
+        assert only_asked(bloodgram.tl.MessagesSearchGlobal { broadcasts_only: true, q: "hello", filter: .Photos, min_date: 0, max_date: 0, offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit: 30 })
+
+        assert(Client.search_global_count("hello", .Groups, .Video)? == 15)
+        assert only_asked(bloodgram.tl.MessagesSearchGlobal { groups_only: true, q: "hello", filter: .Video, min_date: 0, max_date: 0, offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit: 1 })
+
+        let fp1 = Client.search_posts("#blood", fg.next.clone(), 20, .Some(50))?
+        assert(fp1.count == 15)
+        assert only_asked(bloodgram.tl.ChannelsSearchPosts { hashtag: .Some("blood"), offset_rate: 555, offset_peer: ada(), offset_id: 301, limit: 20, allow_paid_stars: .Some(50) })
+
+        let _ = Client.search_posts("plain words", .None, 10, .Some(75))?
+        assert only_asked(bloodgram.tl.ChannelsSearchPosts { query: .Some("plain words"), offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit: 10, allow_paid_stars: .Some(75) })
+
+        assert(Client.search_posts_count("#tag")? == 15)
+        assert only_asked(bloodgram.tl.ChannelsSearchPosts { hashtag: .Some("tag"), offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit: 1 })
+
+        let sched = Client.get_scheduled_messages(u5.clone())?
+        assert(sched.len() == 1)
+        assert only_asked(bloodgram.tl.MessagesGetScheduledHistory { peer: ada(), hash: 0 })
+
+        let vs = Client.view_messages(ch.clone(), [40, 41], false)?
+        assert(vs.len() == 1 && vs[0].views == .Some(123) && Client.known(89) is .Some(_))
+        assert only_asked(bloodgram.tl.MessagesGetMessagesViews { peer: channel(), id: [40, 41], increment: false })
+    }
+}
+
+test "queries: translate, summarize, suggested posts, effects, AI compose/fix, direct messages, personal channel" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let twe = bloodgram.tl.TextWithEntities { text: "hola", entities: [] }
+    let trans = bloodgram.tl.encode(bloodgram.tl.MessagesTranslatedText { result: [twe.clone()] })
+    let effs = bloodgram.tl.encode(bloodgram.tl.MessagesAvailableEffects.AvailableEffects {
+        hash: 1,
+        effects: [bloodgram.tl.AvailableEffect { id: 9, emoticon: "🔥", effect_sticker_id: 10 }],
+        documents: [],
+    })
+    let composed = bloodgram.tl.encode(bloodgram.tl.MessagesComposedMessageWithAI { result_text: twe.clone() })
+    let msgs = bloodgram.tl.encode(bloodgram.tl.MessagesMessages.Messages { messages: [], topics: [], chats: [], users: [] })
+    let answers: Vec<Vec<u8>> = [
+        trans.clone(),
+        trans,
+        bloodgram.tl.encode(twe),
+        nothing(),
+        nothing(),
+        effs,
+        composed.clone(),
+        composed,
+        msgs.clone(),
+        bloodgram.tl.encode(true),
+        msgs,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let t1 = Client.translate_text("<b>hi</b>", "es", .Html)?
+        assert(t1.text == "hola")
+        assert only_asked(bloodgram.tl.MessagesTranslateText {
+            text: .Some([bloodgram.tl.TextWithEntities { text: "hi", entities: [.Bold { offset: 0, length: 2 }] }]),
+            to_lang: "es",
+        })
+
+        let t2 = Client.translate_message_text(u5.clone(), 12, "fr")?
+        assert(t2.text == "hola")
+        assert only_asked(bloodgram.tl.MessagesTranslateText {
+            peer: .Some(ada()), id: .Some([12]), to_lang: "fr",
+        })
+
+        let s1 = Client.summarize_message(ch.clone(), 13, .Some("de"))?
+        assert(s1.text == "hola")
+        assert only_asked(bloodgram.tl.MessagesSummarizeText {
+            peer: channel(), id: 13, to_lang: .Some("de"),
+        })
+
+        Client.approve_suggested_post(ch.clone(), 14, .Some(5000))?
+        assert only_asked(bloodgram.tl.MessagesToggleSuggestedPostApproval {
+            peer: channel(), msg_id: 14, schedule_date: .Some(5000),
+        })
+
+        Client.decline_suggested_post(ch.clone(), 15, .Some("off topic"))?
+        assert only_asked(bloodgram.tl.MessagesToggleSuggestedPostApproval {
+            reject: true, peer: channel(), msg_id: 15, reject_comment: .Some("off topic"),
+        })
+
+        let es = Client.get_available_effects()?
+        assert(es.len() == 1 && es[0].id == 9)
+        assert only_asked(bloodgram.tl.MessagesGetAvailableEffects { hash: 0 })
+
+        let _ = Client.compose_text_with_ai("draft", .Some("ja"), .Some(.Default { tone: "formal" }), true)?
+        assert only_asked(bloodgram.tl.MessagesComposeMessageWithAI {
+            emojify: true, text: bloodgram.tl.TextWithEntities { text: "draft", entities: [] },
+            translate_to_lang: .Some("ja"), tone: .Some(.Default { tone: "formal" }),
+        })
+
+        let _ = Client.fix_text_with_ai("teh")?
+        assert only_asked(bloodgram.tl.MessagesComposeMessageWithAI {
+            proofread: true, text: bloodgram.tl.TextWithEntities { text: "teh", entities: [] },
+        })
+
+        let _ = Client.get_direct_messages_chat_topic_history(ch.clone(), u5.clone(), 88, 15)?
+        assert only_asked(bloodgram.tl.MessagesGetSavedHistory {
+            parent_peer: .Some(channel()), peer: ada(), offset_id: 88, offset_date: 0, add_offset: 0, limit: 15, max_id: 0, min_id: 0, hash: 0,
+        })
+
+        Client.set_direct_messages_chat_topic_is_marked_as_unread(ch.clone(), u5.clone(), true)?
+        assert only_asked(bloodgram.tl.MessagesMarkDialogUnread {
+            unread: true, parent_peer: .Some(channel()), peer: .InputDialogPeer { peer: ada() },
+        })
+
+        let _ = Client.get_user_personal_chat_messages(u5.clone(), 7)?
+        assert only_asked(bloodgram.tl.MessagesGetPersonalChannelHistory {
+            user_id: iu5, limit: 7, max_id: 0, min_id: 0, hash: 0,
+        })
+    }
+}
+
+test "queries: edit_inline_text, edit_inline_caption, edit_inline_media, edit_message_widget_data, edit_shared_widget_data" {
+    let u5 = Who.Id(5)
+    let iid = bloodgram.tl.InputBotInlineMessageID.InputBotInlineMessageID { dc_id: 2, id: 1001, access_hash: 2002 }
+    let kb = bloodgram.tl.ReplyMarkup.KeyboardForceReply { single_use: true, selective: false, placeholder: .Some("go") }
+    let media = bloodgram.tl.InputMedia.Dice { emoticon: "🎯" }
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        nothing(),
+        bloodgram.tl.encode(true),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.edit_inline_text(iid.clone(), "<b>inline</b>", Send { markup: .Html, no_preview: true, text_first: true, keyboard: .Some(kb.clone()) })?
+        assert only_asked(bloodgram.tl.MessagesEditInlineBotMessage {
+            no_webpage: true, invert_media: true, id: iid.clone(), message: .Some("inline"),
+            reply_markup: .Some(kb.clone()), entities: .Some([.Bold { offset: 0, length: 6 }]),
+        })
+
+        Client.edit_inline_caption(iid.clone(), "cap", Send { no_preview: true })?
+        assert only_asked(bloodgram.tl.MessagesEditInlineBotMessage {
+            no_webpage: true, id: iid.clone(), message: .Some("cap"),
+        })
+
+        Client.edit_inline_media(iid.clone(), media.clone(), "<i>m</i>", Send { markup: .Html, text_first: true, keyboard: .Some(kb.clone()) })?
+        assert only_asked(bloodgram.tl.MessagesEditInlineBotMessage {
+            invert_media: true, id: iid, message: .Some("m"), media: .Some(media),
+            reply_markup: .Some(kb), entities: .Some([.Italic { offset: 0, length: 1 }]),
+        })
+
+        Client.edit_message_widget_data(u5.clone(), 44, .Some("{\"a\":1}"), .Some("{\"b\":2}"))?
+        assert only_asked(bloodgram.tl.MessagesEditMessageWidgetData {
+            peer: ada(), id: 44, public_data: .Some("{\"a\":1}"), chat_data: .Some("{\"b\":2}"),
+        })
+
+        Client.edit_shared_widget_data(7777, "{\"c\":3}", .Some(120))?
+        assert only_asked(bloodgram.tl.MessagesEditWidgetData {
+            widget_id: 7777, public_data: "{\"c\":3}", cache_time: .Some(120),
+        })
+    }
+}
