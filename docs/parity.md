@@ -729,7 +729,7 @@ Differences from aiogram, on purpose:
 | MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | wip: the framing is tested offline |
 | Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested, also with Telegram's test server |
 | MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | tested; an encrypted ping also with Telegram's test server |
-| Multi-DC sessions, DC migration, media sessions | `session/` | 5 | wip: following accounts and files is tested against scripted answers; connections missing |
+| Multi-DC sessions, DC migration, media sessions | `session/` | 5 | tested against scripted answers and a scripted server; one query with Telegram's test server |
 | Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers |
 | Session storage: file, memory, exportable string, any FSM storage | `storage/` | 5 | tested |
 | Peer cache and access hashes | `storage/, methods/advanced` | 5 | tested |
@@ -742,7 +742,7 @@ Differences from aiogram, on purpose:
 | Smart plugins | `client.py` | 5 | skip: Blood cannot load code at run time; parts are lists of routes with a handler each, as in `examples/src/parts.blood` |
 | Built-in filters | `filters.py` | 5 | tested |
 | FloodWait auto-sleep, typed RPC errors | `errors/` | 4 | tested against scripted answers |
-| idle, compose (run several clients) | `methods/utilities` | 5 | todo |
+| idle, compose (run several clients) | `methods/utilities` | 5 | written: `serve_client`, `examples.accounts` |
 | Handlers: `business_connection_handler`, `business_message_handler`, `callback_query_handler`, `chat_boost_handler`, `chat_join_request_handler`, `chat_member_updated_handler`, `chosen_inline_result_handler`, `connect_handler`, `deleted_business_messages_handler`, `deleted_messages_handler`, `disconnect_handler`, `edited_business_message_handler`, `edited_message_handler`, `error_handler`, `guest_message_handler`, `inline_query_handler`, `managed_bot_updated_handler`, `message_handler`, `message_reaction_count_handler`, `message_reaction_handler`, `poll_handler`, `pre_checkout_query_handler`, `purchased_paid_media_handler`, `raw_update_handler`, `shared_widget_query_handler`, `shipping_query_handler`, `start_handler`, `stop_handler`, `stopped_message_generation_handler`, `story_handler`, `user_status_handler`, `widget_query_handler` | `handlers/` | 5 | wip: a kind or hook for each exists; connect and disconnect are not reported yet |
 
 ### Kurigram high-level methods
@@ -779,11 +779,11 @@ Differences from aiogram, on purpose:
 | `accept_terms_of_service` | written |
 | `change_phone_number` | written |
 | `check_password` | tested |
-| `connect` | todo |
-| `disconnect` | todo |
+| `connect` | tested: `bloodgram.mtproto.start_network`, connections open with the first query |
+| `disconnect` | tested: `Network.close` |
 | `get_active_sessions` | written |
 | `get_password_hint` | written |
-| `initialize` | todo |
+| `initialize` | tested: `start_client` |
 | `log_out` | written |
 | `recover_password` | written |
 | `resend_phone_number_code` | written |
@@ -794,7 +794,7 @@ Differences from aiogram, on purpose:
 | `sign_in` | tested |
 | `sign_in_bot` | written |
 | `sign_up` | written |
-| `terminate` | todo |
+| `terminate` | tested: `stop_client` |
 
 #### bots (49)
 
@@ -977,10 +977,10 @@ Differences from aiogram, on purpose:
 | `on_chat_join_request` | written: `ClientRoute.on(.ChatJoinRequest, ..)` |
 | `on_chat_member_updated` | written: `ClientRoute.on(.ChatMember, ..)` |
 | `on_chosen_inline_result` | written: `ClientRoute.on(.ChosenInlineResult, ..)` |
-| `on_connect` | written: `ClientHooks.connected`; the connections do not report it yet |
+| `on_connect` | tested: `ClientHooks.connected` |
 | `on_deleted_business_messages` | written: `ClientRoute.on(.DeletedBusinessMessages, ..)` |
 | `on_deleted_messages` | written: `ClientRoute.on(.DeletedMessages, ..)` |
-| `on_disconnect` | written: `ClientHooks.disconnected`; the connections do not report it yet |
+| `on_disconnect` | tested: the connections report it; `ClientHooks.disconnected` passes it on |
 | `on_edited_business_message` | written: `ClientRoute.on(.EditedBusinessMessage, ..)` |
 | `on_edited_message` | written: `ClientRoute.on(.EditedMessage, ..)` |
 | `on_error` | written: `ClientHooks.failed` |
@@ -1304,13 +1304,13 @@ Differences from aiogram, on purpose:
 | Method | Status |
 |---|---|
 | `add_handler` | skip: routes are fixed when the program is built |
-| `compose` | todo |
+| `compose` | written: `examples.accounts` runs several accounts in one process |
 | `export_session_string` | tested |
 | `idle` | written: `serve_client` runs until `ClientSwitch.stop`; `serve_client_with_signals` also until Ctrl+C |
 | `remove_handler` | skip: routes are fixed when the program is built |
-| `restart` | todo |
+| `restart` | tested: `ClientSwitch.restart` |
 | `run` | tested: `serve_client`, over a scripted network |
-| `start` | todo |
+| `start` | tested: `start_client` |
 | `stop` | tested: `ClientSwitch.stop` |
 | `stop_transmission` | tested: `Progress.stopped` |
 
