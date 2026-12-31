@@ -12,7 +12,7 @@ priv fn place_of(chat: Who) -> Place needs { Client, bloodgram.tl.Api } fails { 
     }
 }
 
-/// The chat or user as it stands in lists: name, photo and the like.
+/// Everything Telegram tells about a group or channel. For users there is `Client.get_user`.
 pub fn Client.get_chat(chat: Who) -> bloodgram.tl.MessagesChatFull needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
     let full = match place_of(chat)? {
         .Group(chat_id) => bloodgram.tl.Api.messages_get_full_chat(bloodgram.tl.MessagesGetFullChat { chat_id })?,
@@ -178,7 +178,7 @@ pub fn Client.set_chat_permissions(chat: Who, forbidden: bloodgram.tl.ChatBanned
 
 /// Sets the public username; `""` makes the chat private.
 pub fn Client.set_chat_username(chat: Who, username: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
-    let _ = bloodgram.tl.Api.channels_update_username(bloodgram.tl.ChannelsUpdateUsername { channel: Client.input_channel(chat)?, username: clean_username(username) })?
+    let _ = bloodgram.tl.Api.channels_update_username(bloodgram.tl.ChannelsUpdateUsername { channel: Client.input_channel(chat)?, username: bare_username(username) })?
 }
 
 /// The pause between two messages of one member; 0 turns it off.

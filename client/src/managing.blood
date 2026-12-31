@@ -7,7 +7,7 @@ pub fn Client.check_bot_username(username: str) -> bool needs { bloodgram.tl.Api
 
 /// Creates a bot that `manager`, itself a bot, will run.
 pub fn Client.create_bot(name: str, username: str, manager: Who) -> bloodgram.tl.User needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
-    let bot = bloodgram.tl.Api.bots_create_bot(bloodgram.tl.BotsCreateBot { name: name.clone(), username: clean_username(username), manager_id: Client.input_user(manager)? })?
+    let bot = bloodgram.tl.Api.bots_create_bot(bloodgram.tl.BotsCreateBot { name: name.clone(), username: bare_username(username), manager_id: Client.input_user(manager)? })?
     Client.learn([bot.clone()], [])
     bot
 }

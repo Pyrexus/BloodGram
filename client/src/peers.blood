@@ -90,9 +90,14 @@ pub fn PeerBook.all_peers(b: PeerBook) -> Vec<KnownPeer> {
 }
 
 /// The username inside `@Name` or a `t.me` link, in small letters.
-pub fn clean_username(name: str) -> str {
-    let s = std.text.ascii_lower_str(name.trim().clone())
-    for start in ["https://", "http://", "t.me/", "telegram.me/", "@"] { if s.starts_with(start) { s = s[start.len()..s.len()].clone() } }
+pub fn clean_username(name: str) -> str { std.text.ascii_lower_str(bare_username(name)) }
+
+/// A username without `@` or `t.me/`, its capital letters kept: for giving somebody a username.
+pub fn bare_username(name: str) -> str {
+    let s = name.trim().clone()
+    for start in ["https://", "http://", "t.me/", "telegram.me/", "@"] {
+        if std.text.ascii_lower_str(s.clone()).starts_with(start) { s = s[start.len()..s.len()].clone() }
+    }
     s
 }
 
