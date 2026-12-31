@@ -12,3 +12,14 @@ test "notes are kept, and only the owner gets a pong" {
         assert bloodgram.MockBot.calls().len() == 2
     }
 }
+
+test "the bot answers the owner in the simulated Telegram" {
+    provide { bloodgram.Bot.World("my_bot"), bloodgram.Storage.Memory, std.sys.Stdio.Null, bloodgram.Hooks.None, Parts(7) } {
+        let d = bloodgram.Dispatcher.new("my_bot", bloodgram.DispatchOptions {})?
+        let owner = bloodgram.Actor { id: 7 }
+        assert d.feed(bloodgram.World.says(owner, "/ping"))
+        let seen = bloodgram.World.messages(7)
+        assert seen.len() == 2
+        assert seen[1].text == .Some("pong")
+    }
+}

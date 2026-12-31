@@ -37,3 +37,50 @@ test "real: the same bot logs in over MTProto, reads its profile, and logs out" 
         }
     }
 }
+
+@tag("real")
+test "real: a file ID from Telegram, and the same file over HTTPS and over MTProto" {
+    let (id, unique, whole) = provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        provide { bloodgram.Bot.Live(bloodgram.BotConfig.new(std.sys.Env.var("BOT_TOKEN") ?? "")) } { sticker_over_https()? }
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, bloodgram.client.SessionStore.Memory, bloodgram.client.Progress.Quiet } {
+        let token = std.sys.Env.var("BOT_TOKEN") ?? ""
+        let file = bloodgram.client.FileId.decode(id)?
+        assert file.encode() == id
+        assert file.unique() == unique
+        assert whole.len() > 100
+
+        let keys = bloodgram.client.AppKeys { api_id: std.num.parse_i32(std.sys.Env.var("API_ID") ?? "") ?? 0, api_hash: std.sys.Env.var("API_HASH") ?? "" }
+        let cfg = bloodgram.client.ClientConfig { name: "real", app: keys, bot_token: .Some(token) }
+        let session = bloodgram.client.Session.open(cfg.name)?
+        provide {
+            bloodgram.mtproto.Network.Tcp(bloodgram.mtproto.start_network(session.network_config(), session.network_keys())?),
+            bloodgram.client.Centers.Local(session.dc), bloodgram.client.Online(cfg.app, cfg.device), bloodgram.client.WaitFloods(60),
+            bloodgram.client.Client.Local(session.me, session.bot, session.peers.clone()), bloodgram.client.Ask.Nobody,
+        } {
+            bloodgram.client.start_client(cfg, mut session)?
+            let .Some(remote) = file.file() else { fail bloodgram.AppError { detail: "no file behind the ID" } }
+            assert remote.bytes()? == whole
+
+            // More than one part, there and back.
+            let data: Vec<u8> = []
+            for i in 0..700_000 { data.push((i * 7 % 251).to_u8()) }
+            let sent = bloodgram.client.upload_bytes("numbers.bin", data)?
+            let stored = bloodgram.tl.Api.messages_upload_media(bloodgram.tl.MessagesUploadMedia { peer: .Me, media: .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData { file: sent, mime_type: "application/octet-stream", attributes: [.Filename { file_name: "numbers.bin" }], force_file: true }) })?
+            let back: Option<bloodgram.client.RemoteFile> = if stored is .Document(d) && d.document is .Some(x) { bloodgram.client.document_file(x) } else { .None }
+            let .Some(copy) = back else { fail bloodgram.AppError { detail: "Telegram did not store the file" } }
+            assert copy.bytes()? == data
+            bloodgram.client.stop_client(cfg, mut session)?
+            bloodgram.client.log_out()?
+        }
+    }
+}
+
+/// The ID, the unique ID and the bytes of a sticker from a set that everyone can see.
+priv fn sticker_over_https() -> (str, str, Vec<u8>) needs { bloodgram.Bot } fails { bloodgram.BotError, bloodgram.AppError } {
+    let set = bloodgram.Bot.get_sticker_set(.{ name: "HotCherry" })?
+    if set.stickers.is_empty() { fail bloodgram.AppError { detail: "an empty set" } }
+    let s = set.stickers[0].clone()
+    let path = bloodgram.Bot.get_file(.{ file_id: s.file_id.clone() })?.file_path ?? ""
+    (s.file_id.clone(), s.file_unique_id.clone(), bloodgram.Bot.fetch(path)?)
+}
