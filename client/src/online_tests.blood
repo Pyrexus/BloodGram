@@ -1,0 +1,101 @@
+namespace bloodgram.client
+
+priv fn ends_with(whole: Vec<u8>, end: Vec<u8>) -> bool { whole.len() >= end.len() && whole[whole.len() - end.len()..whole.len()].to_vec() == end }
+
+priv fn ask_file(offset: i64) -> Vec<u8> { bloodgram.tl.encode(bloodgram.tl.UploadGetFile { location: .Takeout, offset, limit: 4 }) }
+
+priv fn yes() -> Vec<u8> { bloodgram.tl.encode(true) }
+
+priv struct Telegram { greeted: Set<i32> = Set.new(), signed_in: Set<i32> = Set.new(), log: Vec<str> = [] }
+
+priv fn new_telegram() -> std.sync.Shared<std.sync.Mutex<Telegram>> { std.sync.Shared.new_mutex<Telegram>(Telegram {}) }
+
+priv fn refuse(code: i32, message: str) -> Result<Vec<u8>, bloodgram.mtproto.CallError> { .Err(.Rpc { code, message: message.clone() }) }
+
+/// The account lives in data center 4 and its file in 5. A query without the greeting is refused
+/// where none came before.
+priv fn Telegram.serve(mut t: Telegram, dc: i32, query: Vec<u8>) -> Result<Vec<u8>, bloodgram.mtproto.CallError> {
+    let wrapped = std.bytes.load_u32_le(query, 0) == 0xda9b0d0d
+    if wrapped { let _ = t.greeted.insert(dc) } else if !t.greeted.contains(dc) { return refuse(400, "CONNECTION_NOT_INITED") }
+    let ticket = bloodgram.tl.AuthExportedAuthorization { id: 9, bytes: bloodgram.tl.Blob { data: [1, 2, 3, 4] } }
+    if ends_with(query, bloodgram.tl.encode(bloodgram.tl.AuthExportAuthorization { dc_id: 5 })) {
+        t.log.push("$dc export")
+        return .Ok(bloodgram.tl.encode(ticket))
+    }
+    if ends_with(query, bloodgram.tl.encode(bloodgram.tl.AuthImportAuthorization { id: 9, bytes: bloodgram.tl.Blob { data: [1, 2, 3, 4] } })) {
+        t.log.push("$dc import")
+        let _ = t.signed_in.insert(dc)
+        return .Ok(yes())
+    }
+    let what = if ends_with(query, ask_file(0)) || ends_with(query, ask_file(4)) { "file" } else { "other" }
+    t.log.push(if wrapped { "$dc $what greeted" } else { "$dc $what" })
+    if dc == 2 { return refuse(303, "USER_MIGRATE_4") }
+    if what == "file" && dc == 4 { return refuse(303, "FILE_MIGRATE_5") }
+    if dc == 5 && !t.signed_in.contains(5) { return refuse(401, "AUTH_KEY_UNREGISTERED") }
+    .Ok(yes())
+}
+
+priv shareable service Seen { fn log() -> Vec<str>; fn forget(); fn serve(dc: i32, query: Vec<u8>) -> Result<Vec<u8>, bloodgram.mtproto.CallError>; }
+
+priv layer Seen.Memory: Seen {
+    let state: std.sync.Shared<std.sync.Mutex<Telegram>> = new_telegram()
+
+    fn log() -> Vec<str> {
+        std.sync.Shared.with_mutex(state, { mut t =>
+            let l = t.log.clone()
+            t.log = []
+            l
+        })
+    }
+
+    /// As if the servers had lost what they knew about the connections.
+    fn forget() {
+        std.sync.Shared.with_mutex(state, { mut t =>
+            t.greeted = Set.new()
+            t.signed_in = Set.new()
+        })
+    }
+
+    fn serve(dc: i32, query: Vec<u8>) -> Result<Vec<u8>, bloodgram.mtproto.CallError> { std.sync.Shared.with_mutex(state, { mut t => t.serve(dc, query) }) }
+}
+
+priv layer FakeNetwork: bloodgram.mtproto.Network needs { Seen } {
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { bloodgram.mtproto.CallError } { match move Seen.serve(dc, query) { .Ok(a) => a, .Err(e) => fail e } }
+    fn events(wait_ms: u64) -> Vec<bloodgram.mtproto.NetworkEvent> { [] }
+    fn keys() -> Vec<bloodgram.mtproto.DcKey> { [] }
+    fn close() {}
+}
+
+test "queries follow the account and its files to their data centers" {
+    provide { Seen.Memory, Centers.Local(2), FakeNetwork, Online(app_keys(), Device {}) } {
+        let other = bloodgram.tl.encode(bloodgram.tl.HelpGetConfig {})
+        assert bloodgram.tl.Api.invoke(other)? == yes()
+        assert Centers.home() == 4
+        assert Seen.log() == ["2 other greeted", "4 other greeted"]
+        assert bloodgram.tl.Api.invoke(other)? == yes()
+        assert Seen.log() == ["4 other"]
+        // The first part of the file is looked for at home, the next goes straight to its place.
+        assert bloodgram.tl.Api.invoke(ask_file(0))? == yes()
+        assert Seen.log() == ["4 file", "4 export", "5 import", "5 file"]
+        assert bloodgram.tl.Api.invoke(ask_file(4))? == yes()
+        assert Seen.log() == ["5 file"]
+        assert Centers.home() == 4
+        Seen.forget()
+        assert bloodgram.tl.Api.invoke(ask_file(4))? == yes()
+        assert Seen.log() == ["5 file greeted", "4 export", "5 import", "5 file"]
+    }
+}
+
+test "a refusal at home is not repeated" {
+    provide { Always401, Centers.Local(4), Online(app_keys(), Device {}) } {
+        let why = try { let _ = bloodgram.tl.Api.invoke(yes())?; "" } catch { e => e.name() }
+        assert why == "AUTH_KEY_UNREGISTERED"
+    }
+}
+
+priv layer Always401: bloodgram.mtproto.Network {
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { bloodgram.mtproto.CallError } { fail .Rpc { code: 401, message: "AUTH_KEY_UNREGISTERED" } }
+    fn events(wait_ms: u64) -> Vec<bloodgram.mtproto.NetworkEvent> { [] }
+    fn keys() -> Vec<bloodgram.mtproto.DcKey> { [] }
+    fn close() {}
+}

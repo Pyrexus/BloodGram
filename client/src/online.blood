@@ -1,0 +1,139 @@
+/// Joins Telegram's API to the connections: the greeting each data center wants, and the way to
+/// the right one. See [data centers](https://core.telegram.org/api/datacenter).
+namespace bloodgram.client
+
+/// What Telegram shows about this program in the account's list of devices.
+pub struct Device {
+    pub model: str = "BloodGram"
+    pub system: str = "Unknown"
+    pub version: str = "0.1.0"
+    pub language: str = "en"
+}
+
+/// Which data center does what. It lives as long as the connections do.
+pub shareable service Centers {
+    /// The one the account lives in.
+    fn home() -> i32;
+    fn move_home(dc: i32);
+    /// Whether `dc` was told who we are.
+    fn greeted(dc: i32) -> bool;
+    fn set_greeted(dc: i32, yes: bool);
+    /// Whether the account is logged in at `dc`.
+    fn signed_in(dc: i32) -> bool;
+    fn set_signed_in(dc: i32, yes: bool);
+    /// Where the file that a query asks for was found before.
+    fn file_place(file: Vec<u8>) -> Option<i32>;
+    fn set_file_place(file: Vec<u8>, dc: i32);
+}
+
+priv struct CenterState { home: i32, greeted: Set<i32> = Set.new(), signed_in: Set<i32> = Set.new(), files: Map<Vec<u8>, i32> = Map.new() }
+
+priv fn center_state(home: i32) -> std.sync.Shared<std.sync.Mutex<CenterState>> { std.sync.Shared.new_mutex<CenterState>(CenterState { home }) }
+
+priv const MAX_FILE_PLACES: u64 = 256
+
+pub layer Centers.Local(home: i32): Centers {
+    let state: std.sync.Shared<std.sync.Mutex<CenterState>> = center_state(home)
+
+    fn home() -> i32 { std.sync.Shared.with_mutex(state, { s => s.home }) }
+
+    fn move_home(dc: i32) { std.sync.Shared.with_mutex(state, { mut s => s.home = dc }) }
+
+    fn greeted(dc: i32) -> bool { std.sync.Shared.with_mutex(state, { s => s.greeted.contains(dc) }) }
+
+    fn set_greeted(dc: i32, yes: bool) { std.sync.Shared.with_mutex(state, { mut s => if yes { let _ = s.greeted.insert(dc) } else { let _ = s.greeted.remove(dc) } }) }
+
+    fn signed_in(dc: i32) -> bool { std.sync.Shared.with_mutex(state, { s => s.signed_in.contains(dc) }) }
+
+    fn set_signed_in(dc: i32, yes: bool) { std.sync.Shared.with_mutex(state, { mut s => if yes { let _ = s.signed_in.insert(dc) } else { let _ = s.signed_in.remove(dc) } }) }
+
+    fn file_place(file: Vec<u8>) -> Option<i32> { std.sync.Shared.with_mutex(state, { s => s.files.lookup(file) }) }
+
+    fn set_file_place(file: Vec<u8>, dc: i32) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.files.len() >= MAX_FILE_PLACES { s.files = Map.new() }
+            s.files.insert(file.clone(), dc)
+        })
+    }
+}
+
+priv const GET_FILE: u32 = 0xbe5335be
+/// `upload.getFile` ends with the offset and the limit, so all parts of a file begin alike.
+priv const GET_FILE_TAIL: u64 = 12
+
+priv fn file_of(query: Vec<u8>) -> Option<Vec<u8>> {
+    if query.len() < 8 + GET_FILE_TAIL || std.bytes.load_u32_le(query, 0) != GET_FILE { return .None }
+    .Some(query[0..query.len() - GET_FILE_TAIL].to_vec())
+}
+
+priv fn greeting(app: AppKeys, d: Device, query: Vec<u8>) -> Vec<u8> {
+    let hello = bloodgram.tl.encode(bloodgram.tl.InitConnection {
+        api_id: app.api_id, device_model: d.model.clone(), system_version: d.system.clone(), app_version: d.version.clone(), system_lang_code: d.language.clone(),
+        lang_pack: "", lang_code: d.language.clone(), query: bloodgram.tl.Query { data: query.clone() },
+    })
+    bloodgram.tl.encode(bloodgram.tl.InvokeWithLayer { layer: bloodgram.tl.LAYER, query: bloodgram.tl.Query { data: hello } })
+}
+
+/// Sends one query to `dc`, with the greeting if it is the first.
+priv fn call_center(app: AppKeys, d: Device, dc: i32, query: Vec<u8>) -> Vec<u8> needs { bloodgram.mtproto.Network, Centers } fails { bloodgram.tl.ApiError } {
+    let tries: u64 = 0
+    loop {
+        let known = Centers.greeted(dc)
+        let sent = if known { query.clone() } else { greeting(app, d, query) }
+        match move (try bloodgram.mtproto.Network.call(dc, sent)) {
+            .Ok(answer) => {
+                Centers.set_greeted(dc, true)
+                return answer
+            },
+            .Err(.Rpc { code, message }) => {
+                tries += 1
+                if (message == "CONNECTION_NOT_INITED" || message == "CONNECTION_LAYER_INVALID") && known && tries < 3 {
+                    Centers.set_greeted(dc, false)
+                    continue
+                }
+                fail bloodgram.tl.ApiError.Rpc { code, message: message.clone() }
+            },
+            .Err(.Lost { detail }) => fail bloodgram.tl.ApiError.Network { detail: detail.clone() },
+            .Err(.Closed) => fail bloodgram.tl.ApiError.Network { detail: "the client was stopped" },
+        }
+    }
+}
+
+/// Takes the login of the home data center to `dc`.
+priv fn sign_in_at(app: AppKeys, d: Device, dc: i32) needs { bloodgram.mtproto.Network, Centers } fails { bloodgram.tl.ApiError } {
+    let answer = call_center(app, d, Centers.home(), bloodgram.tl.encode(bloodgram.tl.AuthExportAuthorization { dc_id: dc }))?
+    let ticket = bloodgram.tl.decode<bloodgram.tl.AuthExportedAuthorization>(move answer) catch { e => fail bloodgram.tl.ApiError.Decode(e) }
+    let _ = call_center(app, d, dc, bloodgram.tl.encode(bloodgram.tl.AuthImportAuthorization { id: ticket.id, bytes: ticket.bytes.clone() }))?
+    Centers.set_signed_in(dc, true)
+}
+
+/// Telegram's API over real connections. It follows Telegram to another data center when an
+/// account or a file lives there.
+pub layer Online(app: AppKeys, device: Device): bloodgram.tl.Api needs { bloodgram.mtproto.Network, Centers } {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let file = file_of(query)
+        let away: Option<i32> = if file is .Some(f) { Centers.file_place(f) } else { .None }
+        let moves: u64 = 0
+        loop {
+            let home = Centers.home()
+            let dc = away ?? home
+            if dc != home && !Centers.signed_in(dc) { sign_in_at(app, device, dc)? }
+            let why = match move (try call_center(app, device, dc, query)) { .Ok(answer) => return answer, .Err(e) => e }
+            moves += 1
+            if moves > 4 { fail why }
+            let name = why.name()
+            if why.migrate_to() is .Some(n) {
+                let next = n.to_i32()
+                if name.starts_with("FILE_MIGRATE") || name.starts_with("STATS_MIGRATE") {
+                    away = .Some(next)
+                    if file is .Some(f) { Centers.set_file_place(f, next) }
+                } else {
+                    away = .None
+                    Centers.move_home(next)
+                }
+            } else if dc != home && name == "AUTH_KEY_UNREGISTERED" {
+                Centers.set_signed_in(dc, false)
+            } else { fail why }
+        }
+    }
+}
