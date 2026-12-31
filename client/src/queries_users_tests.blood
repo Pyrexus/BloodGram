@@ -1,0 +1,225 @@
+/// Schema-level query and answer tests for users, contacts, account settings, and cloud password.
+namespace bloodgram.client
+
+test "queries: contacts and blocking" {
+    let u5: Who = .Id(5)
+    let list: Vec<PhoneContact> = [
+        PhoneContact { phone: "+10000000001", first_name: "Ada", last_name: "Lovelace" },
+        PhoneContact { phone: "+10000000002", first_name: "Grace" },
+    ]
+
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<()> = try Client.add_contact(u5, "Ada")
+        assert only_asked(bloodgram.tl.ContactsAddContact { add_phone_privacy_exception: false, id: .InputUser { user_id: 5, access_hash: 50 }, first_name: "Ada", last_name: "", phone: "" })
+
+        let _: Option<()> = try Client.add_contact(u5, "Ada", "Lovelace", "+10000000001", true)
+        assert only_asked(bloodgram.tl.ContactsAddContact { add_phone_privacy_exception: true, id: .InputUser { user_id: 5, access_hash: 50 }, first_name: "Ada", last_name: "Lovelace", phone: "+10000000001" })
+
+        let _: Option<()> = try Client.delete_contacts([u5.clone()])
+        assert only_asked(bloodgram.tl.ContactsDeleteContacts { id: [.InputUser { user_id: 5, access_hash: 50 }] })
+
+        let _: Option<bloodgram.tl.ContactsImportedContacts> = try Client.import_contacts(list)
+        assert only_asked(bloodgram.tl.ContactsImportContacts { contacts: [
+            bloodgram.tl.InputContact { client_id: 0, phone: "+10000000001", first_name: "Ada", last_name: "Lovelace" },
+            bloodgram.tl.InputContact { client_id: 1, phone: "+10000000002", first_name: "Grace", last_name: "" },
+        ] })
+
+        let _: Option<bloodgram.tl.ContactsFound> = try Client.search_contacts("ada", 15)
+        assert only_asked(bloodgram.tl.ContactsSearch { q: "ada", limit: 15 })
+
+        let _: Option<()> = try Client.set_contact_note(u5, "colleague")
+        assert only_asked(bloodgram.tl.ContactsUpdateContactNote { id: .InputUser { user_id: 5, access_hash: 50 }, note: bloodgram.tl.TextWithEntities { text: "colleague", entities: [] } })
+
+        let _: Option<()> = try Client.block_user(u5)
+        assert only_asked(bloodgram.tl.ContactsBlock { id: ada() })
+
+        let _: Option<()> = try Client.unblock_user(u5)
+        assert only_asked(bloodgram.tl.ContactsUnblock { id: ada() })
+
+        let _: Option<Vec<bloodgram.tl.PeerBlocked>> = try Client.get_blocked_message_senders(10, 25)
+        assert only_asked(bloodgram.tl.ContactsGetBlocked { offset: 10, limit: 25 })
+    }
+}
+
+test "queries: user profile, username, status, emoji, and profile audio" {
+    let ch: Who = .Id(channel_id(7))
+    let doc1: bloodgram.tl.InputDocument = .InputDocument { id: 101, access_hash: 202, file_reference: bloodgram.tl.Blob { data: [1] } }
+    let doc2: bloodgram.tl.InputDocument = .InputDocument { id: 303, access_hash: 404, file_reference: bloodgram.tl.Blob { data: [2] } }
+    let p_in: bloodgram.tl.InputPhoto = .InputPhoto { id: 11, access_hash: 22, file_reference: bloodgram.tl.Blob { data: [3] } }
+    let bday = bloodgram.tl.Birthday { day: 10, month: 12, year: .Some(1815) }
+    let emoji_st = bloodgram.tl.EmojiStatus.EmojiStatus { document_id: 98765, until: .Some(5000) }
+
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<bool> = try Client.check_username("@alice")
+        assert only_asked(bloodgram.tl.AccountCheckUsername { username: "alice" })
+
+        // Leading '@' should be stripped consistently with check_username and set_chat_username.
+        let _: Option<()> = try Client.set_username("@alice")
+        assert only_asked(bloodgram.tl.AccountUpdateUsername { username: "alice" })
+
+        let _: Option<()> = try Client.update_profile(.Some("Ada"), .Some("L"), .Some("bio"))
+        assert only_asked(bloodgram.tl.AccountUpdateProfile { first_name: .Some("Ada"), last_name: .Some("L"), about: .Some("bio") })
+
+        let _: Option<()> = try Client.update_status(true)
+        assert only_asked(bloodgram.tl.AccountUpdateStatus { offline: true })
+
+        let _: Option<()> = try Client.update_birthday(.Some(bday.clone()))
+        assert only_asked(bloodgram.tl.AccountUpdateBirthday { birthday: .Some(bday) })
+
+        let _: Option<()> = try Client.update_birthday(.None)
+        assert only_asked(bloodgram.tl.AccountUpdateBirthday { birthday: .None })
+
+        let _: Option<()> = try Client.set_emoji_status(emoji_st.clone())
+        assert only_asked(bloodgram.tl.AccountUpdateEmojiStatus { emoji_status: emoji_st })
+
+        let _: Option<bloodgram.tl.AccountEmojiStatuses> = try Client.get_default_emoji_statuses()
+        assert only_asked(bloodgram.tl.AccountGetDefaultEmojiStatuses { hash: 0 })
+
+        let _: Option<()> = try Client.set_personal_channel(.Some(ch.clone()))
+        assert only_asked(bloodgram.tl.AccountUpdatePersonalChannel { channel: test_place() })
+
+        let _: Option<()> = try Client.set_personal_channel(.None)
+        assert only_asked(bloodgram.tl.AccountUpdatePersonalChannel { channel: .Empty })
+
+        let _: Option<()> = try Client.delete_profile_photos([p_in.clone()])
+        assert only_asked(bloodgram.tl.PhotosDeletePhotos { id: [p_in] })
+
+        let _: Option<()> = try Client.add_profile_audio(doc1.clone())
+        assert only_asked(bloodgram.tl.AccountSaveMusic { unsave: false, id: doc1.clone(), after_id: .None })
+
+        let _: Option<()> = try Client.add_profile_audio(doc1.clone(), .Some(doc2.clone()))
+        assert only_asked(bloodgram.tl.AccountSaveMusic { unsave: false, id: doc1.clone(), after_id: .Some(doc2.clone()) })
+
+        let _: Option<()> = try Client.remove_profile_audio(doc1.clone())
+        assert only_asked(bloodgram.tl.AccountSaveMusic { unsave: true, id: doc1.clone(), after_id: .None })
+
+        let _: Option<()> = try Client.set_profile_audio_position(doc1.clone(), .Some(doc2.clone()))
+        assert only_asked(bloodgram.tl.AccountSaveMusic { unsave: false, id: doc1, after_id: .Some(doc2) })
+    }
+}
+
+test "queries: account TTL and privacy settings" {
+    let g_priv = bloodgram.tl.GlobalPrivacySettings {
+        archive_and_mute_new_noncontact_peers: true,
+        keep_archived_unmuted: false,
+        hide_read_marks: true,
+        new_noncontact_peers_require_premium: false,
+    }
+
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<()> = try Client.set_inactive_session_ttl(180)
+        assert only_asked(bloodgram.tl.AccountSetAuthorizationTTL { authorization_ttl_days: 180 })
+
+        let _: Option<i32> = try Client.get_account_ttl()
+        assert only_asked(bloodgram.tl.AccountGetAccountTTL {})
+
+        let _: Option<()> = try Client.set_account_ttl(365)
+        assert only_asked(bloodgram.tl.AccountSetAccountTTL { ttl: bloodgram.tl.AccountDaysTTL { days: 365 } })
+
+        let _: Option<Vec<bloodgram.tl.PrivacyRule>> = try Client.get_privacy(.StatusTimestamp)
+        assert only_asked(bloodgram.tl.AccountGetPrivacy { key: .StatusTimestamp })
+
+        let _: Option<Vec<bloodgram.tl.PrivacyRule>> = try Client.set_privacy(.PhoneNumber, [.AllowContacts, .DisallowAll])
+        assert only_asked(bloodgram.tl.AccountSetPrivacy { key: .PhoneNumber, rules: [.AllowContacts, .DisallowAll] })
+
+        let _: Option<bloodgram.tl.GlobalPrivacySettings> = try Client.get_global_privacy_settings()
+        assert only_asked(bloodgram.tl.AccountGetGlobalPrivacySettings {})
+
+        let _: Option<bloodgram.tl.GlobalPrivacySettings> = try Client.set_global_privacy_settings(g_priv.clone())
+        assert only_asked(bloodgram.tl.AccountSetGlobalPrivacySettings { settings: g_priv })
+    }
+}
+
+test "answers: get_me, get_users, contacts count, user photos, audios, and profile photo upload" {
+    let u5: Who = .Id(5)
+    let me_u: bloodgram.tl.User = .User(bloodgram.tl.UserData { id: 1, access_hash: .Some(10), first_name: .Some("Me") })
+    let u_new: bloodgram.tl.User = .User(bloodgram.tl.UserData { id: 91, access_hash: .Some(910) })
+    let photo_empty: bloodgram.tl.Photo = .Empty { id: 1 }
+    let doc_empty: bloodgram.tl.Document = .Empty { id: 2 }
+
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode([me_u.clone()].to_vec()),
+        bloodgram.tl.encode([u_new.clone()].to_vec()),
+        bloodgram.tl.encode(bloodgram.tl.ContactsContacts.Contacts { contacts: [], saved_count: 1, users: [me_u.clone(), u_new.clone()] }),
+        bloodgram.tl.encode(bloodgram.tl.PhotosPhotos.Slice { count: 7, photos: [photo_empty.clone()], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.PhotosPhotos.Slice { count: 7, photos: [], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.UsersSavedMusic.SavedMusic { count: 4, documents: [doc_empty] }),
+        bloodgram.tl.encode(bloodgram.tl.UsersSavedMusic.NotModified { count: 4 }),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.PhotosPhoto { photo: photo_empty.clone(), users: [] }),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.PhotosPhoto { photo: photo_empty, users: [] }),
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder(answers) } {
+        let me = Client.get_me()?
+        assert only_asked(bloodgram.tl.UsersGetUsers { id: [.Me] })
+        assert me is .User(d) && d.id == 1
+
+        let us = Client.get_users([u5.clone()])?
+        assert only_asked(bloodgram.tl.UsersGetUsers { id: [.InputUser { user_id: 5, access_hash: 50 }] })
+        assert us.len() == 1
+        assert Client.known(91) is .Some(_)
+
+        assert Client.get_contacts_count()? == 2
+        assert only_asked(bloodgram.tl.ContactsGetContacts { hash: 0 })
+
+        assert Client.get_user_photos(u5, 2, 10)?.len() == 1
+        assert only_asked(bloodgram.tl.PhotosGetUserPhotos { user_id: .InputUser { user_id: 5, access_hash: 50 }, offset: 2, max_id: 0, limit: 10 })
+
+        assert Client.get_user_photos_count(u5)? == 7
+        assert only_asked(bloodgram.tl.PhotosGetUserPhotos { user_id: .InputUser { user_id: 5, access_hash: 50 }, offset: 0, max_id: 0, limit: 1 })
+
+        assert Client.get_chat_audios(u5, 1, 20)?.len() == 1
+        assert only_asked(bloodgram.tl.UsersGetSavedMusic { id: .InputUser { user_id: 5, access_hash: 50 }, offset: 1, limit: 20, hash: 0 })
+
+        assert Client.get_chat_audios_count(u5)? == 4
+        assert only_asked(bloodgram.tl.UsersGetSavedMusic { id: .InputUser { user_id: 5, access_hash: 50 }, offset: 0, limit: 1, hash: 0 })
+
+        let _ = Client.set_profile_photo(.Bytes { data: [1, 2, 3], name: "a.jpg" }, false)?
+        let p_qs = Asked.queries()
+        Asked.forget()
+        assert p_qs.len() == 2
+        let up_p = bloodgram.tl.decode<bloodgram.tl.PhotosUploadProfilePhoto>(p_qs[1].clone())?
+        assert up_p.file is .Some(_)
+        assert up_p.video is .None
+
+        let _ = Client.set_profile_photo(.Bytes { data: [4, 5, 6], name: "v.mp4" }, true)?
+        let v_qs = Asked.queries()
+        Asked.forget()
+        assert v_qs.len() == 2
+        let up_v = bloodgram.tl.decode<bloodgram.tl.PhotosUploadProfilePhoto>(v_qs[1].clone())?
+        assert up_v.file is .None
+        assert up_v.video is .Some(_)
+    }
+}
+
+test "queries: cloud password and transfer_chat_ownership" {
+    let ch: Who = .Id(channel_id(7))
+    let u5: Who = .Id(5)
+    let no_pw = bloodgram.tl.AccountPassword { has_password: false, new_algo: .Unknown, new_secure_algo: .Unknown, secure_random: bloodgram.tl.Blob { data: [] } }
+    let has_pw = bloodgram.tl.AccountPassword { has_password: true, current_algo: .Some(.Unknown), srp_B: .Some(bloodgram.tl.Blob { data: [1] }), srp_id: .Some(9), new_algo: .Unknown, new_secure_algo: .Unknown, secure_random: bloodgram.tl.Blob { data: [] } }
+
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(has_pw),
+        bloodgram.tl.encode(no_pw.clone()),
+        bloodgram.tl.encode(no_pw.clone()),
+        bloodgram.tl.encode(no_pw),
+    ]
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder(answers) } {
+        let already = try { Client.enable_cloud_password("pw", "hint", .Some("a@example.com"))?; false } catch { bloodgram.tl.ApiError.Rpc { message: "PASSWORD_ALREADY_SET", .. } => true, _ => false }
+        assert already
+        assert only_asked(bloodgram.tl.AccountGetPassword {})
+
+        let no_change = try { Client.change_cloud_password("old", "new", "h")?; false } catch { PasswordError.NotSet => true, _ => false }
+        assert no_change
+        assert only_asked(bloodgram.tl.AccountGetPassword {})
+
+        let no_remove = try { Client.remove_cloud_password("old")?; false } catch { PasswordError.NotSet => true, _ => false }
+        assert no_remove
+        assert only_asked(bloodgram.tl.AccountGetPassword {})
+
+        let no_transfer = try { Client.transfer_chat_ownership(ch, u5, "old")?; false } catch { PasswordError.NotSet => true, _ => false }
+        assert no_transfer
+        assert only_asked(bloodgram.tl.AccountGetPassword {})
+    }
+}
