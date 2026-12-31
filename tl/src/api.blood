@@ -1,0 +1,23 @@
+/// The Telegram API: one function for each method of the schema.
+namespace bloodgram.tl
+
+/// Sends queries to Telegram. Call the methods through `Api.messages_send_message(..)` and the rest.
+pub shareable service Api {
+    /// Sends the encoded `query` and returns the encoded answer.
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { ApiError };
+}
+
+@derive(std.Eq, std.Show)
+pub enum ApiError {
+    /// Telegram refused the query, for example with 420 and `FLOOD_WAIT_30`.
+    Rpc { code: i32, message: str },
+    /// The answer does not follow the schema.
+    Decode(TlError),
+    /// The connection was lost. Whether Telegram acted on the query is unknown.
+    Network { detail: str },
+}
+
+priv fn api_call<Q: Tl, A: Tl>(query: Q) -> A needs { Api } fails { ApiError } {
+    let answer = Api.invoke(encode<Q>(query))?
+    decode<A>(move answer) catch { e => fail ApiError.Decode(e) }
+}

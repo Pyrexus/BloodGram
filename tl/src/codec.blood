@@ -1,0 +1,239 @@
+/// Reading and writing TL, the binary format of MTProto.
+/// See [Binary data serialization](https://core.telegram.org/mtproto/serialize).
+namespace bloodgram.tl
+
+/// Data that does not follow the schema; `at` is the byte position.
+@derive(std.Eq, std.Show)
+pub enum TlError {
+    /// The data ends too early.
+    Short { at: u64 },
+    /// `id` is not a constructor of `expected`, or this library's layer does not know it.
+    Unknown { id: u32, expected: str, at: u64 },
+    /// Values are nested deeper than any real answer.
+    TooDeep { at: u64 },
+}
+
+/// Walks over received bytes.
+pub struct Reader { data: Vec<u8>, at: u64, depth: u64 }
+
+pub fn Reader.new(move data: Vec<u8>) -> Reader { Reader { data, at: 0, depth: 0 } }
+
+pub fn Reader.at(r: Reader) -> u64 { r.at }
+
+pub fn Reader.left(r: Reader) -> u64 { r.data.len() - r.at }
+
+/// Moves over `n` bytes and returns where they start.
+priv fn Reader.step(mut r: Reader, n: u64) -> u64 fails { TlError } {
+    if n > r.left() { fail TlError.Short { at: r.at } }
+    let from = r.at
+    r.at += n
+    from
+}
+
+pub fn Reader.u32(mut r: Reader) -> u32 fails { TlError } {
+    let at = r.step(4)?
+    std.bytes.load_u32_le(r.data, at)
+}
+
+/// The next constructor number, without moving on.
+pub fn Reader.peek(r: Reader) -> u32 { if r.left() < 4 { 0 } else { std.bytes.load_u32_le(r.data, r.at) } }
+
+/// The next `n` bytes as they are.
+pub fn Reader.raw(mut r: Reader, n: u64) -> Vec<u8> fails { TlError } {
+    let at = r.step(n)?
+    r.data[at..at + n].to_vec()
+}
+
+/// All bytes that are left.
+pub fn Reader.rest(mut r: Reader) -> Vec<u8> {
+    let from = r.at
+    r.at = r.data.len()
+    r.data[from..r.at].to_vec()
+}
+
+/// A TL `bytes` or `string`: a length, the bytes, and zeros up to a multiple of four.
+pub fn Reader.blob(mut r: Reader) -> Vec<u8> fails { TlError } {
+    let start = r.at
+    let n = r.data[r.step(1)?].to_u64()
+    if n == 254 {
+        let at = r.step(3)?
+        n = r.data[at].to_u64() | (r.data[at + 1].to_u64() << 8) | (r.data[at + 2].to_u64() << 16)
+    } else if n == 255 {
+        fail TlError.Short { at: start }
+    }
+    let out = r.raw(n)?
+    let used = r.at - start
+    let _ = r.step((4 - used % 4) % 4)?
+    out
+}
+
+/// Counts how deep a value is nested. Call `leave` when it is read.
+pub fn Reader.enter(mut r: Reader) fails { TlError } {
+    if r.depth >= 64 { fail TlError.TooDeep { at: r.at } }
+    r.depth += 1
+}
+
+pub fn Reader.leave(mut r: Reader) { r.depth -= 1 }
+
+/// A value that TL can carry. Generated for all types of the schema.
+pub trait Tl {
+    fn put(x: Self, mut out: std.bytes.Bytes)
+    fn take(mut r: Reader) -> Self fails { TlError }
+}
+
+pub fn encode<T: Tl>(x: T) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(64)
+    Tl.put<T>(x, mut out)
+    out.into_vec()
+}
+
+pub fn decode<T: Tl>(move data: Vec<u8>) -> T fails { TlError } {
+    let r = Reader.new(move data)
+    Tl.take<T>(mut r)?
+}
+
+pub fn put_blob(b: [u8], mut out: std.bytes.Bytes) {
+    let n = b.len()
+    let head: u64 = if n < 254 { 1 } else { 4 }
+    if n < 254 { out.push_byte(n.to_u8()) } else {
+        out.push_byte(254)
+        out.push_u24_le(n.to_u32())
+    }
+    out.push_bytes(b)
+    for _ in 0..(4 - (n + head) % 4) % 4 { out.push_byte(0) }
+}
+
+pub const VECTOR: u32 = 0x1cb5c415
+pub const BOOL_TRUE: u32 = 0x997275b5
+pub const BOOL_FALSE: u32 = 0xbc799737
+
+impl Tl for i32 {
+    fn put(x: i32, mut out: std.bytes.Bytes) { out.push_u32_le(x.cast_unsigned()) }
+    fn take(mut r: Reader) -> i32 fails { TlError } {
+        let at = r.step(4)?
+        std.bytes.load_i32_le(r.data, at)
+    }
+}
+
+impl Tl for i64 {
+    fn put(x: i64, mut out: std.bytes.Bytes) { out.push_u64_le(x.cast_unsigned()) }
+    fn take(mut r: Reader) -> i64 fails { TlError } {
+        let at = r.step(8)?
+        std.bytes.load_i64_le(r.data, at)
+    }
+}
+
+impl Tl for f64 {
+    fn put(x: f64, mut out: std.bytes.Bytes) { out.push_u64_le(x.to_bits()) }
+    fn take(mut r: Reader) -> f64 fails { TlError } {
+        let at = r.step(8)?
+        std.f64.from_bits(std.bytes.load_u64_le(r.data, at))
+    }
+}
+
+impl Tl for bool {
+    fn put(x: bool, mut out: std.bytes.Bytes) { out.push_u32_le(if x { BOOL_TRUE } else { BOOL_FALSE }) }
+    fn take(mut r: Reader) -> bool fails { TlError } {
+        let at = r.at
+        match r.u32()? {
+            0x997275b5 => true,
+            0xbc799737 => false,
+            id => fail TlError.Unknown { id, expected: "Bool", at },
+        }
+    }
+}
+
+/// Telegram's strings are UTF-8; bytes that are not are replaced, so that one bad name does not
+/// lose a whole answer.
+impl Tl for str {
+    fn put(x: str, mut out: std.bytes.Bytes) { put_blob(std.bytes.of_str(x), mut out) }
+    fn take(mut r: Reader) -> str fails { TlError } { std.text.from_utf8_lossy(r.blob()?) }
+}
+
+/// TL's `bytes`.
+@derive(std.Eq, std.Show)
+pub struct Blob { pub data: Vec<u8> }
+
+impl Tl for Blob {
+    fn put(x: Blob, mut out: std.bytes.Bytes) { put_blob(x.data, mut out) }
+    fn take(mut r: Reader) -> Blob fails { TlError } { Blob { data: r.blob()? } }
+}
+
+/// A finished query inside another one, such as `invokeWithLayer`; it has no length of its own.
+@derive(std.Eq, std.Show)
+pub struct Query { pub data: Vec<u8> }
+
+impl Tl for Query {
+    fn put(x: Query, mut out: std.bytes.Bytes) { out.push_bytes(x.data) }
+    fn take(mut r: Reader) -> Query fails { TlError } { Query { data: r.rest() } }
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Int128 { pub bytes: [u8; 16] }
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Int256 { pub bytes: [u8; 32] }
+
+impl Tl for Int128 {
+    fn put(x: Int128, mut out: std.bytes.Bytes) { out.push_bytes(x.bytes) }
+    fn take(mut r: Reader) -> Int128 fails { TlError } {
+        let at = r.step(16)?
+        let bytes: [u8; 16] = [0; 16]
+        for i in 0..16 { bytes[i] = r.data[at + i] }
+        Int128 { bytes }
+    }
+}
+
+impl Tl for Int256 {
+    fn put(x: Int256, mut out: std.bytes.Bytes) { out.push_bytes(x.bytes) }
+    fn take(mut r: Reader) -> Int256 fails { TlError } {
+        let at = r.step(32)?
+        let bytes: [u8; 32] = [0; 32]
+        for i in 0..32 { bytes[i] = r.data[at + i] }
+        Int256 { bytes }
+    }
+}
+
+impl<T: Tl> Tl for Vec<T> {
+    fn put(x: Vec<T>, mut out: std.bytes.Bytes) {
+        out.push_u32_le(VECTOR)
+        put_items(x, mut out)
+    }
+    fn take(mut r: Reader) -> Vec<T> fails { TlError } {
+        let at = r.at
+        let id = r.u32()?
+        if id != VECTOR { fail TlError.Unknown { id, expected: "Vector", at } }
+        take_items<T>(mut r)?
+    }
+}
+
+/// The count and the items of a vector, without its constructor number.
+pub fn put_items<T: Tl>(x: Vec<T>, mut out: std.bytes.Bytes) {
+    out.push_u32_le(x.len().to_u32())
+    for i in x { Tl.put<T>(i, mut out) }
+}
+
+pub fn take_items<T: Tl>(mut r: Reader) -> Vec<T> fails { TlError } {
+    let at = r.at
+    let n = r.u32()?.to_u64()
+    // Every item takes at least four bytes, so a false count cannot reserve much memory.
+    if n * 4 > r.left() { fail TlError.Short { at } }
+    let out: Vec<T> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(Tl.take<T>(mut r)?) }
+    out
+}
+
+/// Reads the constructor number `id`, which starts a value of type `name`.
+pub fn Reader.expect(mut r: Reader, id: u32, name: str) fails { TlError } {
+    let at = r.at
+    let found = r.u32()?
+    if found != id { fail TlError.Unknown { id: found, expected: name.clone(), at } }
+}
+
+/// A `vector` without its constructor number, which a few old types use.
+pub struct Bare<T> { pub items: Vec<T> }
+
+impl<T: Tl> Tl for Bare<T> {
+    fn put(x: Bare<T>, mut out: std.bytes.Bytes) { put_items(x.items, mut out) }
+    fn take(mut r: Reader) -> Bare<T> fails { TlError } { Bare { items: take_items<T>(mut r)? } }
+}
