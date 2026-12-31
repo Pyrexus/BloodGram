@@ -1,0 +1,41 @@
+namespace bloodgram.client
+
+priv fn person() -> bloodgram.tl.User { .User(bloodgram.tl.UserData { id: 5, access_hash: .Some(1), first_name: .Some("Ada") }) }
+
+priv const KEYS_ID: i32 = 1
+
+priv fn app_keys() -> AppKeys { AppKeys { api_id: KEYS_ID, api_hash: "x" } }
+
+/// Answers every query with `answer`, or fails with `error` if that is not empty.
+priv layer Always(answer: Vec<u8>, error: str): bloodgram.tl.Api {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        if !error.is_empty() { fail .Rpc { code: 401, message: error.clone() } }
+        answer.clone()
+    }
+}
+
+test "a phone login goes from the code to the user" {
+    let sent = bloodgram.tl.AuthSentCode.SentCode { type: .App { length: 5 }, phone_code_hash: "h", timeout: .Some(60) }
+    let code = SentCode { phone: "", hash: "", how: .App { length: 5 }, timeout: .None }
+    provide { Always(bloodgram.tl.encode(sent), "") } {
+        if send_code(app_keys(), "+1 (555) 0001")? is .CodeSent(c) { code = c }
+    }
+    assert code.phone == "15550001" && code.hash == "h" && code.timeout == .Some(60)
+    provide { Always(bloodgram.tl.encode(bloodgram.tl.AuthAuthorization.Authorization { user: person() }), "") } { assert code.sign_in(" 12345 ")? is .Done(_) }
+    provide { Always(bloodgram.tl.encode(bloodgram.tl.AuthAuthorization.SignUpRequired {}), "") } { assert code.sign_in("12345")? is .SignUpNeeded { .. } }
+    provide { Always([], "SESSION_PASSWORD_NEEDED") } { assert code.sign_in("12345")? is .PasswordNeeded }
+    provide { Always([], "PHONE_CODE_INVALID") } {
+        let name = try { let _ = code.sign_in("1")?; "" } catch { e => e.name() }
+        assert name == "PHONE_CODE_INVALID"
+    }
+}
+
+test "a QR login shows a link, moves, and ends" {
+    let token = bloodgram.tl.Blob { data: [255, 254, 253] }
+    provide { Always(bloodgram.tl.encode(bloodgram.tl.AuthLoginToken.LoginToken { expires: 9, token: token.clone() }), "") } {
+        let link = if qr_login(app_keys())? is .Show { link, .. } { link.clone() } else { "" }
+        assert link == "tg://login?token=__79"
+    }
+    provide { Always(bloodgram.tl.encode(bloodgram.tl.AuthLoginToken.MigrateTo { dc_id: 4, token: token.clone() }), "") } { assert qr_login(app_keys())? is .MoveTo { dc: 4, .. } }
+    provide { Always(bloodgram.tl.encode(bloodgram.tl.AuthLoginToken.Success { authorization: .Authorization { user: person() } }), "") } { assert qr_finish(token)? is .Login(.Done(_)) }
+}

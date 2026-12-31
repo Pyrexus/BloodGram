@@ -1,0 +1,116 @@
+/// Logging in: with a phone number, with a QR code, or as a bot.
+/// See [User Authorization](https://core.telegram.org/api/auth).
+namespace bloodgram.client
+
+/// What https://my.telegram.org gives to the author of an app.
+pub struct AppKeys { pub api_id: i32, pub api_hash: str }
+
+/// Where a login stands.
+pub enum LoginStep {
+    Done(bloodgram.tl.User),
+    /// The account has a second password.
+    PasswordNeeded,
+    /// The phone number has no account yet. Show the terms, then call `SentCode.sign_up`.
+    SignUpNeeded { terms: Option<bloodgram.tl.HelpTermsOfService> },
+    /// Telegram sent a code; `SentCode.how` tells where to.
+    CodeSent(SentCode),
+    /// Telegram asks for a payment before it sends a code to this number.
+    PaymentRequired(bloodgram.tl.AuthSentCodePaymentRequiredData),
+}
+
+/// A code on its way to the user.
+pub struct SentCode {
+    pub phone: str
+    pub hash: str
+    pub how: bloodgram.tl.AuthSentCodeType
+    /// After so many seconds `resend` may be used.
+    pub timeout: Option<i32>
+}
+
+/// Asks Telegram to send a login code to `phone`.
+pub fn send_code(app: AppKeys, phone: str) -> LoginStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let number = phone_digits(phone)
+    let sent = bloodgram.tl.Api.auth_send_code(bloodgram.tl.AuthSendCode { phone_number: number.clone(), api_id: app.api_id, api_hash: app.api_hash.clone(), settings: bloodgram.tl.CodeSettings {} })?
+    code_step(number, sent)
+}
+
+/// Sends the code again, by the next way Telegram offers.
+pub fn SentCode.resend(c: SentCode) -> LoginStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    code_step(c.phone, bloodgram.tl.Api.auth_resend_code(bloodgram.tl.AuthResendCode { phone_number: c.phone.clone(), phone_code_hash: c.hash.clone() })?)
+}
+
+/// Makes the code useless.
+pub fn SentCode.cancel(c: SentCode) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let _ = bloodgram.tl.Api.auth_cancel_code(bloodgram.tl.AuthCancelCode { phone_number: c.phone.clone(), phone_code_hash: c.hash.clone() })?
+}
+
+/// Logs in with the code the user received. A wrong code fails with `PHONE_CODE_INVALID`, an old
+/// one with `PHONE_CODE_EXPIRED`.
+pub fn SentCode.sign_in(c: SentCode, code: str) -> LoginStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let request = bloodgram.tl.AuthSignIn { phone_number: c.phone.clone(), phone_code_hash: c.hash.clone(), phone_code: .Some(code.trim().clone()) }
+    let answer = bloodgram.tl.Api.auth_sign_in(request) catch {
+        e => if e.name() == "SESSION_PASSWORD_NEEDED" { return .PasswordNeeded } else { fail e },
+    }
+    done_step(answer)
+}
+
+/// Creates the account after `SignUpNeeded`.
+pub fn SentCode.sign_up(c: SentCode, first_name: str, last_name: str = "") -> LoginStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    done_step(bloodgram.tl.Api.auth_sign_up(bloodgram.tl.AuthSignUp { phone_number: c.phone.clone(), phone_code_hash: c.hash.clone(), first_name: first_name.clone(), last_name: last_name.clone() })?)
+}
+
+/// Logs in as the bot that `token` belongs to.
+pub fn sign_in_bot(app: AppKeys, token: str) -> LoginStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    done_step(bloodgram.tl.Api.auth_import_bot_authorization(bloodgram.tl.AuthImportBotAuthorization { flags: 0, api_id: app.api_id, api_hash: app.api_hash.clone(), bot_auth_token: token.clone() })?)
+}
+
+/// Where a login by QR code stands.
+pub enum QrStep {
+    /// Show `link` as a QR code. Ask again when `updateLoginToken` arrives or at the time `expires`.
+    Show { link: str, expires: i32 },
+    /// The account lives in another data center: connect to it, then call `qr_finish(token)`.
+    MoveTo { dc: i32, token: bloodgram.tl.Blob },
+    Login(LoginStep),
+}
+
+/// Begins a login by QR code, or asks how it stands. `except` lists accounts already logged in here.
+pub fn qr_login(app: AppKeys, except: Vec<i64> = []) -> QrStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let answer = bloodgram.tl.Api.auth_export_login_token(bloodgram.tl.AuthExportLoginToken { api_id: app.api_id, api_hash: app.api_hash.clone(), except_ids: except.clone() }) catch {
+        e => if e.name() == "SESSION_PASSWORD_NEEDED" { return .Login(.PasswordNeeded) } else { fail e },
+    }
+    qr_step(answer)
+}
+
+/// Ends a login by QR code in the data center it moved to.
+pub fn qr_finish(token: bloodgram.tl.Blob) -> QrStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let answer = bloodgram.tl.Api.auth_import_login_token(bloodgram.tl.AuthImportLoginToken { token: token.clone() }) catch {
+        e => if e.name() == "SESSION_PASSWORD_NEEDED" { return .Login(.PasswordNeeded) } else { fail e },
+    }
+    qr_step(answer)
+}
+
+priv fn qr_step(t: bloodgram.tl.AuthLoginToken) -> QrStep {
+    match t {
+        .LoginToken { expires, token } => .Show { link: "tg://login?token=${std.enc.base64_str(token.data, .UrlNoPad)}", expires },
+        .MigrateTo { dc_id, token } => .MoveTo { dc: dc_id, token: token.clone() },
+        .Success { authorization } => .Login(done_step(authorization)),
+    }
+}
+
+priv fn code_step(phone: str, sent: bloodgram.tl.AuthSentCode) -> LoginStep {
+    match sent {
+        .SentCode { type, phone_code_hash, timeout, .. } => .CodeSent(SentCode { phone: phone.clone(), hash: phone_code_hash.clone(), how: type.clone(), timeout }),
+        .Success { authorization } => done_step(authorization),
+        .PaymentRequired(d) => .PaymentRequired(d.clone()),
+    }
+}
+
+priv fn done_step(a: bloodgram.tl.AuthAuthorization) -> LoginStep {
+    match a {
+        .Authorization { user, .. } => .Done(user.clone()),
+        .SignUpRequired { terms_of_service } => .SignUpNeeded { terms: terms_of_service.clone() },
+    }
+}
+
+/// Ends the login and makes its key useless.
+pub fn log_out() needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.auth_log_out(bloodgram.tl.AuthLogOut {})? }
