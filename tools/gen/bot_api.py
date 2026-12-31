@@ -437,6 +437,92 @@ def shortcuts():
     return o
 
 
+# Tests: every type and every method is encoded and decoded once.
+def sample(t, level):
+    """JSON text of a `t`: with all fields at level 0, only with the required ones below."""
+    if t == "RichText":
+        return '"x"'
+    if t == "Update":
+        return '{"update_id":7,"message":%s}' % sample("Message", 1)
+    if t in ("InputFile", "str", "ChatId"):
+        return "7" if t == "ChatId" else '"x"'
+    if t in ("i64", "f64", "bool"):
+        return {"i64": "7", "f64": "1.5", "bool": "true"}[t]
+    if "one_of" in T[t]:
+        return sample(T[t]["one_of"][0], level)
+    return sample_object(t, T[t].get("fields", []), level)
+
+
+def sample_object(owner, fs, level):
+    parts = []
+    for f in fs:
+        if level and not f["required"]:
+            continue
+        b, d = kind(f)
+        if "const" in f:
+            v = json.dumps(f["const"])
+        elif owner == "InaccessibleMessage" and f["name"] == "date":
+            v = "0"
+        else:
+            v = "" if d and level > 3 else sample(b, level + 1)
+            v = "[" * d + v + "]" * d
+        parts.append(f'"{f["name"]}":{v}')
+    return "{" + ",".join(parts) + "}"
+
+
+def chunks(xs, n):
+    return [xs[i:i + n] for i in range(0, len(xs), n)]
+
+
+def type_tests():
+    o = ["/// Reads `s` as a `T` and writes it again; the error if it cannot be read.", "priv fn again<T: std.Json>(s: str) -> str {",
+         "    let v = std.json.decode<T>(s) catch { e => return e.format() }", "    std.json.encode(v)", "}", ""]
+    lines = []
+    for t in S["types"]:
+        n = t["name"]
+        if n in HAND:
+            continue
+        values = [sample(n, 0)]
+        if "one_of" in t:
+            seen = set()
+            values = []
+            for m in t["one_of"]:
+                if m not in T:
+                    continue
+                tag = next((f["const"] for f in T[m]["fields"] if "const" in f), m)
+                if tag not in seen:
+                    seen.add(tag)
+                    values.append(sample(m, 1))
+        for v in values:
+            lines.append((n, v))
+    for i, part in enumerate(chunks(lines, 40)):
+        o.append(f'test "generated types, part {i + 1}" {{')
+        o += [f'    std.test.assert_eq("{n}", again<{n}>(r#"{v}"#), r#"{v}"#)' for n, v in part]
+        o += ["}", ""]
+    for n in [t["name"] for t in S["types"] if "one_of" in t and tagged(t["name"])[0]]:
+        first = sample(T[n]["one_of"][0], 1)
+        lines = [f'    assert !((std.json.decode<{n}>(r#"{first}"#)?) is .Unknown(_))']
+        o += [f'test "{n} tells its kinds apart" {{', *lines, f'    std.test.assert_eq("unknown", again<{n}>(r#"{{"{tagged(n)[0]}":"new kind","x":[1]}}"#), r#"{{"{tagged(n)[0]}":"new kind","x":[1]}}"#)', "}", ""]
+    return o
+
+
+def method_tests():
+    o = []
+    for i, part in enumerate(chunks(S["methods"], 20)):
+        o.append(f'test "generated methods, part {i + 1}" {{')
+        o.append("    provide { Bot.Mock } {")
+        for m in part:
+            P = pascal(m["name"])
+            b, d = base(m["returns"]) if m["returns"] != "Message or True" else ("Message", 0)
+            result = "[" * d + sample(b, 1) + "]" * d
+            params = sample_object(P, m["params"], 0)
+            o += [f'        MockBot.on("{m["name"]}", .Result(r#"{result}"#))',
+                  f'        let _ = Bot.{snake(m["name"])}(std.json.decode<{P}>(r#"{params}"#)?)?',
+                  f'        std.test.assert_eq("{m["name"]}", last_call(), r#"{m["name"]} {params}"#)']
+        o += ["    }", "}", ""]
+    return o + ["priv fn last_call() -> str needs { MockBot } {", "    let calls = MockBot.calls()", "    let c = calls[calls.len() - 1].clone()", '    "${c.method} ${c.params}"', "}"]
+
+
 def write(path, lines):
     p = ROOT / path
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -460,6 +546,8 @@ def main():
     write("src/types/gen_attach.blood", [x for t in S["types"] if t["name"] in HOLD and t["name"] != "InputFile" for x in attach_type(t)])
     write("src/bot/gen_methods.blood", [x for m in S["methods"] for x in method(m)] + table())
     write("src/bot/gen_shortcuts.blood", shortcuts())
+    write("src/types/gen_types_tests.blood", type_tests())
+    write("src/bot/gen_methods_tests.blood", method_tests())
     groups = {}
     for k, (root, rec) in SCC.items():
         if rec:
