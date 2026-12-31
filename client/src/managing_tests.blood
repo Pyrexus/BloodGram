@@ -1,0 +1,52 @@
+namespace bloodgram.client
+
+test "only the revoke flag tells reading a bot token from replacing it" {
+    let bot: bloodgram.tl.InputUser = .InputUser { user_id: 5, access_hash: 50 }
+    let answer = bloodgram.tl.encode(bloodgram.tl.BotsExportedBotToken { token: "t" })
+    provide { Client.Local(1, false, friends()) } {
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.BotsExportBotToken { bot: bot.clone(), revoke: false }), answer.clone()) } { assert Client.get_managed_bot_token(.Id(5))? == "t" }
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.BotsExportBotToken { bot, revoke: true }), answer) } { assert Client.replace_managed_bot_token(.Id(5))? == "t" }
+    }
+}
+
+test "a new keyboard leaves the text of an inline message alone" {
+    let id: bloodgram.tl.InputBotInlineMessageID = .InputBotInlineMessageID { dc_id: 2, id: 9, access_hash: 3 }
+    let q = bloodgram.tl.MessagesEditInlineBotMessage { id: id.clone(), message: .None }
+    provide { Expect(bloodgram.tl.encode(q), bloodgram.tl.encode(true)) } { Client.edit_inline_reply_markup(id, .None)? }
+}
+
+test "a query for a business account is wrapped with its connection" {
+    let inner = bloodgram.tl.encode(bloodgram.tl.MessagesDeleteMessages { revoke: true, id: [3, 4] })
+    let q = bloodgram.tl.InvokeWithBusinessConnection { connection_id: "c1", query: bloodgram.tl.Query { data: inner } }
+    provide { Expect(bloodgram.tl.encode(q), bloodgram.tl.encode(bloodgram.tl.MessagesAffectedMessages { pts: 1, pts_count: 2 })) } {
+        assert Client.delete_business_messages("c1", [3, 4])? == 2
+    }
+}
+
+test "accepting an offer for a gift does not decline it" {
+    provide { Client.Local(1, false, []) } {
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.PaymentsResolveStarGiftOffer { decline: false, offer_msg_id: 8 }), nothing()) } { Client.process_gift_purchase_offer(8, true)? }
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.PaymentsResolveStarGiftOffer { decline: true, offer_msg_id: 8 }), nothing()) } { Client.process_gift_purchase_offer(8, false)? }
+    }
+}
+
+test "usernames of a channel and of the account are ordered in their own ways" {
+    let names: Vec<str> = ["b", "a"]
+    provide { Client.Local(1, false, friends()) } {
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.AccountReorderUsernames { order: names.clone() }), bloodgram.tl.encode(true)) } { Client.reorder_active_usernames(names)? }
+        provide { Expect(bloodgram.tl.encode(bloodgram.tl.ChannelsReorderUsernames { channel: test_place(), order: names.clone() }), bloodgram.tl.encode(true)) } { Client.reorder_active_usernames(names, .Some(.Id(channel_id(7))))? }
+    }
+}
+
+test "an answer that a poll does not have cannot be removed" {
+    let poll = bloodgram.tl.Poll { id: 1, question: bloodgram.tl.TextWithEntities { text: "?", entities: [] }, answers: [], hash: 0 }
+    let m: bloodgram.tl.Message = .Message(bloodgram.tl.MessageData { id: 2, peer_id: .User { user_id: 5 }, date: 1, message: "", media: .Some(.Poll { poll, results: bloodgram.tl.PollResults {} }) })
+    provide { Client.Local(1, false, friends()), Script([bloodgram.tl.encode(bloodgram.tl.MessagesMessages.Messages { messages: [m], topics: [], chats: [], users: [] })]) } {
+        let refused = try { Client.delete_poll_option(.Id(5), 2, 0)?; false } catch { bloodgram.tl.ApiError.Rpc { message, .. } => message == "OPTION_INVALID", _ => false }
+        assert refused
+    }
+}
+
+test "a direct chat's history is deleted to the end" {
+    provide { Client.Local(1, false, friends()), Script([history_part(4), history_part(0)]) } { Client.delete_direct_messages_chat_topic_history(.Id(channel_id(7)), .Id(5))? }
+}
