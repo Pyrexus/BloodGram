@@ -1,0 +1,457 @@
+namespace bloodgram.mtproto
+
+/// Message direction for MTProto 2.0 key derivation (`x = 0` vs `x = 8`) and `msg_id` parity.
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    /// Client-to-server (`x = 0`, even `msg_id`).
+    ClientToServer,
+    /// Server-to-client (`x = 8`, odd `msg_id`).
+    ServerToClient,
+}
+
+/// 256-bit AES key and 256-bit AES-IGE IV derived by MTProto 2.0 KDFs.
+@derive(Copy, Eq, Show)
+pub struct AesKeyIv {
+    pub key: [u8; 32]
+    pub iv: [u8; 32]
+}
+
+/// Decrypted and verified MTProto 2.0 encrypted message envelope.
+@derive(Eq, Show)
+pub struct DecryptedMessage {
+    pub salt: u64
+    pub session_id: u64
+    pub msg_id: u64
+    pub seq_no: u32
+    pub data: Vec<u8>
+}
+
+/// Errors returned by MTProto 2.0 KDF and message encryption/decryption.
+@derive(Copy, Eq, Show)
+pub enum KdfError {
+    /// `auth_key` must be 256 bytes (2048 bits).
+    InvalidAuthKeyLength { got: u64 },
+    /// `msg_key` must be 16 bytes (128 bits).
+    InvalidMsgKeyLength { got: u64 },
+    /// `new_nonce` must be 32 bytes, `server_nonce` must be 16 bytes, `auth_key_aux_hash` must be 8 bytes.
+    InvalidNonceLength { got: u64, expected: u64 },
+    /// `new_nonce_hash` number must be 1, 2, or 3.
+    InvalidHashNumber { got: u8 },
+    /// Packet is shorter than 72 bytes (24 header + 48 min ciphertext) or ciphertext is not 16-byte aligned.
+    InvalidPacketLength { got: u64 },
+    /// `auth_key_id` in external header does not match `auth_key`.
+    AuthKeyIdMismatch,
+    /// Decrypted plaintext does not match `msg_key` (checked in constant time).
+    MsgKeyMismatch,
+    /// Decrypted `session_id` does not match the active session.
+    SessionIdMismatch,
+    /// Decrypted `msg_id` has wrong parity for the direction (even for client, odd for server).
+    InvalidMsgIdParity { msg_id: u64 },
+    /// Message length is not divisible by 4.
+    LengthNotDivisibleBy4 { length: u32 },
+    /// Message length is negative (as signed i32) or exceeds the decrypted buffer.
+    LengthOutOfBounds { length: u32, max: u64 },
+    /// Padding length is outside `12..=1024` or total plaintext is not 16-byte aligned.
+    InvalidPaddingLength { got: u64 },
+    /// Underlying AES error.
+    Aes(AesError),
+}
+
+priv fn dir_offset(dir: Direction) -> u64 {
+    match dir {
+        Direction.ClientToServer => 0u64,
+        Direction.ServerToClient => 8u64,
+    }
+}
+
+/// Computes the 8-byte `auth_key_id` (64 lower-order bits = last 8 bytes of `SHA1(auth_key)`).
+pub fn auth_key_id(auth_key: [u8]) -> [u8; 8] fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    let h = std.crypto.sha1(auth_key)
+    let out: [u8; 8] = [0u8; 8]
+    for i in 0..8 { out[i] = h[12 + i] }
+    out
+}
+
+/// Computes `auth_key_id` as a little-endian `u64`.
+pub fn auth_key_id_u64(auth_key: [u8]) -> u64 fails { KdfError } {
+    let id = auth_key_id(auth_key)?
+    std.bytes.load_u64_le(id, 0)
+}
+
+/// Computes the 8-byte `auth_key_aux_hash` (64 higher-order bits = first 8 bytes of `SHA1(auth_key)`).
+pub fn auth_key_aux_hash(auth_key: [u8]) -> [u8; 8] fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    let h = std.crypto.sha1(auth_key)
+    let out: [u8; 8] = [0u8; 8]
+    for i in 0..8 { out[i] = h[i] }
+    out
+}
+
+/// Derives `tmp_aes_key` and `tmp_aes_iv` from 32-byte `new_nonce` and 16-byte `server_nonce`
+/// used during auth key creation (`req_DH_params` / `set_client_DH_params`).
+pub fn tmp_aes_key_iv(new_nonce: [u8], server_nonce: [u8]) -> AesKeyIv fails { KdfError } {
+    if new_nonce.len() != 32 { fail KdfError.InvalidNonceLength { got: new_nonce.len(), expected: 32 } }
+    if server_nonce.len() != 16 { fail KdfError.InvalidNonceLength { got: server_nonce.len(), expected: 16 } }
+
+    let s1 = std.crypto.Sha1.new()
+    s1.update(new_nonce)
+    s1.update(server_nonce)
+    let h1 = s1.finish()
+
+    let s2 = std.crypto.Sha1.new()
+    s2.update(server_nonce)
+    s2.update(new_nonce)
+    let h2 = s2.finish()
+
+    let s3 = std.crypto.Sha1.new()
+    s3.update(new_nonce)
+    s3.update(new_nonce)
+    let h3 = s3.finish()
+
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..20 { key[i] = h1[i] }
+    for i in 0..12 { key[20 + i] = h2[i] }
+
+    let iv: [u8; 32] = [0u8; 32]
+    for i in 0..8 { iv[i] = h2[12 + i] }
+    for i in 0..20 { iv[8 + i] = h3[i] }
+    for i in 0..4 { iv[28 + i] = new_nonce[i] }
+
+    AesKeyIv { key, iv }
+}
+
+/// Computes `new_nonce_hash1`, `new_nonce_hash2`, or `new_nonce_hash3` (`number` in 1..=3):
+/// 128 lower-order bits (last 16 bytes) of `SHA1(new_nonce + [number] + auth_key_aux_hash)`.
+pub fn new_nonce_hash(new_nonce: [u8], number: u8, aux_hash: [u8]) -> [u8; 16] fails { KdfError } {
+    if new_nonce.len() != 32 { fail KdfError.InvalidNonceLength { got: new_nonce.len(), expected: 32 } }
+    if aux_hash.len() != 8 { fail KdfError.InvalidNonceLength { got: aux_hash.len(), expected: 8 } }
+    if number < 1u8 || number > 3u8 { fail KdfError.InvalidHashNumber { got: number } }
+    let s = std.crypto.Sha1.new()
+    s.update(new_nonce)
+    let tag: [u8; 1] = [number]
+    s.update(tag)
+    s.update(aux_hash)
+    let h = s.finish()
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16 { out[i] = h[4 + i] }
+    out
+}
+
+/// Computes the initial 64-bit `server_salt = substr(new_nonce, 0, 8) XOR substr(server_nonce, 0, 8)`.
+pub fn initial_server_salt(new_nonce: [u8], server_nonce: [u8]) -> u64 fails { KdfError } {
+    if new_nonce.len() != 32 { fail KdfError.InvalidNonceLength { got: new_nonce.len(), expected: 32 } }
+    if server_nonce.len() != 16 { fail KdfError.InvalidNonceLength { got: server_nonce.len(), expected: 16 } }
+    let a = std.bytes.load_u64_le(new_nonce, 0)
+    let b = std.bytes.load_u64_le(server_nonce, 0)
+    a ^ b
+}
+
+/// Computes MTProto 2.0 `msg_key` (middle 128 bits of `SHA256(auth_key[88+x..120+x] + plaintext)`).
+pub fn derive_msg_key(auth_key: [u8], dir: Direction, plaintext: [u8]) -> [u8; 16] fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    let x = dir_offset(dir)
+    let h = std.crypto.Sha256.new()
+    h.update(auth_key[88 + x..120 + x])
+    h.update(plaintext)
+    let large = h.finish()
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16 { out[i] = large[8 + i] }
+    out
+}
+
+/// Derives MTProto 2.0 `aes_key` and `aes_iv` from `auth_key`, `msg_key`, and `dir`.
+pub fn derive_aes_key_iv(auth_key: [u8], msg_key: [u8], dir: Direction) -> AesKeyIv fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    if msg_key.len() != 16 { fail KdfError.InvalidMsgKeyLength { got: msg_key.len() } }
+    let x = dir_offset(dir)
+
+    let ha = std.crypto.Sha256.new()
+    ha.update(msg_key)
+    ha.update(auth_key[x..x + 36])
+    let sha_a = ha.finish()
+
+    let hb = std.crypto.Sha256.new()
+    hb.update(auth_key[40 + x..76 + x])
+    hb.update(msg_key)
+    let sha_b = hb.finish()
+
+    let key: [u8; 32] = [0u8; 32]
+    let iv: [u8; 32] = [0u8; 32]
+    for i in 0..8 {
+        key[i] = sha_a[i]
+        iv[i] = sha_b[i]
+    }
+    for i in 0..16 {
+        key[8 + i] = sha_b[8 + i]
+        iv[8 + i] = sha_a[8 + i]
+    }
+    for i in 0..8 {
+        key[24 + i] = sha_a[24 + i]
+        iv[24 + i] = sha_b[24 + i]
+    }
+    AesKeyIv { key, iv }
+}
+
+/// Returns the minimal valid MTProto 2.0 padding length (in `12..=27`) so that
+/// `32 + payload_len + padding_len` is divisible by 16.
+pub fn min_padding_len(payload_len: u64) -> u64 {
+    let rem = (32 + payload_len + 12) % 16
+    if rem == 0 { 12 } else { 12 + (16 - rem) }
+}
+
+/// Encrypts an MTProto 2.0 message envelope (pure: caller provides `padding` of 12..=1024 random bytes
+/// such that `32 + payload.len() + padding.len()` is a multiple of 16).
+pub fn encrypt_message(
+    auth_key: [u8],
+    dir: Direction,
+    salt: u64,
+    session_id: u64,
+    msg_id: u64,
+    seq_no: u32,
+    payload: [u8],
+    padding: [u8],
+) -> Vec<u8> fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    if payload.len() >= 0x8000_0000u64 {
+        fail KdfError.LengthOutOfBounds { length: 0x8000_0000u32, max: 0x7fff_ffffu64 }
+    }
+    if payload.len() % 4 != 0 {
+        fail KdfError.LengthNotDivisibleBy4 { length: payload.len().to_u32() }
+    }
+    if padding.len() < 12 || padding.len() > 1024 {
+        fail KdfError.InvalidPaddingLength { got: padding.len() }
+    }
+    let plain_len = 32 + payload.len() + padding.len()
+    if plain_len % 16 != 0 {
+        fail KdfError.InvalidPaddingLength { got: padding.len() }
+    }
+
+    let plain: Vec<u8> = Vec.with_capacity(plain_len)
+    plain.push_u64_le(salt)
+    plain.push_u64_le(session_id)
+    plain.push_u64_le(msg_id)
+    plain.push_u32_le(seq_no)
+    plain.push_u32_le(payload.len().to_u32())
+    plain.push_bytes(payload)
+    plain.push_bytes(padding)
+
+    let ak_id = auth_key_id(auth_key)?
+    let msg_key = derive_msg_key(auth_key, dir, plain)?
+    let ki = derive_aes_key_iv(auth_key, msg_key, dir)?
+    let ct = try { ige_encrypt(ki.key, ki.iv, plain)? } catch { e => fail KdfError.Aes(e) }
+
+    let out: Vec<u8> = Vec.with_capacity(24 + ct.len())
+    out.push_bytes(ak_id)
+    out.push_bytes(msg_key)
+    out.push_bytes(ct)
+    out
+}
+
+/// Decrypts and validates an MTProto 2.0 encrypted message envelope, performing every check
+/// required by `mtproto_security_guidelines.html`:
+/// - `auth_key_id` match (constant-time)
+/// - `msg_key` match after decryption (constant-time, checked before any inner field error)
+/// - `session_id` match
+/// - `msg_id` parity for `dir`
+/// - `message_data_length` non-negative, divisible by 4, and within buffer bounds
+/// - padding length in `12..=1024`
+pub fn decrypt_message(
+    auth_key: [u8],
+    dir: Direction,
+    expected_session_id: u64,
+    packet: [u8],
+) -> DecryptedMessage fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    if packet.len() < 72 || (packet.len() - 24) % 16 != 0 {
+        fail KdfError.InvalidPacketLength { got: packet.len() }
+    }
+
+    let expected_ak_id = auth_key_id(auth_key)?
+    if !std.crypto.ct_eq_fixed(packet[0..8], expected_ak_id) {
+        fail KdfError.AuthKeyIdMismatch
+    }
+
+    let msg_key = packet[8..24]
+    let ki = derive_aes_key_iv(auth_key, msg_key, dir)?
+    let plain = try { ige_decrypt(ki.key, ki.iv, packet[24..packet.len()])? } catch { e => fail KdfError.Aes(e) }
+
+    // Security guideline: verify msg_key in constant time immediately after decryption,
+    // before inspecting or reporting any error on inner fields.
+    let expected_msg_key = derive_msg_key(auth_key, dir, plain)?
+    if !std.crypto.ct_eq_fixed(msg_key, expected_msg_key) {
+        fail KdfError.MsgKeyMismatch
+    }
+
+    let salt = std.bytes.load_u64_le(plain, 0)
+    let session_id = std.bytes.load_u64_le(plain, 8)
+    let msg_id = std.bytes.load_u64_le(plain, 16)
+    let seq_no = std.bytes.load_u32_le(plain, 24)
+    let msg_len = std.bytes.load_u32_le(plain, 28)
+
+    if session_id != expected_session_id {
+        fail KdfError.SessionIdMismatch
+    }
+
+    let parity_ok = match dir {
+        Direction.ClientToServer => (msg_id & 1u64) == 0u64,
+        Direction.ServerToClient => (msg_id & 1u64) == 1u64,
+    }
+    if !parity_ok {
+        fail KdfError.InvalidMsgIdParity { msg_id }
+    }
+
+    let max_data = plain.len() - 32
+    if msg_len >= 0x8000_0000u32 || msg_len.to_u64() > max_data {
+        fail KdfError.LengthOutOfBounds { length: msg_len, max: max_data }
+    }
+    if msg_len % 4u32 != 0u32 {
+        fail KdfError.LengthNotDivisibleBy4 { length: msg_len }
+    }
+
+    let pad_len = max_data - msg_len.to_u64()
+    if pad_len < 12 || pad_len > 1024 {
+        fail KdfError.InvalidPaddingLength { got: pad_len }
+    }
+
+    let data = plain.view_of()[32..32 + msg_len.to_u64()].to_vec()
+    DecryptedMessage { salt, session_id, msg_id, seq_no, data }
+}
+
+/// Derives MTProto 1.0 `aes_key` and `aes_iv` from `auth_key`, `msg_key`, and `dir`
+/// (used for `auth.bindTempAuthKey` inner encryption per `api_pfs.html` and TDLib `td/mtproto/KDF.cpp`).
+pub fn derive_aes_key_iv_v1(auth_key: [u8], msg_key: [u8], dir: Direction) -> AesKeyIv fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    if msg_key.len() != 16 { fail KdfError.InvalidMsgKeyLength { got: msg_key.len() } }
+    let x = dir_offset(dir)
+
+    let sa = std.crypto.Sha1.new()
+    sa.update(msg_key)
+    sa.update(auth_key[x..x + 32])
+    let sha_a = sa.finish()
+
+    let sb = std.crypto.Sha1.new()
+    sb.update(auth_key[32 + x..48 + x])
+    sb.update(msg_key)
+    sb.update(auth_key[48 + x..64 + x])
+    let sha_b = sb.finish()
+
+    let sc = std.crypto.Sha1.new()
+    sc.update(auth_key[64 + x..96 + x])
+    sc.update(msg_key)
+    let sha_c = sc.finish()
+
+    let sd = std.crypto.Sha1.new()
+    sd.update(msg_key)
+    sd.update(auth_key[96 + x..128 + x])
+    let sha_d = sd.finish()
+
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..8 { key[i] = sha_a[i] }
+    for i in 0..12 { key[8 + i] = sha_b[8 + i] }
+    for i in 0..12 { key[20 + i] = sha_c[4 + i] }
+
+    let iv: [u8; 32] = [0u8; 32]
+    for i in 0..12 { iv[i] = sha_a[8 + i] }
+    for i in 0..8 { iv[12 + i] = sha_b[i] }
+    for i in 0..4 { iv[20 + i] = sha_c[16 + i] }
+    for i in 0..8 { iv[24 + i] = sha_d[i] }
+
+    AesKeyIv { key, iv }
+}
+
+/// Encrypts a message envelope under MTProto 1.0 rules (required by `auth.bindTempAuthKey` in `api_pfs.html`).
+/// `padding` must be `0..=15` random bytes such that `32 + payload.len() + padding.len()` is divisible by 16.
+pub fn encrypt_message_v1(
+    auth_key: [u8],
+    dir: Direction,
+    salt: u64,
+    session_id: u64,
+    msg_id: u64,
+    seq_no: u32,
+    payload: [u8],
+    padding: [u8],
+) -> Vec<u8> fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    if payload.len() >= 0x8000_0000u64 {
+        fail KdfError.LengthOutOfBounds { length: 0x8000_0000u32, max: 0x7fff_ffffu64 }
+    }
+    if payload.len() % 4 != 0 {
+        fail KdfError.LengthNotDivisibleBy4 { length: payload.len().to_u32() }
+    }
+    if padding.len() > 15 {
+        fail KdfError.InvalidPaddingLength { got: padding.len() }
+    }
+    let plain_len = 32 + payload.len() + padding.len()
+    if plain_len % 16 != 0 {
+        fail KdfError.InvalidPaddingLength { got: padding.len() }
+    }
+
+    let plain: Vec<u8> = Vec.with_capacity(plain_len)
+    plain.push_u64_le(salt)
+    plain.push_u64_le(session_id)
+    plain.push_u64_le(msg_id)
+    plain.push_u32_le(seq_no)
+    plain.push_u32_le(payload.len().to_u32())
+    plain.push_bytes(payload)
+
+    // MTProto 1.0 msg_key = lower 128 bits (bytes 4..20) of SHA1(unpadded plaintext).
+    let h = std.crypto.sha1(plain)
+    let msg_key: [u8; 16] = [0u8; 16]
+    for i in 0..16 { msg_key[i] = h[4 + i] }
+
+    plain.push_bytes(padding)
+
+    let ak_id = auth_key_id(auth_key)?
+    let ki = derive_aes_key_iv_v1(auth_key, msg_key, dir)?
+    let ct = try { ige_encrypt(ki.key, ki.iv, plain)? } catch { e => fail KdfError.Aes(e) }
+
+    let out: Vec<u8> = Vec.with_capacity(24 + ct.len())
+    out.push_bytes(ak_id)
+    out.push_bytes(msg_key)
+    out.push_bytes(ct)
+    out
+}
+
+/// Decrypts and verifies an MTProto 1.0 encrypted message envelope (constant-time `msg_key` check).
+pub fn decrypt_message_v1(
+    auth_key: [u8],
+    dir: Direction,
+    packet: [u8],
+) -> DecryptedMessage fails { KdfError } {
+    if auth_key.len() != 256 { fail KdfError.InvalidAuthKeyLength { got: auth_key.len() } }
+    if packet.len() < 56 || (packet.len() - 24) % 16 != 0 {
+        fail KdfError.InvalidPacketLength { got: packet.len() }
+    }
+    let expected_ak_id = auth_key_id(auth_key)?
+    if !std.crypto.ct_eq_fixed(packet[0..8], expected_ak_id) {
+        fail KdfError.AuthKeyIdMismatch
+    }
+    let msg_key = packet[8..24]
+    let ki = derive_aes_key_iv_v1(auth_key, msg_key, dir)?
+    let plain = try { ige_decrypt(ki.key, ki.iv, packet[24..packet.len()])? } catch { e => fail KdfError.Aes(e) }
+
+    let salt = std.bytes.load_u64_le(plain, 0)
+    let session_id = std.bytes.load_u64_le(plain, 8)
+    let msg_id = std.bytes.load_u64_le(plain, 16)
+    let seq_no = std.bytes.load_u32_le(plain, 24)
+    let msg_len = std.bytes.load_u32_le(plain, 28)
+
+    let max_data = plain.len() - 32
+    let len_bad = msg_len >= 0x8000_0000u32
+        || msg_len.to_u64() > max_data
+        || (msg_len % 4u32) != 0u32
+        || (max_data - msg_len.to_u64()) > 15
+    let check_len = if len_bad { plain.len() } else { 32 + msg_len.to_u64() }
+    let h = std.crypto.sha1(plain.view_of()[0..check_len])
+    let expected_mk: [u8; 16] = [0u8; 16]
+    for i in 0..16 { expected_mk[i] = h[4 + i] }
+    if !std.crypto.ct_eq_fixed(msg_key, expected_mk) {
+        fail KdfError.MsgKeyMismatch
+    }
+    if len_bad {
+        fail KdfError.LengthOutOfBounds { length: msg_len, max: max_data }
+    }
+    let data = plain.view_of()[32..32 + msg_len.to_u64()].to_vec()
+    DecryptedMessage { salt, session_id, msg_id, seq_no, data }
+}

@@ -1,0 +1,168 @@
+namespace bloodgram.mtproto
+
+fn kdf_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+/// Helper that builds a validly-signed MTProto 2.0 packet from raw inner plaintext bytes
+/// (so tests can craft malformed inner lengths/padding with a valid `msg_key`).
+fn craft_raw_packet(auth_key: [u8], dir: Direction, raw_plain: [u8]) -> Vec<u8> fails { KdfError, AesError } {
+    let ak_id = auth_key_id(auth_key)?
+    let mk = derive_msg_key(auth_key, dir, raw_plain)?
+    let ki = derive_aes_key_iv(auth_key, mk, dir)?
+    let ct = ige_encrypt(ki.key, ki.iv, raw_plain)?
+    let out: Vec<u8> = Vec.with_capacity(24 + ct.len())
+    out.push_bytes(ak_id)
+    out.push_bytes(mk)
+    out.push_bytes(ct)
+    out
+}
+
+test "kdf official auth_key sample vectors" {
+    let new_nonce = kdf_hx("bf8cb5bd9c5b4fe7cf24d64d281f89311576d53c0da65a83267e57315414c9a6")?
+    let server_nonce = kdf_hx("63248f6748214eab8a2f4cc876e11974")?
+    let auth_key = kdf_hx("8e1081a1b5ca1b399a9a9d7e08bb9a9182ab634f8c03f2a49f944e2f944a9c71edba61a32a70d3dadeb33752ae515b16b2d8e75039c40ebe18136775c3727372a8df486606d671fd63842df0a44acc31e68b7b1ec6a731a1dc5c748f0cb46ac00fde363f0520b51d9b59eae519ea511a8e8591fc7010df0b07cdbab04013dd85172cb54555dc5c982ea0a5dcf4411e798d338b823161fd8c93100b7a426186b4c16f9113521081c8d2075872f4a0cf238034843dc01f2c26828721a2e2ffd93a9b0142b8df6355c43d9aef5b448f1cc0d84e0e72a7ff494d4cc3b1650050ddec5dc321ada68e420f45098280ceab58a1cbfaa60fff3218e56b4741143ac5a6f0")?
+
+    let ki = tmp_aes_key_iv(new_nonce, server_nonce)?
+    assert std.enc.hex_str(ki.key) == "16f548177058e8d39c41cbad4d419446beb12eb9b8f5ad28ea824b8015f17d81"
+    assert std.enc.hex_str(ki.iv) == "c4d14166c1378e35c698460047dbb6075441be9984611c28837357ebbf8cb5bd"
+
+    let ak_id = auth_key_id(auth_key)?
+    assert std.enc.hex_str(ak_id) == "1107fdad56df3016"
+    let aux = auth_key_aux_hash(auth_key)?
+    assert std.enc.hex_str(aux) == "0314f29bc8b246fc"
+
+    assert std.enc.hex_str(new_nonce_hash(new_nonce, 1u8, aux)?) == "aa404b58df404d8f363772b14ce5a56f"
+    assert std.enc.hex_str(new_nonce_hash(new_nonce, 2u8, aux)?) == "3d22465abbb1e7d4108388fc9422029c"
+    assert std.enc.hex_str(new_nonce_hash(new_nonce, 3u8, aux)?) == "dbc41564d2177f5a2f4da44914cc2793"
+
+    let salt = initial_server_salt(new_nonce, server_nonce)?
+    let want_salt = std.bytes.load_u64_le(new_nonce, 0) ^ std.bytes.load_u64_le(server_nonce, 0)
+    assert salt == want_salt
+}
+
+test "kdf encrypt and decrypt round-trip both directions" {
+    let auth_key: Vec<u8> = []
+    for i in 0..256 { auth_key.push(i.to_u8()) }
+    let payload = kdf_hx("f18e7ebe0102030405060708090a0b0c")? // 16 bytes
+    let pad_len = min_padding_len(payload.len())
+    assert pad_len == 16
+    let padding: Vec<u8> = Vec.filled(pad_len, 0xa5u8)
+
+    // Client -> Server (even msg_id)
+    let pkt_c2s = encrypt_message(
+        auth_key, Direction.ClientToServer,
+        0x1122334455667788u64, 0x99aabbccddeeff00u64,
+        0x664670610004f478u64, 1u32, payload, padding,
+    )?
+    let dec_c2s = decrypt_message(auth_key, Direction.ClientToServer, 0x99aabbccddeeff00u64, pkt_c2s)?
+    assert dec_c2s.salt == 0x1122334455667788u64
+    assert dec_c2s.session_id == 0x99aabbccddeeff00u64
+    assert dec_c2s.msg_id == 0x664670610004f478u64
+    assert dec_c2s.seq_no == 1u32
+    assert dec_c2s.data == payload
+
+    // Server -> Client (odd msg_id)
+    let pkt_s2c = encrypt_message(
+        auth_key, Direction.ServerToClient,
+        0x1122334455667788u64, 0x99aabbccddeeff00u64,
+        0x664670610004f479u64, 2u32, payload, padding,
+    )?
+    let dec_s2c = decrypt_message(auth_key, Direction.ServerToClient, 0x99aabbccddeeff00u64, pkt_s2c)?
+    assert dec_s2c.msg_id == 0x664670610004f479u64
+    assert dec_s2c.data == payload
+
+    // Decrypting C2S packet as S2C must fail MsgKeyMismatch
+    let wrong_dir = try {
+        let _ = decrypt_message(auth_key, Direction.ServerToClient, 0x99aabbccddeeff00u64, pkt_c2s)?
+        false
+    } catch { KdfError.MsgKeyMismatch => true, _ => false }
+    assert wrong_dir
+}
+
+test "kdf decrypt rejects tampered auth_key_id, msg_key, ciphertext, and bad packet lengths" {
+    let auth_key: Vec<u8> = Vec.filled(256, 0x33u8)
+    let payload: Vec<u8> = Vec.filled(12, 0x44u8)
+    let padding: Vec<u8> = Vec.filled(min_padding_len(12), 0x55u8) // 20 bytes
+    let pkt = encrypt_message(auth_key, Direction.ServerToClient, 1u64, 42u64, 101u64, 0u32, payload, padding)?
+
+    // Short packet
+    let r_short = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 42u64, pkt.view_of()[0..40])?; false } catch { KdfError.InvalidPacketLength { .. } => true, _ => false }
+    assert r_short
+
+    // Unaligned ciphertext
+    let unaligned = pkt.clone()
+    unaligned.push(0u8)
+    let r_unaligned = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 42u64, unaligned)?; false } catch { KdfError.InvalidPacketLength { .. } => true, _ => false }
+    assert r_unaligned
+
+    // Tampered auth_key_id
+    let bad_akid = pkt.clone()
+    bad_akid[0] = bad_akid[0] ^ 1u8
+    let r_akid = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 42u64, bad_akid)?; false } catch { KdfError.AuthKeyIdMismatch => true, _ => false }
+    assert r_akid
+
+    // Tampered msg_key
+    let bad_mk = pkt.clone()
+    bad_mk[10] = bad_mk[10] ^ 1u8
+    let r_mk = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 42u64, bad_mk)?; false } catch { KdfError.MsgKeyMismatch => true, _ => false }
+    assert r_mk
+
+    // Tampered ciphertext
+    let bad_ct = pkt.clone()
+    bad_ct[30] = bad_ct[30] ^ 1u8
+    let r_ct = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 42u64, bad_ct)?; false } catch { KdfError.MsgKeyMismatch => true, _ => false }
+    assert r_ct
+}
+
+test "kdf decrypt rejects bad session_id, msg_id parity, length, and padding range" {
+    let auth_key: Vec<u8> = Vec.filled(256, 0x77u8)
+
+    // Wrong session_id
+    let pkt_ok = encrypt_message(auth_key, Direction.ServerToClient, 1u64, 99u64, 101u64, 0u32, [1u8, 2u8, 3u8, 4u8], Vec.filled(12, 0u8))?
+    let r_sess = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 100u64, pkt_ok)?; false } catch { KdfError.SessionIdMismatch => true, _ => false }
+    assert r_sess
+
+    // Bad msg_id parity (even for ServerToClient)
+    let pkt_parity = encrypt_message(auth_key, Direction.ServerToClient, 1u64, 99u64, 100u64, 0u32, [1u8, 2u8, 3u8, 4u8], Vec.filled(12, 0u8))?
+    let r_par = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 99u64, pkt_parity)?; false } catch { KdfError.InvalidMsgIdParity { msg_id } => msg_id == 100u64, _ => false }
+    assert r_par
+
+    // Length not divisible by 4 (valid msg_key, inner length = 5, padding = 11 -> total 48; check length%4 first? wait: let's make total 64 so padding = 27)
+    let p_div4: Vec<u8> = []
+    p_div4.push_u64_le(1u64); p_div4.push_u64_le(99u64); p_div4.push_u64_le(101u64); p_div4.push_u32_le(0u32); p_div4.push_u32_le(5u32)
+    p_div4.push_bytes(Vec.filled(32, 0u8))
+    let pkt_div4 = craft_raw_packet(auth_key, Direction.ServerToClient, p_div4)?
+    let r_div4 = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 99u64, pkt_div4)?; false } catch { KdfError.LengthNotDivisibleBy4 { length } => length == 5u32, _ => false }
+    assert r_div4
+
+    // Length out of bounds (msg_len = 100, buffer after header = 16)
+    let p_oob: Vec<u8> = []
+    p_oob.push_u64_le(1u64); p_oob.push_u64_le(99u64); p_oob.push_u64_le(101u64); p_oob.push_u32_le(0u32); p_oob.push_u32_le(100u32)
+    p_oob.push_bytes(Vec.filled(16, 0u8))
+    let pkt_oob = craft_raw_packet(auth_key, Direction.ServerToClient, p_oob)?
+    let r_oob = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 99u64, pkt_oob)?; false } catch { KdfError.LengthOutOfBounds { .. } => true, _ => false }
+    assert r_oob
+
+    // Negative signed length (0x8000_0000)
+    let p_neg: Vec<u8> = []
+    p_neg.push_u64_le(1u64); p_neg.push_u64_le(99u64); p_neg.push_u64_le(101u64); p_neg.push_u32_le(0u32); p_neg.push_u32_le(0x8000_0000u32)
+    p_neg.push_bytes(Vec.filled(16, 0u8))
+    let pkt_neg = craft_raw_packet(auth_key, Direction.ServerToClient, p_neg)?
+    let r_neg = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 99u64, pkt_neg)?; false } catch { KdfError.LengthOutOfBounds { .. } => true, _ => false }
+    assert r_neg
+
+    // Padding < 12 (msg_len = 8, total = 48 -> pad = 8)
+    let p_short_pad: Vec<u8> = []
+    p_short_pad.push_u64_le(1u64); p_short_pad.push_u64_le(99u64); p_short_pad.push_u64_le(101u64); p_short_pad.push_u32_le(0u32); p_short_pad.push_u32_le(8u32)
+    p_short_pad.push_bytes(Vec.filled(16, 0u8))
+    let pkt_spad = craft_raw_packet(auth_key, Direction.ServerToClient, p_short_pad)?
+    let r_spad = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 99u64, pkt_spad)?; false } catch { KdfError.InvalidPaddingLength { got } => got == 8u64, _ => false }
+    assert r_spad
+
+    // Padding > 1024 (msg_len = 0, pad = 1040 -> total = 1072)
+    let p_long_pad: Vec<u8> = []
+    p_long_pad.push_u64_le(1u64); p_long_pad.push_u64_le(99u64); p_long_pad.push_u64_le(101u64); p_long_pad.push_u32_le(0u32); p_long_pad.push_u32_le(0u32)
+    p_long_pad.push_bytes(Vec.filled(1040, 0u8))
+    let pkt_lpad = craft_raw_packet(auth_key, Direction.ServerToClient, p_long_pad)?
+    let r_lpad = try { let _ = decrypt_message(auth_key, Direction.ServerToClient, 99u64, pkt_lpad)?; false } catch { KdfError.InvalidPaddingLength { got } => got == 1040u64, _ => false }
+    assert r_lpad
+}
