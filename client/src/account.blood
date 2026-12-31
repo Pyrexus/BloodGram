@@ -1,0 +1,111 @@
+/// The account's settings: devices, privacy, folders.
+namespace bloodgram.client
+
+/// The devices and apps that are logged in to the account.
+pub fn Client.get_active_sessions() -> Vec<bloodgram.tl.Authorization> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.account_get_authorizations(bloodgram.tl.AccountGetAuthorizations {})?.authorizations }
+
+/// Logs out one device; `hash` is that of its `Authorization`.
+pub fn Client.reset_session(hash: i64) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_reset_authorization(bloodgram.tl.AccountResetAuthorization { hash })? }
+
+/// Logs out all devices but this one.
+pub fn Client.reset_sessions() needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.auth_reset_authorizations(bloodgram.tl.AuthResetAuthorizations {})? }
+
+/// After how many days without use a device is logged out.
+pub fn Client.set_inactive_session_ttl(days: i32) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_set_authorization_ttl(bloodgram.tl.AccountSetAuthorizationTTL { authorization_ttl_days: days })? }
+
+/// After how many days without use the account is deleted.
+pub fn Client.get_account_ttl() -> i32 needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.account_get_account_ttl(bloodgram.tl.AccountGetAccountTTL {})?.days }
+
+pub fn Client.set_account_ttl(days: i32) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_set_account_ttl(bloodgram.tl.AccountSetAccountTTL { ttl: bloodgram.tl.AccountDaysTTL { days } })? }
+
+/// Who may see or do what `key` names.
+pub fn Client.get_privacy(key: bloodgram.tl.InputPrivacyKey) -> Vec<bloodgram.tl.PrivacyRule> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { read_rules(bloodgram.tl.Api.account_get_privacy(bloodgram.tl.AccountGetPrivacy { key: key.clone() })?) }
+
+pub fn Client.set_privacy(key: bloodgram.tl.InputPrivacyKey, rules: Vec<bloodgram.tl.InputPrivacyRule>) -> Vec<bloodgram.tl.PrivacyRule> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { read_rules(bloodgram.tl.Api.account_set_privacy(bloodgram.tl.AccountSetPrivacy { key: key.clone(), rules: rules.clone() })?) }
+
+priv fn read_rules(r: bloodgram.tl.AccountPrivacyRules) -> Vec<bloodgram.tl.PrivacyRule> needs { Client } {
+    Client.learn(r.users, r.chats)
+    r.rules.clone()
+}
+
+pub fn Client.get_global_privacy_settings() -> bloodgram.tl.GlobalPrivacySettings needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.account_get_global_privacy_settings(bloodgram.tl.AccountGetGlobalPrivacySettings {})? }
+
+pub fn Client.set_global_privacy_settings(settings: bloodgram.tl.GlobalPrivacySettings) -> bloodgram.tl.GlobalPrivacySettings needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.account_set_global_privacy_settings(bloodgram.tl.AccountSetGlobalPrivacySettings { settings: settings.clone() })? }
+
+/// Begins moving the account to another number; end it with `change_phone_number`.
+pub fn Client.send_change_phone_code(phone: str) -> LoginStep needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let number = phone_digits(phone)
+    code_step(number, bloodgram.tl.Api.account_send_change_phone_code(bloodgram.tl.AccountSendChangePhoneCode { phone_number: number.clone(), settings: bloodgram.tl.CodeSettings {} })?)
+}
+
+pub fn Client.change_phone_number(sent: SentCode, code: str) -> bloodgram.tl.User needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let me = bloodgram.tl.Api.account_change_phone(bloodgram.tl.AccountChangePhone { phone_number: sent.phone.clone(), phone_code_hash: sent.hash.clone(), phone_code: code.trim().clone() })?
+    Client.learn([me.clone()], [])
+    me
+}
+
+/// The limits and switches Telegram sets for its apps, as JSON.
+pub fn Client.get_app_config() -> Option<bloodgram.tl.JSONValue> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if bloodgram.tl.Api.help_get_app_config(bloodgram.tl.HelpGetAppConfig { hash: 0 })? is .AppConfig { config, .. } { .Some(config.clone()) } else { .None }
+}
+
+/// The account's chat folders.
+pub fn Client.get_folders() -> Vec<bloodgram.tl.DialogFilter> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_get_dialog_filters(bloodgram.tl.MessagesGetDialogFilters {})?.filters }
+
+/// Creates a folder with the ID in `folder`, or replaces the one that has it. New IDs are from 2 to 255.
+pub fn Client.edit_folder(folder: bloodgram.tl.DialogFilter) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let id: i32 = match folder { .DialogFilter(d) => d.id, .Chatlist(d) => d.id, .Default => 0 }
+    let _ = bloodgram.tl.Api.messages_update_dialog_filter(bloodgram.tl.MessagesUpdateDialogFilter { id, filter: .Some(folder.clone()) })?
+}
+
+/// Creates a folder with the lowest free ID, and returns that.
+pub fn Client.create_folder(title: str, chats: Vec<Who>, emoji: Option<str> = .None) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let used: Vec<i32> = []
+    for f in Client.get_folders()? { match f { .DialogFilter(d) => used.push(d.id), .Chatlist(d) => used.push(d.id), .Default => {} } }
+    let id: i32 = 2
+    while used.contains(id) { id += 1 }
+    Client.edit_folder(.DialogFilter(bloodgram.tl.DialogFilterData { id, title: bloodgram.tl.TextWithEntities { text: title.clone(), entities: [] }, emoticon: emoji.clone(), pinned_peers: [], include_peers: input_peers(chats)?, exclude_peers: [] }))?
+    id
+}
+
+/// Deletes a folder. Its chats stay.
+pub fn Client.delete_folder(id: i32) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_update_dialog_filter(bloodgram.tl.MessagesUpdateDialogFilter { id })? }
+
+pub fn Client.reorder_folders(ids: Vec<i32>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_update_dialog_filters_order(bloodgram.tl.MessagesUpdateDialogFiltersOrder { order: ids.clone() })? }
+
+/// Shows the folders' names in the list of chats.
+pub fn Client.toggle_folder_tags(on: bool) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_toggle_dialog_filter_tags(bloodgram.tl.MessagesToggleDialogFilterTags { enabled: on })? }
+
+/// Makes a link through which others can add the folder with `chats` in it.
+pub fn Client.create_folder_invite_link(folder: i32, title: str, chats: Vec<Who>) -> bloodgram.tl.ExportedChatlistInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.chatlists_export_chatlist_invite(bloodgram.tl.ChatlistsExportChatlistInvite { chatlist: bloodgram.tl.InputChatlist { filter_id: folder }, title: title.clone(), peers: input_peers(chats)? })?.invite
+}
+
+pub fn Client.get_folder_invite_links(folder: i32) -> Vec<bloodgram.tl.ExportedChatlistInvite> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.chatlists_get_exported_invites(bloodgram.tl.ChatlistsGetExportedInvites { chatlist: bloodgram.tl.InputChatlist { filter_id: folder } })?
+    Client.learn(r.users, r.chats)
+    r.invites
+}
+
+pub fn Client.edit_folder_invite_link(folder: i32, link: str, title: Option<str> = .None, chats: Vec<Who> = []) -> bloodgram.tl.ExportedChatlistInvite needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let peers: Option<Vec<bloodgram.tl.InputPeer>> = if chats.is_empty() { .None } else { .Some(input_peers(chats)?) }
+    bloodgram.tl.Api.chatlists_edit_exported_invite(bloodgram.tl.ChatlistsEditExportedInvite { chatlist: bloodgram.tl.InputChatlist { filter_id: folder }, slug: folder_slug(link), title: title.clone(), peers })?
+}
+
+pub fn Client.delete_folder_invite_link(folder: i32, link: str) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.chatlists_delete_exported_invite(bloodgram.tl.ChatlistsDeleteExportedInvite { chatlist: bloodgram.tl.InputChatlist { filter_id: folder }, slug: folder_slug(link) })? }
+
+/// What a folder link offers.
+pub fn Client.check_chat_folder_invite_link(link: str) -> bloodgram.tl.ChatlistsChatlistInvite needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.chatlists_check_chatlist_invite(bloodgram.tl.ChatlistsCheckChatlistInvite { slug: folder_slug(link) })? }
+
+/// Adds a shared folder and joins `chats` from it.
+pub fn Client.join_folder(link: str, chats: Vec<Who>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.chatlists_join_chatlist_invite(bloodgram.tl.ChatlistsJoinChatlistInvite { slug: folder_slug(link), peers: input_peers(chats)? })?) }
+
+/// Removes a shared folder and leaves `chats`.
+pub fn Client.leave_folder(folder: i32, chats: Vec<Who> = []) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.chatlists_leave_chatlist(bloodgram.tl.ChatlistsLeaveChatlist { chatlist: bloodgram.tl.InputChatlist { filter_id: folder }, peers: input_peers(chats)? })?) }
+
+/// The last part of a link such as `https://t.me/addlist/AbCd`.
+priv fn folder_slug(link: str) -> str {
+    let s = link.trim().clone()
+    for mark in ["addlist/", "addlist?slug="] { if s.contains(mark) { s = s[(s.find(mark) ?? 0) + mark.len()..s.len()].clone() } }
+    s
+}
