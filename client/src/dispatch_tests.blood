@@ -1,12 +1,12 @@
 namespace bloodgram.client
 
 /// Writes down what its routes took.
-priv shareable service Diary {
+shareable service Diary {
     fn note(line: str);
     fn lines() -> Vec<str>;
 }
 
-priv layer Diary.Memory: Diary {
+layer Diary.Memory: Diary {
     let kept: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
 
     fn note(line: str) { std.sync.Shared.with_mutex(kept, { mut k => k.push(line.clone()) }) }
@@ -35,7 +35,7 @@ priv layer SampleClient: ClientApp needs { Diary } {
     }
 }
 
-priv layer NoteFailures: ClientHooks needs { Diary } {
+layer NoteFailures: ClientHooks needs { Diary } {
     fn before(mut ctx: ClientContext) -> bool { true }
     fn after(ctx: ClientContext, handled: bool) {}
     fn failed(ctx: ClientContext, why: str) { Diary.note("${ctx.route} failed: $why") }

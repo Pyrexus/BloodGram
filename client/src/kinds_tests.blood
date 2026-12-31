@@ -1,0 +1,111 @@
+/// Every kind of update reaches the route that waits for it, and no other.
+namespace bloodgram.client
+
+priv layer EveryKind: ClientApp needs { Diary } {
+    fn routes() -> Vec<ClientRoute> {
+        let out: Vec<ClientRoute> = []
+        for (k, name) in [
+            (Kind.BusinessConnection, "BusinessConnection"),
+            (Kind.BusinessMessage, "BusinessMessage"),
+            (Kind.CallbackQuery, "CallbackQuery"),
+            (Kind.ChatBoost, "ChatBoost"),
+            (Kind.ChatJoinRequest, "ChatJoinRequest"),
+            (Kind.ChatMember, "ChatMember"),
+            (Kind.ChosenInlineResult, "ChosenInlineResult"),
+            (Kind.DeletedBusinessMessages, "DeletedBusinessMessages"),
+            (Kind.DeletedMessages, "DeletedMessages"),
+            (Kind.EditedBusinessMessage, "EditedBusinessMessage"),
+            (Kind.EditedMessage, "EditedMessage"),
+            (Kind.GuestMessage, "GuestMessage"),
+            (Kind.InlineQuery, "InlineQuery"),
+            (Kind.ManagedBot, "ManagedBot"),
+            (Kind.Message, "Message"),
+            (Kind.MessageReaction, "MessageReaction"),
+            (Kind.MessageReactionCount, "MessageReactionCount"),
+            (Kind.Poll, "Poll"),
+            (Kind.PollVote, "PollVote"),
+            (Kind.PreCheckoutQuery, "PreCheckoutQuery"),
+            (Kind.PurchasedPaidMedia, "PurchasedPaidMedia"),
+            (Kind.SharedWidgetQuery, "SharedWidgetQuery"),
+            (Kind.ShippingQuery, "ShippingQuery"),
+            (Kind.StoppedMessageGeneration, "StoppedMessageGeneration"),
+            (Kind.Story, "Story"),
+            (Kind.UserStatus, "UserStatus"),
+            (Kind.WidgetQuery, "WidgetQuery"),
+            (Kind.BotStopped, "BotStopped"),
+        ] { out.push(ClientRoute.on(k, name, .Any)) }
+        out.push(ClientRoute.any("raw", .Any))
+        out
+    }
+
+    fn handle(mut ctx: ClientContext) fails { bloodgram.tl.ApiError, PeerError, TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip } { Diary.note(ctx.route) }
+}
+
+test "every kind of update has its route" {
+    let ada = bloodgram.tl.Peer.User { user_id: 5 }
+    let none = bloodgram.tl.Blob { data: [] }
+    let msg = bloodgram.tl.Message.Message(bloodgram.tl.MessageData { id: 1, peer_id: ada.clone(), date: 1, message: "hi" })
+    let link = bloodgram.tl.ExportedChatInvite.PublicJoinRequests
+    let given: Vec<(str, bloodgram.tl.Update)> = [
+        ("BusinessConnection", .BotBusinessConnect { connection: bloodgram.tl.BotBusinessConnection { connection_id: "c", user_id: 5, dc_id: 2, date: 1 }, qts: 1 }),
+        ("BusinessMessage", .BotNewBusinessMessage { connection_id: "c", message: msg.clone(), qts: 1 }),
+        ("EditedBusinessMessage", .BotEditBusinessMessage { connection_id: "c", message: msg.clone(), qts: 1 }),
+        ("DeletedBusinessMessages", .BotDeleteBusinessMessage { connection_id: "c", peer: ada.clone(), messages: [1], qts: 1 }),
+        ("CallbackQuery", .BotCallbackQuery(bloodgram.tl.UpdateBotCallbackQueryData { query_id: 1, user_id: 5, peer: ada.clone(), msg_id: 1, chat_instance: 1 })),
+        ("ChatBoost", .BotChatBoost { peer: ada.clone(), boost: bloodgram.tl.Boost { id: "b", date: 1, expires: 2 }, qts: 1 }),
+        ("ChatJoinRequest", .BotChatInviteRequester(bloodgram.tl.UpdateBotChatInviteRequesterData { peer: ada.clone(), date: 1, user_id: 5, about: "", invite: link, qts: 1 })),
+        ("ChatMember", .ChatParticipant(bloodgram.tl.UpdateChatParticipantData { chat_id: 3, date: 1, actor_id: 5, user_id: 5, qts: 1 })),
+        ("ChosenInlineResult", .BotInlineSend { user_id: 5, query: "q", id: "r" }),
+        ("InlineQuery", .BotInlineQuery { query_id: 1, user_id: 5, query: "q", offset: "" }),
+        ("DeletedMessages", .DeleteChannelMessages { channel_id: 7, messages: [1], pts: 1, pts_count: 1 }),
+        ("EditedMessage", .EditMessage { message: msg.clone(), pts: 1, pts_count: 1 }),
+        ("Message", .NewChannelMessage { message: msg.clone(), pts: 1, pts_count: 1 }),
+        ("GuestMessage", .BotGuestChatQuery { query_id: 1, message: msg, qts: 1 }),
+        ("ManagedBot", .ManagedBot { user_id: 5, bot_id: 6, qts: 1 }),
+        ("MessageReaction", .BotMessageReaction(bloodgram.tl.UpdateBotMessageReactionData { peer: ada.clone(), msg_id: 1, date: 1, actor: ada.clone(), old_reactions: [], new_reactions: [], qts: 1 })),
+        ("MessageReactionCount", .BotMessageReactions { peer: ada.clone(), msg_id: 1, date: 1, reactions: [], qts: 1 }),
+        ("Poll", .MessagePoll { poll_id: 1, results: bloodgram.tl.PollResults {} }),
+        ("PollVote", .MessagePollVote { poll_id: 1, peer: ada.clone(), options: [], positions: [], qts: 1 }),
+        ("PreCheckoutQuery", .BotPrecheckoutQuery(bloodgram.tl.UpdateBotPrecheckoutQueryData { query_id: 1, user_id: 5, payload: none.clone(), currency: "XTR", total_amount: 1 })),
+        ("PurchasedPaidMedia", .BotPurchasedPaidMedia { user_id: 5, payload: "p", qts: 1 }),
+        ("SharedWidgetQuery", .BotWidgetCopyQuery { query_id: 1, query_type: .Data {}, user_id: 5, data: none.clone(), widget_id: 3 }),
+        ("ShippingQuery", .BotShippingQuery { query_id: 1, user_id: 5, payload: none.clone(), shipping_address: bloodgram.tl.PostAddress { street_line1: "", street_line2: "", city: "", state: "", country_iso2: "", post_code: "" } }),
+        ("StoppedMessageGeneration", .UserTyping { user_id: 5, action: .StopDraft { random_id: 1 } }),
+        ("Story", .Story { peer: ada.clone(), story: .Deleted { id: 1 } }),
+        ("UserStatus", .UserStatus { user_id: 5, status: .Empty }),
+        ("WidgetQuery", .BotWidgetQuery(bloodgram.tl.UpdateBotWidgetQueryData { query_id: 1, query_type: .Data {}, user_id: 5, peer: ada, msg_id: 1, chat_instance: 1, chat_type: "", data: none })),
+        ("BotStopped", .BotStopped { user_id: 5, date: 1, stopped: true, qts: 1 }),
+        ("raw", .Config),
+    ]
+    provide { std.sys.Host, Diary.Memory, NoteFailures, EveryKind } {
+        let d = ClientDispatcher.new()?
+        let wanted: Vec<str> = []
+        for (name, update) in move given {
+            wanted.push(name)
+            assert d.feed(update)
+        }
+        let got = Diary.lines()
+        assert got.len() == wanted.len()
+        for i in 0..got.len() { if got[i] != wanted[i] { std.sys.Stdio.eprintln("${got[i]} took ${wanted[i]}") } }
+        assert got == wanted
+    }
+}
+
+test "queries: get_call_members" {
+    let call = bloodgram.tl.InputGroupCall.InputGroupCall { id: 11, access_hash: 12 }
+    let u95 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 95, access_hash: .Some(950) })
+    let answer = bloodgram.tl.encode(bloodgram.tl.PhoneGroupParticipants { count: 4, participants: [], next_offset: "n", chats: [], users: [u95], version: 1 })
+    provide { Client.Local(1, false, friends()), Recorder([answer]) } {
+        assert(Client.get_call_members(call.clone(), "o", 9)?.count == 4)
+        assert(Client.known(95) is .Some(_))
+        assert only_asked(bloodgram.tl.PhoneGetGroupParticipants { call, ids: [], sources: [], offset: "o", limit: 9 })
+    }
+}
+
+test "queries: a new username keeps its capital letters" {
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<()> = try Client.set_username("@Ada_L")
+        assert only_asked(bloodgram.tl.AccountUpdateUsername { username: "Ada_L" })
+    }
+    assert bare_username("https://T.me/Ada_L") == "Ada_L" && clean_username(" @Ada_L") == "ada_l"
+}
