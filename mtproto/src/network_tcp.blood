@@ -1,0 +1,1659 @@
+/// Live TCP implementation (`Network.Tcp`) of the `Network` service in `network.blood`.
+///
+/// Architecture:
+/// - `start_network` starts one hub thread; the hub starts one thread per data center on the first
+///   `call(dc, ...)` and joins them all at the end. So a slow data center never holds up another.
+/// - Each DC worker owns its own `std.sys.Poller` + `std.sys.Waker`, `MtprotoLink`, `Session`,
+///   and non-blocking write buffer. No mutex is held across socket I/O or `Poll.wait`.
+/// - Idle connections sleep inside `Poll.wait` with a timer for `Session.tick` (pings, acks,
+///   salt rotation) and wake immediately via `Waker` on new `call()` or `close()`.
+/// - Supports extra data center overrides and CDN data centers (`ExtraDcConfig.is_cdn = true`),
+///   which authenticate exclusively against their own PEM RSA public keys and never accept
+///   unsolicited updates.
+namespace bloodgram.mtproto
+
+priv const TOKEN_WAKER: u64 = 1u64
+priv const TOKEN_SOCK: u64 = 2u64
+priv const IDLE_TICK_SLICE_NS: u64 = 1_000_000_000u64 // 1s max poll slice for timers/deadlines
+priv const BACKOFF_BASE_MS: u64 = 250u64
+priv const BACKOFF_MAX_MS: u64 = 30_000u64
+priv const DEFAULT_MAX_PENDING_CALLS: u64 = 256u64
+priv const DEFAULT_MAX_EVENT_QUEUE: u64 = 1024u64
+priv const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 15_000u64
+priv const DEFAULT_CALL_TIMEOUT_MS: u64 = 60_000u64
+
+/// Configuration for an extra or CDN data center endpoint.
+@derive(Eq, Show)
+pub struct ExtraDcConfig {
+    /// Data center ID.
+    pub dc_id: i32
+    /// IPv4/IPv6 literal or hostname.
+    pub host: str
+    /// TCP port.
+    pub port: u16
+    /// When `true`, this DC is a Telegram CDN server: key exchange uses ONLY `rsa_keys_pem`
+    /// (never Telegram's normal production or test keys) and unsolicited updates are ignored.
+    pub is_cdn: bool = false
+    /// PKCS#1 PEM RSA public keys for this data center. Required when `is_cdn == true`.
+    pub rsa_keys_pem: Vec<str> = []
+}
+
+/// Configuration for `Network.Tcp`.
+@derive(Eq, Show)
+pub struct NetworkTcpConfig {
+    /// Connect to Telegram's test data centers instead of production.
+    pub is_test: bool = false
+    /// Prefer IPv6 addresses from the built-in DC table.
+    pub ipv6: bool = false
+    /// MTProto transport framing mode.
+    pub mode: TransportMode = TransportMode.PaddedIntermediate
+    /// Wrap the stream in obfuscated2 encryption.
+    pub obfuscated: bool = false
+    /// Optional proxy configuration.
+    pub proxy: ProxyConfig = ProxyConfig.None
+    /// Connect + handshake timeout in milliseconds (`0` = no timeout).
+    pub connect_timeout_ms: u64 = DEFAULT_CONNECT_TIMEOUT_MS
+    /// Per-call timeout in milliseconds (`0` = no timeout).
+    pub call_timeout_ms: u64 = DEFAULT_CALL_TIMEOUT_MS
+    /// Maximum incoming transport frame length in bytes (`0` = `DEFAULT_MAX_FRAME_LEN`).
+    pub max_frame_bytes: u64 = DEFAULT_MAX_FRAME_LEN
+    /// Maximum queued + in-flight calls per data center.
+    pub max_pending_calls: u64 = DEFAULT_MAX_PENDING_CALLS
+    /// Maximum buffered `NetworkEvent`s before updates are dropped and `NewSession` is emitted.
+    pub max_event_queue: u64 = DEFAULT_MAX_EVENT_QUEUE
+    /// Extra data centers (including CDN servers and custom test endpoints).
+    pub extra_dcs: Vec<ExtraDcConfig> = []
+}
+
+/// Resolved endpoint and RSA key set for a single data center.
+@derive(Eq, Show)
+pub struct ResolvedDcEndpoint {
+    pub dc_id: i32
+    pub host: str
+    pub port: u16
+    pub obf_dc_id: Option<i16>
+    pub is_cdn: bool
+    pub rsa_keys: Vec<RsaPublicKey>
+}
+
+/// Resolves the host, port, obfuscated2 DC ID, and allowed RSA public keys for `dc`.
+///
+/// For any `ExtraDcConfig` marked `is_cdn = true`, ONLY its configured `rsa_keys_pem` are
+/// returned — Telegram's normal production/test RSA keys are never used, and an empty PEM
+/// list is rejected with `LinkError.InvalidConfig`.
+pub fn resolve_dc_endpoint(cfg: NetworkTcpConfig, dc: i32) -> ResolvedDcEndpoint fails { LinkError } {
+    for extra in cfg.extra_dcs {
+        if extra.dc_id == dc {
+            let keys: Vec<RsaPublicKey> = []
+            for pem in extra.rsa_keys_pem {
+                let k = try { RsaPublicKey.from_pem(pem)? } catch {
+                    _ => fail LinkError.InvalidConfig("invalid RSA public key PEM in extra_dcs")
+                }
+                keys.push(k)
+            }
+            if extra.is_cdn {
+                if keys.len() == 0u64 {
+                    fail LinkError.InvalidConfig("CDN data center requires at least one RSA public key")
+                }
+            } else if keys.len() == 0u64 {
+                let defaults = try {
+                    if cfg.is_test { telegram_test_rsa_keys()? } else { telegram_prod_rsa_keys()? }
+                } catch { _ => fail LinkError.InvalidConfig("failed to load built-in Telegram RSA keys") }
+                for dk in defaults {
+                    keys.push(dk.clone())
+                }
+            }
+            let obf_id: i16 = if cfg.is_test && !extra.is_cdn {
+                (10000i32 + dc).to_i16()
+            } else {
+                dc.to_i16()
+            }
+            return ResolvedDcEndpoint {
+                dc_id: dc,
+                host: extra.host.clone(),
+                port: extra.port,
+                obf_dc_id: .Some(obf_id),
+                is_cdn: extra.is_cdn,
+                rsa_keys: keys,
+            }
+        }
+    }
+
+    let addr = match dc_address(dc.to_i16(), cfg.is_test, cfg.ipv6) {
+        .Some(a) => a,
+        .None => fail LinkError.InvalidConfig("unknown data center ID"),
+    }
+    let keys = try {
+        if cfg.is_test { telegram_test_rsa_keys()? } else { telegram_prod_rsa_keys()? }
+    } catch { _ => fail LinkError.InvalidConfig("failed to load built-in Telegram RSA keys") }
+    let obf_id: i16 = if cfg.is_test { (10000i32 + dc).to_i16() } else { dc.to_i16() }
+    ResolvedDcEndpoint {
+        dc_id: dc,
+        host: addr.host,
+        port: addr.port,
+        obf_dc_id: .Some(obf_id),
+        is_cdn: false,
+        rsa_keys: keys,
+    }
+}
+
+/// Where the pauses begin after "too many connections" (-429): 8 seconds.
+priv const FLOOD_BACKOFF_ATTEMPT: u32 = 5u32
+
+/// Computes reconnect backoff in milliseconds for `attempt` (`1, 2, ...`), growing
+/// exponentially from 250 ms up to ~30 s with deterministic jitter from `jitter_byte`.
+pub fn reconnect_backoff_ms(attempt: u32, jitter_byte: u8) -> u64 {
+    let shift: u32 = if attempt <= 1u32 {
+        0u32
+    } else if attempt - 1u32 > 8u32 {
+        8u32
+    } else {
+        attempt - 1u32
+    }
+    let base = BACKOFF_BASE_MS << shift
+    let capped = if base > BACKOFF_MAX_MS { BACKOFF_MAX_MS } else { base }
+    // Add 0..25% jitter (bounded so the total stays near 30s).
+    let jitter = (capped * jitter_byte.to_u64()) / 1024u64
+    let total = capped + jitter
+    if total > 33_750u64 { 33_750u64 } else { total }
+}
+
+/// Bounded queue of `NetworkEvent`s.
+///
+/// When full, incoming `Update` events are dropped and a `NewSession { dc }` marker is
+/// recorded (coalesced per DC) so the client knows to fetch missed updates. Control events
+/// (`Connected`, `Disconnected`, `KeyMade`, `KeyRefused`, `NewSession`) evict the oldest
+/// queued `Update` if needed so state transitions are never silently lost.
+pub struct BoundedEventQueue {
+    pub max_len: u64
+    pub items: Vec<NetworkEvent>
+}
+
+pub fn BoundedEventQueue.new(max_len: u64) -> BoundedEventQueue {
+    let cap = if max_len == 0u64 { 1u64 } else { max_len }
+    BoundedEventQueue {
+        max_len: cap,
+        items: [],
+    }
+}
+
+priv fn queue_has_new_session(items: [NetworkEvent], dc: i32) -> bool {
+    for ev in items {
+        if ev is NetworkEvent.NewSession { dc: d } {
+            if d == dc { return true }
+        }
+    }
+    false
+}
+
+priv fn queue_find_oldest_update(items: [NetworkEvent]) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i] is NetworkEvent.Update { .. } {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn BoundedEventQueue.push(mut q: BoundedEventQueue, move ev: NetworkEvent) {
+    if q.items.len() < q.max_len {
+        q.items.push(move ev)
+        return
+    }
+    match move ev {
+        NetworkEvent.Update { dc, .. } => {
+            if !queue_has_new_session(q.items, dc) {
+                if queue_find_oldest_update(q.items) is .Some(idx) {
+                    try { let _ = q.items.remove(idx)? } catch { std.NotFound { .. } => {} }
+                    q.items.push(NetworkEvent.NewSession { dc })
+                } else if q.items.len() > 0u64 {
+                    // Queue is full of control events; replace nothing if no updates exist.
+                }
+            }
+        },
+        other => {
+            if queue_find_oldest_update(q.items) is .Some(idx) {
+                let evicted_opt: Option<NetworkEvent> = try {
+                    .Some(q.items.remove(idx)?)
+                } catch { std.NotFound { .. } => .None }
+                if evicted_opt is .Some(NetworkEvent.Update { dc: ev_dc, .. }) {
+                    if !queue_has_new_session(q.items, ev_dc) && q.items.len() + 1u64 < q.max_len {
+                        q.items.push(NetworkEvent.NewSession { dc: ev_dc })
+                    }
+                }
+                q.items.push(move other)
+            } else if q.items.len() > 0u64 {
+                try { let _ = q.items.remove(0u64)? } catch { std.NotFound { .. } => {} }
+                q.items.push(move other)
+            }
+        },
+    }
+}
+
+pub fn BoundedEventQueue.drain(mut q: BoundedEventQueue) -> Vec<NetworkEvent> {
+    let out: Vec<NetworkEvent> = Vec.with_capacity(q.items.len())
+    while q.items.len() > 0u64 {
+        try {
+            out.push(q.items.remove(0u64)?)
+        } catch { std.NotFound { .. } => break }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Internal worker protocol & shared state
+// ---------------------------------------------------------------------------
+
+priv enum DcCmd {
+    Call {
+        query: Vec<u8>,
+        reply_tx: std.sync.Sink<Result<Vec<u8>, CallError>>,
+        deadline_ns: u64,
+    },
+    Shutdown,
+}
+
+priv struct QueuedCall {
+    query: Vec<u8>
+    reply_tx: std.sync.Sink<Result<Vec<u8>, CallError>>
+    deadline_ns: u64
+}
+
+priv struct PendingCall {
+    query_id: u64
+    reply_tx: std.sync.Sink<Result<Vec<u8>, CallError>>
+    deadline_ns: u64
+}
+
+priv struct DcWorkerHandle {
+    dc: i32
+    cmd_tx: std.sync.Sink<DcCmd>
+    waker: std.sys.Waker
+}
+
+priv struct DcWorkerArgs {
+    dc: i32
+    cfg: NetworkTcpConfig
+    endpoint: ResolvedDcEndpoint
+    initial_key: Option<DcKey>
+    cmd_ch: std.sync.Channel<DcCmd>
+    ready_tx: std.sync.Sink<Result<std.sys.Waker, str>>
+    closed: std.sync.Shared<std.sync.Atomic<bool>>
+    event_q: std.sync.Shared<std.sync.Mutex<BoundedEventQueue>>
+    event_notify_tx: std.sync.Sink<()>
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>
+}
+
+priv fn dc_cmd_drop_closed(move cmd: DcCmd) {
+    match move cmd {
+        DcCmd.Call { reply_tx, .. } => {
+            let _ = reply_tx.try_send(.Err(CallError.Closed))
+            reply_tx.release()
+        },
+        DcCmd.Shutdown => {},
+    }
+}
+
+priv fn push_network_event(
+    event_q: std.sync.Shared<std.sync.Mutex<BoundedEventQueue>>,
+    event_notify_tx: std.sync.Sink<()>,
+    move ev: NetworkEvent,
+) {
+    event_q.with_mutex(|mut q| {
+        q.push(move ev)
+    })
+    let _ = event_notify_tx.try_send(())
+}
+
+priv fn upsert_dc_key(
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    move key: DcKey,
+) {
+    keys_store.with_mutex(|mut ks| {
+        for i in 0..ks.len() {
+            if ks[i].dc == key.dc {
+                ks[i] = move key
+                return
+            }
+        }
+        ks.push(move key)
+    })
+}
+
+priv fn update_dc_key_salt(
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    dc: i32,
+    new_salt: u64,
+) {
+    keys_store.with_mutex(|mut ks| {
+        for i in 0..ks.len() {
+            if ks[i].dc == dc {
+                ks[i].salt = new_salt
+                return
+            }
+        }
+    })
+}
+
+priv fn update_dc_key_offset(
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    dc: i32,
+    time_offset: i64,
+) {
+    keys_store.with_mutex(|mut ks| {
+        for i in 0..ks.len() {
+            if ks[i].dc == dc {
+                ks[i].time_offset = time_offset
+                return
+            }
+        }
+    })
+}
+
+priv fn remove_dc_key(
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    dc: i32,
+) {
+    keys_store.with_mutex(|mut ks| {
+        for i in 0..ks.len() {
+            if ks[i].dc == dc {
+                try { let _ = ks.remove(i)? } catch { std.NotFound { .. } => {} }
+                return
+            }
+        }
+    })
+}
+
+/// None when the system gives no randomness. Never replaced by a fixed value: session IDs and
+/// padding must not be guessable.
+priv fn worker_random_bytes(n: u64) -> Option<Vec<u8>> needs { std.sys.Random } {
+    try { .Some(std.sys.Random.bytes(n)?) } catch { _ => .None }
+}
+
+priv fn worker_random_u64() -> Option<u64> needs { std.sys.Random } {
+    match worker_random_bytes(8u64) {
+        .Some(b) => .Some(std.bytes.load_u64_le(b, 0)),
+        .None => .None,
+    }
+}
+
+/// Only spreads out reconnects, so a fixed value would do no harm.
+priv fn worker_random_byte() -> u8 needs { std.sys.Random } {
+    let b: Vec<u8> = try { std.sys.Random.bytes(1u64)? } catch { _ => [0u8].to_vec() }
+    if b.len() >= 1u64 { b[0] } else { 0u8 }
+}
+
+priv fn worker_link_config(cfg: NetworkTcpConfig, ep: ResolvedDcEndpoint) -> LinkConfig {
+    LinkConfig {
+        host: ep.host.clone(),
+        port: ep.port,
+        mode: cfg.mode,
+        obfuscated: cfg.obfuscated,
+        dc_id: ep.obf_dc_id,
+        proxy: cfg.proxy.clone(),
+        connect_timeout_ms: cfg.connect_timeout_ms,
+        io_timeout_ms: cfg.connect_timeout_ms,
+        max_frame_bytes: cfg.max_frame_bytes,
+    }
+}
+
+priv fn fail_all_queued(mut queued: Vec<QueuedCall>, err: CallError) {
+    while queued.len() > 0u64 {
+        let item_opt: Option<QueuedCall> = try {
+            .Some(queued.remove(0u64)?)
+        } catch { std.NotFound { .. } => .None }
+        match move item_opt {
+            .Some(item) => {
+                let QueuedCall { reply_tx, .. } = move item
+                let _ = reply_tx.try_send(.Err(err.clone()))
+                reply_tx.release()
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn fail_all_pending(mut pending: Vec<PendingCall>, err: CallError) {
+    while pending.len() > 0u64 {
+        let item_opt: Option<PendingCall> = try {
+            .Some(pending.remove(0u64)?)
+        } catch { std.NotFound { .. } => .None }
+        match move item_opt {
+            .Some(item) => {
+                let PendingCall { reply_tx, .. } = move item
+                let _ = reply_tx.try_send(.Err(err.clone()))
+                reply_tx.release()
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn complete_pending_call(
+    mut pending: Vec<PendingCall>,
+    query_id: u64,
+    move res: Result<Vec<u8>, CallError>,
+) {
+    let found: Option<u64> = .None
+    for i in 0..pending.len() {
+        if pending[i].query_id == query_id {
+            found = .Some(i)
+            break
+        }
+    }
+    if found is .Some(idx) {
+        let item_opt: Option<PendingCall> = try {
+            .Some(pending.remove(idx)?)
+        } catch { std.NotFound { .. } => .None }
+        match move item_opt {
+            .Some(item) => {
+                let PendingCall { reply_tx, .. } = move item
+                let _ = reply_tx.try_send(move res)
+                reply_tx.release()
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn make_event_queue_for_config(cfg: NetworkTcpConfig) -> std.sync.Shared<std.sync.Mutex<BoundedEventQueue>> {
+    let cap = if cfg.max_event_queue == 0u64 { DEFAULT_MAX_EVENT_QUEUE } else { cfg.max_event_queue }
+    std.sync.Shared.new_mutex(BoundedEventQueue.new(cap))
+}
+
+priv fn make_empty_workers_store() -> std.sync.Shared<std.sync.Mutex<Vec<DcWorkerHandle>>> {
+    std.sync.Shared.new_mutex<Vec<DcWorkerHandle>>([])
+}
+
+/// None when the key is unusable or there is no randomness.
+priv fn worker_new_session(key: DcKey) -> Option<Session> needs { std.sys.Random } {
+    let sid = worker_random_u64() ?? return .None
+    try {
+        .Some(Session.new(key.auth_key, sid, key.salt, SessionConfig.default_with_offset(key.time_offset))?)
+    } catch { _ => .None }
+}
+
+priv fn open_link_for_worker(
+    dc: i32,
+    cfg: NetworkTcpConfig,
+    endpoint: ResolvedDcEndpoint,
+    mut poller: std.sys.Poller,
+    mut key_opt: Option<DcKey>,
+    mut session_opt: Option<Session>,
+    mut key_refused: bool,
+    mut backoff_attempt: u32,
+    mut next_connect_ns: u64,
+    mut queued_calls: Vec<QueuedCall>,
+    mut pending_calls: Vec<PendingCall>,
+    event_q: std.sync.Shared<std.sync.Mutex<BoundedEventQueue>>,
+    event_notify_tx: std.sync.Sink<()>,
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+) -> Option<MtprotoLink> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let link_cfg = worker_link_config(cfg, endpoint)
+    if key_opt is .None {
+        let hs_dc_id: i32 = if cfg.is_test && !endpoint.is_cdn { 10000i32 + dc } else { dc }
+        let hs_cfg = HandshakeConfig {
+            dc_id: hs_dc_id,
+            kind: AuthKeyKind.Permanent,
+            rsa_keys: endpoint.rsa_keys.clone(),
+            max_retries: DEFAULT_MAX_DH_RETRIES,
+        }
+        let conn_res: Result<(MtprotoLink, AuthKeyResult), LinkError> = try {
+            .Ok(connect_and_create_auth_key(link_cfg, hs_cfg)?)
+        } catch { e => .Err(e) }
+        match move conn_res {
+            .Ok((link, auth_res)) => {
+                let nb_ok = try {
+                    link.set_nonblocking(true)?
+                    std.sys.Poll.register_fd(
+                        mut poller,
+                        link.borrow_fd(),
+                        std.sys.Token { raw: TOKEN_SOCK },
+                        std.sys.Interest.of(.Readable),
+                    )?
+                    true
+                } catch { _ => false }
+                if !nb_ok {
+                    link.close()
+                    backoff_attempt += 1u32
+                    let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                    next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                    return .None
+                }
+                let new_key = DcKey {
+                    dc,
+                    auth_key: auth_res.auth_key.clone(),
+                    salt: auth_res.initial_salt,
+                    time_offset: auth_res.time_offset,
+                }
+                upsert_dc_key(keys_store, DcKey {
+                    dc: new_key.dc,
+                    auth_key: new_key.auth_key.clone(),
+                    salt: new_key.salt,
+                    time_offset: new_key.time_offset,
+                })
+                push_network_event(event_q, event_notify_tx, NetworkEvent.KeyMade(DcKey {
+                    dc: new_key.dc,
+                    auth_key: new_key.auth_key.clone(),
+                    salt: new_key.salt,
+                    time_offset: new_key.time_offset,
+                }))
+                match worker_new_session(new_key) {
+                    .Some(s) => {
+                        key_opt = .Some(new_key)
+                        session_opt = .Some(s)
+                        push_network_event(event_q, event_notify_tx, NetworkEvent.Connected { dc })
+                        return .Some(move link)
+                    },
+                    .None => {
+                        try { std.sys.Poll.deregister_fd(mut poller, link.borrow_fd())? } catch { _ => {} }
+                        link.close()
+                        backoff_attempt += 1u32
+                        let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                        next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                        return .None
+                    },
+                }
+            },
+            .Err(_) => {
+                backoff_attempt += 1u32
+                let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                return .None
+            },
+        }
+    } else if key_opt is .Some(existing_key) {
+        let conn_res: Result<MtprotoLink, LinkError> = try {
+            .Ok(MtprotoLink.connect(link_cfg)?)
+        } catch { e => .Err(e) }
+        match move conn_res {
+            .Ok(link) => {
+                let nb_ok = try {
+                    link.set_nonblocking(true)?
+                    std.sys.Poll.register_fd(
+                        mut poller,
+                        link.borrow_fd(),
+                        std.sys.Token { raw: TOKEN_SOCK },
+                        std.sys.Interest.of(.Readable),
+                    )?
+                    true
+                } catch { _ => false }
+                if !nb_ok {
+                    link.close()
+                    backoff_attempt += 1u32
+                    let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                    next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                    return .None
+                }
+                let sess_ok = true
+                if session_opt is .None {
+                    session_opt = worker_new_session(existing_key)
+                    sess_ok = session_opt is .Some
+                }
+                if sess_ok {
+                    push_network_event(event_q, event_notify_tx, NetworkEvent.Connected { dc })
+                    return .Some(move link)
+                } else {
+                    try { std.sys.Poll.deregister_fd(mut poller, link.borrow_fd())? } catch { _ => {} }
+                    link.close()
+                    backoff_attempt += 1u32
+                    let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                    next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                    return .None
+                }
+            },
+            .Err(_) => {
+                backoff_attempt += 1u32
+                let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                return .None
+            },
+        }
+    }
+    .None
+}
+
+priv fn send_ready_and_release(
+    move ready_tx: std.sync.Sink<Result<std.sys.Waker, str>>,
+    move val: Result<std.sys.Waker, str>,
+) {
+    match ready_tx.try_send(move val) {
+        .Ok(()) => {},
+        .Err(std.sync.SendError.Full(r)) => {
+            match move r { .Ok(w) => w.release(), .Err(_) => {} }
+        },
+        .Err(std.sync.SendError.Closed(r)) => {
+            match move r { .Ok(w) => w.release(), .Err(_) => {} }
+        },
+    }
+    ready_tx.release()
+}
+
+/// A thread outlives the `provide` that started it, so it brings its own services.
+priv fn dc_worker_main(move args: DcWorkerArgs) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    dc_worker_run(move args)
+}
+
+priv fn dc_worker_run(
+    move args: DcWorkerArgs,
+) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let DcWorkerArgs {
+        dc,
+        cfg,
+        endpoint,
+        initial_key,
+        cmd_ch,
+        ready_tx,
+        closed,
+        event_q,
+        event_notify_tx,
+        keys_store,
+    } = move args
+
+    let poller_res: Result<std.sys.Poller, str> = try {
+        .Ok(std.sys.Poll.open()?)
+    } catch { e => .Err(std.text.show(e)) }
+
+    let poller = match move poller_res {
+        .Ok(p) => p,
+        .Err(msg) => {
+            send_ready_and_release(move ready_tx, .Err(msg))
+            cmd_ch.close_drain(dc_cmd_drop_closed)
+            event_notify_tx.release()
+            event_q.release_mutex()
+            keys_store.release_mutex()
+            closed.release_atomic()
+            return
+        },
+    }
+
+    let waker_res: Result<std.sys.Waker, str> = try {
+        .Ok(poller.waker(std.sys.Token { raw: TOKEN_WAKER })?)
+    } catch { e => .Err(std.text.show(e)) }
+
+    match move waker_res {
+        .Ok(w) => {
+            send_ready_and_release(move ready_tx, .Ok(move w))
+        },
+        .Err(msg) => {
+            send_ready_and_release(move ready_tx, .Err(msg))
+            try { std.sys.Poll.close(mut poller)? } catch { _ => {} }
+            cmd_ch.close_drain(dc_cmd_drop_closed)
+            event_notify_tx.release()
+            event_q.release_mutex()
+            keys_store.release_mutex()
+            closed.release_atomic()
+            return
+        },
+    }
+
+    let key_opt: Option<DcKey> = initial_key
+    let session_opt: Option<Session> = .None
+    let link_opt: Option<MtprotoLink> = .None
+    let tx_buf: Vec<u8> = []
+    let tx_off: u64 = 0u64
+    let queued_calls: Vec<QueuedCall> = []
+    let pending_calls: Vec<PendingCall> = []
+    let poll_events: Vec<std.sys.PollEvent> = []
+    let key_refused = false
+    let backoff_attempt: u32 = 0u32
+    let next_connect_ns: u64 = 0u64
+    let max_pending = if cfg.max_pending_calls == 0u64 { DEFAULT_MAX_PENDING_CALLS } else { cfg.max_pending_calls }
+    let running = true
+
+    while running {
+        if closed.with(|a| a.load(std.sync.Ordering.Acquire)) {
+            break
+        }
+
+        // 1. Drain incoming commands from callers.
+        while true {
+            match cmd_ch.try_recv() {
+                .Ok(cmd) => {
+                    match move cmd {
+                        DcCmd.Shutdown => {
+                            running = false
+                            break
+                        },
+                        DcCmd.Call { query, reply_tx, deadline_ns } => {
+                            // After a refusal was reported, the next call may make a new key.
+                            key_refused = false
+                            if queued_calls.len() + pending_calls.len() >= max_pending {
+                                let _ = reply_tx.try_send(.Err(CallError.Lost { detail: "too many pending calls" }))
+                                reply_tx.release()
+                            } else {
+                                queued_calls.push(QueuedCall { query, reply_tx, deadline_ns })
+                            }
+                        },
+                    }
+                },
+                .Err(std.sync.TryRecvError.Empty) => break,
+                .Err(std.sync.TryRecvError.Closed) => {
+                    running = false
+                    break
+                },
+            }
+        }
+        if !running { break }
+
+        let now_mono_ns = std.sys.Clock.now()
+        let now_unix_ms = std.sys.Clock.wall().ns / 1_000_000i64
+
+        // 2. Expire timed-out calls.
+        let qi: u64 = 0u64
+        while qi < queued_calls.len() {
+            if queued_calls[qi].deadline_ns != std.u64.MAX && now_mono_ns >= queued_calls[qi].deadline_ns {
+                let item_opt: Option<QueuedCall> = try {
+                    .Some(queued_calls.remove(qi)?)
+                } catch { std.NotFound { .. } => .None }
+                match move item_opt {
+                    .Some(item) => {
+                        let QueuedCall { reply_tx, .. } = move item
+                        let _ = reply_tx.try_send(.Err(CallError.Lost { detail: "call timed out" }))
+                        reply_tx.release()
+                    },
+                    .None => {},
+                }
+            } else {
+                qi += 1u64
+            }
+        }
+        let pi: u64 = 0u64
+        while pi < pending_calls.len() {
+            if pending_calls[pi].deadline_ns != std.u64.MAX && now_mono_ns >= pending_calls[pi].deadline_ns {
+                let item_opt: Option<PendingCall> = try {
+                    .Some(pending_calls.remove(pi)?)
+                } catch { std.NotFound { .. } => .None }
+                match move item_opt {
+                    .Some(item) => {
+                        let PendingCall { query_id, reply_tx, .. } = move item
+                        match move session_opt {
+                            .Some(sess) => {
+                                sess.cancel_query(query_id)
+                                session_opt = .Some(sess)
+                            },
+                            .None => { session_opt = .None },
+                        }
+                        let _ = reply_tx.try_send(.Err(CallError.Lost { detail: "call timed out" }))
+                        reply_tx.release()
+                    },
+                    .None => {},
+                }
+            } else {
+                pi += 1u64
+            }
+        }
+
+        // 3. If the key was refused (-404), stay away until somebody calls again.
+        if key_refused {
+            poll_events.clear()
+            try {
+                let _ = std.sys.Poll.wait(mut poller, mut poll_events, .Some(IDLE_TICK_SLICE_NS))?
+            } catch { _ => {} }
+            continue
+        }
+
+        // 4. Establish connection (and auth key if missing) when disconnected.
+        link_opt = match move link_opt {
+            .Some(existing_link) => .Some(move existing_link),
+            .None => {
+                if now_mono_ns >= next_connect_ns {
+                    open_link_for_worker(
+                        dc,
+                        cfg,
+                        endpoint,
+                        mut poller,
+                        mut key_opt,
+                        mut session_opt,
+                        mut key_refused,
+                        mut backoff_attempt,
+                        mut next_connect_ns,
+                        mut queued_calls,
+                        mut pending_calls,
+                        event_q,
+                        event_notify_tx,
+                        keys_store,
+                    )
+                } else {
+                    .None
+                }
+            },
+        }
+
+        // 5. Drive connected session I/O.
+        let link_broken = false
+        let got_404 = false
+        let need_session_reset = false
+
+        link_opt = match move link_opt {
+            .None => .None,
+            .Some(link_val) => {
+                let link = move link_val
+                match move session_opt {
+                    .Some(sess) => {
+
+                    // Move queued calls into the session.
+                    while queued_calls.len() > 0u64 {
+                        let qc_opt: Option<QueuedCall> = try {
+                            .Some(queued_calls.remove(0u64)?)
+                        } catch { std.NotFound { .. } => .None }
+                        match move qc_opt {
+                            .Some(qc) => {
+                                let QueuedCall { query, reply_tx, deadline_ns } = move qc
+                                let enq_res: Result<u64, SessionError> = try {
+                                    .Ok(sess.enqueue_query(query)?)
+                                } catch { e => .Err(e) }
+                                match enq_res {
+                                    .Ok(qid) => {
+                                        pending_calls.push(PendingCall { query_id: qid, reply_tx: move reply_tx, deadline_ns })
+                                    },
+                                    .Err(e) => {
+                                        let _ = reply_tx.try_send(.Err(CallError.Lost { detail: std.text.show(e) }))
+                                        reply_tx.release()
+                                    },
+                                }
+                            },
+                            .None => {},
+                        }
+                    }
+
+                    // Periodic tick (pings, ACKs, salt rotation, state_req timeouts).
+                    let tick_events = sess.tick(now_unix_ms)
+                for tev in tick_events {
+                    match tev {
+                        SessionEvent.ConnectionDead => { link_broken = true },
+                        SessionEvent.SessionResetRequired { .. } => {
+                            need_session_reset = true
+                            link_broken = true
+                        },
+                        SessionEvent.SaltUpdated { new_salt } => {
+                            update_dc_key_salt(keys_store, dc, new_salt)
+                        },
+                        _ => {},
+                    }
+                }
+
+                // Flush outgoing session packets into tx_buf.
+                if !link_broken {
+                    let pad = worker_random_bytes(32u64)
+                    let flush_res: Option<Vec<Vec<u8>>> = match pad {
+                        .Some(p) => try { .Some(sess.flush_outgoing(now_unix_ms, p)?) } catch { _ => .None },
+                        .None => {
+                            link_broken = true
+                            .None
+                        },
+                    }
+                    if flush_res is .Some(pkts) {
+                        for pkt in pkts {
+                            let enc_res: Result<Vec<u8>, LinkError> = try {
+                                .Ok(link.encode_frame(pkt)?)
+                            } catch { e => .Err(e) }
+                            match enc_res {
+                                .Ok(wire) => {
+                                    for b in wire { tx_buf.push(b) }
+                                },
+                                .Err(_) => {
+                                    link_broken = true
+                                    break
+                                },
+                            }
+                        }
+                    }
+                }
+
+                // Non-blocking write of tx_buf.
+                while !link_broken && tx_off < tx_buf.len() {
+                    let wr_res: Result<u64, LinkError> = try {
+                        .Ok(link.try_write_nb(tx_buf[tx_off..])?)
+                    } catch { e => .Err(e) }
+                    match wr_res {
+                        .Ok(0u64) => break,
+                        .Ok(n) => {
+                            tx_off += n
+                            if tx_off >= tx_buf.len() {
+                                tx_buf = []
+                                tx_off = 0u64
+                            }
+                        },
+                        .Err(_) => { link_broken = true },
+                    }
+                }
+
+                // Non-blocking read of all currently available frames.
+                while !link_broken {
+                    let rd_res: Result<Option<TransportFrame>, LinkError> = try {
+                        .Ok(link.try_recv_frame_nb()?)
+                    } catch { e => .Err(e) }
+                    match rd_res {
+                        .Ok(.None) => break,
+                        .Ok(.Some(TransportFrame.QuickAck(_))) => continue,
+                        .Ok(.Some(TransportFrame.ErrorCode(code))) => {
+                            if code == -404i32 {
+                                got_404 = true
+                            } else if code == -429i32 && backoff_attempt < FLOOD_BACKOFF_ATTEMPT {
+                                backoff_attempt = FLOOD_BACKOFF_ATTEMPT
+                            }
+                            link_broken = true
+                            break
+                        },
+                        .Ok(.Some(TransportFrame.Payload(pkt))) => {
+                            let rx_now_ms = std.sys.Clock.wall().ns / 1_000_000i64
+                            let ev_res: Result<Vec<SessionEvent>, SessionError> = try {
+                                .Ok(sess.handle_incoming(pkt, rx_now_ms)?)
+                            } catch { e => .Err(e) }
+                            match ev_res {
+                                .Ok(evs) => {
+                                    // Only a readable answer proves the connection good.
+                                    backoff_attempt = 0u32
+                                    for ev in evs {
+                                        match ev {
+                                            SessionEvent.RpcResult { query_id, body } => {
+                                                complete_pending_call(mut pending_calls, query_id, .Ok(body.clone()))
+                                            },
+                                            SessionEvent.RpcError { query_id, error_code, error_message } => {
+                                                complete_pending_call(
+                                                    mut pending_calls,
+                                                    query_id,
+                                                    .Err(CallError.Rpc { code: error_code, message: error_message.clone() }),
+                                                )
+                                            },
+                                            SessionEvent.QueryFailed { query_id, error_code } => {
+                                                complete_pending_call(
+                                                    mut pending_calls,
+                                                    query_id,
+                                                    .Err(CallError.Lost { detail: std.text.show(error_code) }),
+                                                )
+                                            },
+                                            SessionEvent.Update(body) => {
+                                                if !endpoint.is_cdn {
+                                                    push_network_event(event_q, event_notify_tx, NetworkEvent.Update { dc, body: body.clone() })
+                                                }
+                                            },
+                                            SessionEvent.NewSessionCreated { server_salt, .. } => {
+                                                update_dc_key_salt(keys_store, dc, server_salt)
+                                                if !endpoint.is_cdn {
+                                                    push_network_event(event_q, event_notify_tx, NetworkEvent.NewSession { dc })
+                                                }
+                                            },
+                                            SessionEvent.SaltUpdated { new_salt } => {
+                                                update_dc_key_salt(keys_store, dc, new_salt)
+                                            },
+                                            SessionEvent.TimeOffsetUpdated { time_offset } => {
+                                                update_dc_key_offset(keys_store, dc, time_offset)
+                                            },
+                                            SessionEvent.SessionResetRequired { .. } => {
+                                                need_session_reset = true
+                                                link_broken = true
+                                            },
+                                            SessionEvent.ConnectionDead => {
+                                                link_broken = true
+                                            },
+                                            _ => {},
+                                        }
+                                    }
+                                },
+                                .Err(_) => {
+                                    // Malformed/corrupt outer packet: drop and reconnect cleanly.
+                                    link_broken = true
+                                    break
+                                },
+                            }
+                        },
+                        .Err(_) => {
+                            link_broken = true
+                            break
+                        },
+                    }
+                }
+
+                // Flush any immediate responses generated while handling incoming packets (e.g. bad_server_salt requeue, ACKs).
+                if !link_broken {
+                    let rx_now_ms2 = std.sys.Clock.wall().ns / 1_000_000i64
+                    let pad2 = worker_random_bytes(32u64)
+                    let flush_res2: Option<Vec<Vec<u8>>> = match pad2 {
+                        .Some(p) => try { .Some(sess.flush_outgoing(rx_now_ms2, p)?) } catch { _ => .None },
+                        .None => {
+                            link_broken = true
+                            .None
+                        },
+                    }
+                    if flush_res2 is .Some(pkts2) {
+                        for pkt2 in pkts2 {
+                            let enc_res2: Result<Vec<u8>, LinkError> = try {
+                                .Ok(link.encode_frame(pkt2)?)
+                            } catch { e => .Err(e) }
+                            match enc_res2 {
+                                .Ok(wire2) => {
+                                    for b in wire2 { tx_buf.push(b) }
+                                },
+                                .Err(_) => {
+                                    link_broken = true
+                                    break
+                                },
+                            }
+                        }
+                    }
+                    while !link_broken && tx_off < tx_buf.len() {
+                        let wr_res2: Result<u64, LinkError> = try {
+                            .Ok(link.try_write_nb(tx_buf[tx_off..])?)
+                        } catch { e => .Err(e) }
+                        match wr_res2 {
+                            .Ok(0u64) => break,
+                            .Ok(n) => {
+                                tx_off += n
+                                if tx_off >= tx_buf.len() {
+                                    tx_buf = []
+                                    tx_off = 0u64
+                                }
+                            },
+                            .Err(_) => { link_broken = true },
+                        }
+                    }
+                }
+
+                if link_broken {
+                    try { std.sys.Poll.deregister_fd(mut poller, link.borrow_fd())? } catch { _ => {} }
+                    link.close()
+                    tx_buf = []
+                    tx_off = 0u64
+                    push_network_event(event_q, event_notify_tx, NetworkEvent.Disconnected { dc })
+                    if got_404 {
+                        key_refused = true
+                        remove_dc_key(keys_store, dc)
+                        push_network_event(event_q, event_notify_tx, NetworkEvent.KeyRefused { dc })
+                        fail_all_queued(mut queued_calls, CallError.Lost { detail: "auth key refused (-404)" })
+                        fail_all_pending(mut pending_calls, CallError.Lost { detail: "auth key refused (-404)" })
+                        key_opt = .None
+                        session_opt = .None
+                    } else {
+                        if need_session_reset {
+                            // Without randomness the old ID stays; the server then asks again.
+                            if worker_random_u64() is .Some(sid) { sess.reset_session_id(sid) } else { sess.on_reconnect() }
+                        } else {
+                            sess.on_reconnect()
+                        }
+                        session_opt = .Some(sess)
+                    }
+                    backoff_attempt += 1u32
+                    let delay_ms = reconnect_backoff_ms(backoff_attempt, worker_random_byte())
+                    next_connect_ns = std.sys.Clock.now() + delay_ms * 1_000_000u64
+                    .None
+                } else {
+                    let want = if tx_off < tx_buf.len() {
+                        std.sys.Interest.of(.Readable).with(.Writable)
+                    } else {
+                        std.sys.Interest.of(.Readable)
+                    }
+                    try {
+                        std.sys.Poll.modify_fd(
+                            mut poller,
+                            link.borrow_fd(),
+                            std.sys.Token { raw: TOKEN_SOCK },
+                            want,
+                        )?
+                    } catch { _ => {} }
+                    session_opt = .Some(sess)
+                    .Some(move link)
+                }
+                    },
+                    .None => {
+                        session_opt = .None
+                        try { std.sys.Poll.deregister_fd(mut poller, link.borrow_fd())? } catch { _ => {} }
+                        link.close()
+                        .None
+                    },
+                }
+            },
+        }
+
+        // 6. Compute bounded poll timeout and wait at ~0% CPU until socket/waker/timer fires.
+        let now_after_ns = std.sys.Clock.now()
+        let wait_ns: u64 = IDLE_TICK_SLICE_NS
+        if link_opt is .None && !key_refused {
+            if next_connect_ns <= now_after_ns {
+                wait_ns = 1_000_000u64
+            } else {
+                let rem = next_connect_ns - now_after_ns
+                if rem < wait_ns { wait_ns = rem }
+            }
+        }
+        for qc in queued_calls {
+            if qc.deadline_ns != std.u64.MAX {
+                let rem = if qc.deadline_ns <= now_after_ns { 1_000_000u64 } else { qc.deadline_ns - now_after_ns }
+                if rem < wait_ns { wait_ns = rem }
+            }
+        }
+        for pc in pending_calls {
+            if pc.deadline_ns != std.u64.MAX {
+                let rem = if pc.deadline_ns <= now_after_ns { 1_000_000u64 } else { pc.deadline_ns - now_after_ns }
+                if rem < wait_ns { wait_ns = rem }
+            }
+        }
+
+        poll_events.clear()
+        try {
+            let _ = std.sys.Poll.wait(mut poller, mut poll_events, .Some(wait_ns))?
+        } catch { _ => {} }
+    }
+
+    // Teardown: close socket, close poller, fail all remaining calls with Closed.
+    match move link_opt {
+        .Some(link) => {
+            try { std.sys.Poll.deregister_fd(mut poller, link.borrow_fd())? } catch { _ => {} }
+            link.close()
+        },
+        .None => {},
+    }
+    try { std.sys.Poll.close(mut poller)? } catch { _ => {} }
+    cmd_ch.close_drain(dc_cmd_drop_closed)
+    queued_calls.drain_with(|move item| {
+        let QueuedCall { reply_tx, .. } = move item
+        let _ = reply_tx.try_send(.Err(CallError.Closed))
+        reply_tx.release()
+    })
+    pending_calls.drain_with(|move item| {
+        let PendingCall { reply_tx, .. } = move item
+        let _ = reply_tx.try_send(.Err(CallError.Closed))
+        reply_tx.release()
+    })
+    event_notify_tx.release()
+    event_q.release_mutex()
+    keys_store.release_mutex()
+    closed.release_atomic()
+}
+
+/// Gives a job back that no thread will do.
+priv fn drop_worker_args(move job: DcWorkerArgs, why: str) {
+    let DcWorkerArgs { cmd_ch, ready_tx, closed, event_q, event_notify_tx, keys_store, .. } = move job
+    cmd_ch.close_drain(dc_cmd_drop_closed)
+    send_ready_and_release(move ready_tx, .Err(why.clone()))
+    event_notify_tx.release()
+    event_q.release_mutex()
+    keys_store.release_mutex()
+    closed.release_atomic()
+}
+
+/// Starts one thread per data center when asked to, and waits for all of them at the end.
+///
+/// Blood 0.0.28 refuses every program in which a layer with state can reach `Thread.spawn`, so the
+/// layer cannot start its workers itself: it asks this thread, which `start_network` starts.
+priv fn network_hub_main(move jobs: std.sync.Channel<DcWorkerArgs>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } {
+    let threads: Vec<std.sys.Thread<()>> = []
+    while true {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        match move std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, dc_worker_main) {
+            .Ok(t) => threads.push(move t),
+            .Err(e) => drop_worker_args(move e.arg, "no thread for the connection"),
+        }
+    }
+    threads.drain_with(|move t| { t.join() })
+    jobs.close_drain(|move job| { drop_worker_args(move job, "the network is closed") })
+}
+
+priv fn try_send_shutdown(cmd_tx: std.sync.Sink<DcCmd>) {
+    match cmd_tx.try_send(DcCmd.Shutdown) {
+        .Ok(()) => {},
+        .Err(std.sync.SendError.Full(c)) => dc_cmd_drop_closed(move c),
+        .Err(std.sync.SendError.Closed(c)) => dc_cmd_drop_closed(move c),
+    }
+}
+
+priv fn shutdown_worker_handle(move h: DcWorkerHandle) {
+    let DcWorkerHandle { cmd_tx, waker, .. } = move h
+    try_send_shutdown(cmd_tx)
+    cmd_tx.close()
+    waker.wake()
+    cmd_tx.release()
+    waker.release()
+}
+
+priv fn shutdown_all_workers(
+    workers: std.sync.Shared<std.sync.Mutex<Vec<DcWorkerHandle>>>,
+) {
+    let handles: Vec<DcWorkerHandle> = workers.with_mutex(|mut ws| {
+        let out: Vec<DcWorkerHandle> = []
+        while ws.len() > 0u64 {
+            let h_opt: Option<DcWorkerHandle> = try {
+                .Some(ws.remove(0u64)?)
+            } catch { std.NotFound { .. } => .None }
+            match move h_opt {
+                .Some(h) => out.push(move h),
+                .None => {},
+            }
+        }
+        out
+    })
+    handles.drain_with(shutdown_worker_handle)
+}
+
+priv fn find_initial_key(
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    dc: i32,
+) -> Option<DcKey> {
+    keys_store.with_mutex(|mut ks| {
+        for k in ks {
+            if k.dc == dc {
+                return .Some(DcKey {
+                    dc: k.dc,
+                    auth_key: k.auth_key.clone(),
+                    salt: k.salt,
+                    time_offset: k.time_offset,
+                })
+            }
+        }
+        .None
+    })
+}
+
+/// The worker of `dc`, started if there is none. `gate` lets one call at a time do this: two workers
+/// for one data center would make two keys, and the session could keep the one that never logged in.
+priv fn get_or_spawn_worker(
+    gate: std.sync.Shared<std.sync.Mutex<bool>>,
+    cfg: NetworkTcpConfig,
+    dc: i32,
+    closed: std.sync.Shared<std.sync.Atomic<bool>>,
+    workers: std.sync.Shared<std.sync.Mutex<Vec<DcWorkerHandle>>>,
+    event_q: std.sync.Shared<std.sync.Mutex<BoundedEventQueue>>,
+    event_notify_tx: std.sync.Sink<()>,
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    hub_tx: std.sync.Sink<DcWorkerArgs>,
+) -> (std.sync.Sink<DcCmd>, std.sys.Waker) fails { CallError } {
+    // A worker reports that it is ready before it connects, so nobody waits here for the network.
+    let found: Result<(std.sync.Sink<DcCmd>, std.sys.Waker), CallError> = gate.with_mutex(|mut _busy| {
+        let one: Result<(std.sync.Sink<DcCmd>, std.sys.Waker), CallError> = try {
+            .Ok(find_or_start_worker(cfg, dc, closed, workers, event_q, event_notify_tx, keys_store, hub_tx)?)
+        } catch { e => .Err(e) }
+        one
+    })
+    match move found {
+        .Ok(pair) => move pair,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn find_or_start_worker(
+    cfg: NetworkTcpConfig,
+    dc: i32,
+    closed: std.sync.Shared<std.sync.Atomic<bool>>,
+    workers: std.sync.Shared<std.sync.Mutex<Vec<DcWorkerHandle>>>,
+    event_q: std.sync.Shared<std.sync.Mutex<BoundedEventQueue>>,
+    event_notify_tx: std.sync.Sink<()>,
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>,
+    hub_tx: std.sync.Sink<DcWorkerArgs>,
+) -> (std.sync.Sink<DcCmd>, std.sys.Waker) fails { CallError } {
+    let existing: Option<(std.sync.Sink<DcCmd>, std.sys.Waker)> = workers.with_mutex(|mut ws| {
+        for i in 0..ws.len() {
+            if ws[i].dc == dc {
+                return .Some((ws[i].cmd_tx.share(), ws[i].waker.share()))
+            }
+        }
+        .None
+    })
+    match move existing {
+        .Some(pair) => return move pair,
+        .None => {},
+    }
+
+    let endpoint = try { resolve_dc_endpoint(cfg, dc)? } catch {
+        e => fail CallError.Lost { detail: std.text.show(e) }
+    }
+    let init_key = find_initial_key(keys_store, dc)
+    let cap = if cfg.max_pending_calls == 0u64 { DEFAULT_MAX_PENDING_CALLS } else { cfg.max_pending_calls }
+    let cmd_ch = std.sync.Channel.new<DcCmd>(cap)
+    let cmd_tx = cmd_ch.sink()
+    let ready_ch = std.sync.Channel.new<Result<std.sys.Waker, str>>(1u64)
+    let ready_tx = ready_ch.sink()
+
+    let args = DcWorkerArgs {
+        dc,
+        cfg: cfg.clone(),
+        endpoint,
+        initial_key: init_key,
+        cmd_ch: move cmd_ch,
+        ready_tx: move ready_tx,
+        closed: closed.share(),
+        event_q: event_q.share(),
+        event_notify_tx: event_notify_tx.share(),
+        keys_store: keys_store.share(),
+    }
+
+    // A refused job answers through `ready_ch` as well, so there is one place to wait.
+    match move hub_tx.try_send(move args) {
+        .Ok(()) => {},
+        .Err(std.sync.SendError.Full(job)) => drop_worker_args(move job, "too many connections are starting"),
+        .Err(std.sync.SendError.Closed(job)) => drop_worker_args(move job, "the network is closed"),
+    }
+
+    let ready_res: Result<Result<std.sys.Waker, str>, std.sync.ChannelClosed> = try {
+        .Ok(ready_ch.recv()?)
+    } catch { e => .Err(e) }
+    ready_ch.close_drain(|move r| {
+        match move r {
+            .Ok(w) => w.release(),
+            .Err(_) => {},
+        }
+    })
+
+    let waker = match move ready_res {
+        .Ok(.Ok(w)) => w,
+        .Ok(.Err(msg)) => {
+            try_send_shutdown(cmd_tx)
+            cmd_tx.close()
+            cmd_tx.release()
+            fail CallError.Lost { detail: msg }
+        },
+        .Err(_) => {
+            cmd_tx.close()
+            cmd_tx.release()
+            fail CallError.Lost { detail: "DC worker exited before ready" }
+        },
+    }
+
+    // The network may have been closed in the meantime.
+    let handle = DcWorkerHandle {
+        dc,
+        cmd_tx: move cmd_tx,
+        waker: move waker,
+    }
+
+    let outcome: Result<(std.sync.Sink<DcCmd>, std.sys.Waker), (Option<(std.sync.Sink<DcCmd>, std.sys.Waker)>, DcWorkerHandle)> = workers.with_mutex(|mut ws| {
+        if closed.with(|a| a.load(std.sync.Ordering.Acquire)) {
+            return .Err((.None, move handle))
+        }
+        for i in 0..ws.len() {
+            if ws[i].dc == dc {
+                let win_tx = ws[i].cmd_tx.share()
+                let win_w = ws[i].waker.share()
+                return .Err((.Some((move win_tx, move win_w)), move handle))
+            }
+        }
+        let my_tx = handle.cmd_tx.share()
+        let my_waker = handle.waker.share()
+        ws.push(move handle)
+        .Ok((move my_tx, move my_waker))
+    })
+
+    match move outcome {
+        .Ok(pair) => move pair,
+        .Err((win_opt, dup_handle)) => {
+            shutdown_worker_handle(move dup_handle)
+            match move win_opt {
+                .Some(pair) => move pair,
+                .None => fail CallError.Closed,
+            }
+        },
+    }
+}
+
+priv fn make_network_tcp_state(
+    config: NetworkTcpConfig,
+    initial_keys: [DcKey],
+    move hub_tx: std.sync.Sink<DcWorkerArgs>,
+    move hub: std.sys.Thread<()>,
+) -> std.sync.Shared<NetworkTcpState> {
+    let cap = if config.max_event_queue == 0u64 { DEFAULT_MAX_EVENT_QUEUE } else { config.max_event_queue }
+    let copied: Vec<DcKey> = []
+    for k in initial_keys {
+        copied.push(DcKey {
+            dc: k.dc,
+            auth_key: k.auth_key.clone(),
+            salt: k.salt,
+            time_offset: k.time_offset,
+        })
+    }
+    let hubs: Vec<std.sys.Thread<()>> = []
+    hubs.push(move hub)
+    let ch = std.sync.Channel.new<()>(1u64)
+    let tx = ch.sink()
+    std.sync.Shared.new(NetworkTcpState {
+        cfg: config.clone(),
+        closed: std.sync.Shared.new_atomic(false),
+        event_q: std.sync.Shared.new_mutex(BoundedEventQueue.new(cap)),
+        event_notify_ch: move ch,
+        event_notify_tx: move tx,
+        keys_store: std.sync.Shared.new_mutex(move copied),
+        workers: std.sync.Shared.new_mutex<Vec<DcWorkerHandle>>([]),
+        hub_tx: move hub_tx,
+        gate: std.sync.Shared.new_mutex<bool>(false),
+        hub: std.sync.Shared.new_mutex(move hubs),
+    })
+}
+
+/// Ends the workers and waits until every thread is gone. Doing it twice does no harm.
+priv fn stop_network_threads(st: NetworkTcpState) {
+    st.closed.with(|a| a.store(true, std.sync.Ordering.Release))
+    st.event_notify_ch.close()
+    st.hub_tx.close()
+    shutdown_all_workers(st.workers)
+    let hubs: Vec<std.sys.Thread<()>> = st.hub.with_mutex(|mut hs| {
+        let out: Vec<std.sys.Thread<()>> = []
+        while hs.len() > 0u64 {
+            let one: Option<std.sys.Thread<()>> = try { .Some(hs.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+            match move one {
+                .Some(t) => out.push(move t),
+                .None => {},
+            }
+        }
+        out
+    })
+    hubs.drain_with(|move t| { t.join() })
+}
+
+priv struct NetworkTcpState {
+    cfg: NetworkTcpConfig
+    closed: std.sync.Shared<std.sync.Atomic<bool>>
+    event_q: std.sync.Shared<std.sync.Mutex<BoundedEventQueue>>
+    event_notify_ch: std.sync.Channel<()>
+    event_notify_tx: std.sync.Sink<()>
+    keys_store: std.sync.Shared<std.sync.Mutex<Vec<DcKey>>>
+    workers: std.sync.Shared<std.sync.Mutex<Vec<DcWorkerHandle>>>
+    hub_tx: std.sync.Sink<DcWorkerArgs>
+    /// Held while a worker is looked up or started.
+    gate: std.sync.Shared<std.sync.Mutex<bool>>
+    /// The hub's thread, until somebody has waited for its end.
+    hub: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<()>>>>
+}
+
+priv fn drop_network_tcp_state(move st: NetworkTcpState) {
+    let NetworkTcpState { closed, event_q, event_notify_ch, event_notify_tx, keys_store, workers, hub_tx, hub, gate, .. } = move st
+    event_notify_tx.release()
+    event_notify_ch.release()
+    hub_tx.release()
+    gate.release_mutex()
+    hub.release_mutex_with(|move hs| { hs.drain_with(|move t| { t.join() }) })
+    workers.release_mutex_with(|move ws| {
+        ws.drain_with(shutdown_worker_handle)
+    })
+    event_q.release_mutex()
+    keys_store.release_mutex()
+    closed.release_atomic()
+}
+
+/// A network whose threads run, ready for `Network.Tcp`.
+pub struct StartedNetwork {
+    priv state: std.sync.Shared<NetworkTcpState>
+}
+
+/// Starts what `Network.Tcp` works with. Connections open with the first call to a data center.
+/// Give the result to `Network.Tcp` at once; the layer ends the threads.
+///
+/// ```blood
+/// provide { bloodgram.mtproto.Network.Tcp(bloodgram.mtproto.start_network(config, keys)?) } { .. }
+/// ```
+pub fn start_network(config: NetworkTcpConfig, keys: [DcKey]) -> StartedNetwork needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { CallError } {
+    let jobs = std.sync.Channel.new<DcWorkerArgs>(64u64)
+    let hub_tx = jobs.sink()
+    match move std.sys.Thread.spawn(move jobs, std.sys.Thread.Options {}, network_hub_main) {
+        .Ok(t) => StartedNetwork { state: make_network_tcp_state(config, keys, move hub_tx, move t) },
+        .Err(e) => {
+            hub_tx.release()
+            let ch = move e.arg
+            ch.close_drain(|move job| { drop_worker_args(move job, "no thread for the network") })
+            fail CallError.Lost { detail: "no thread for the network" }
+        },
+    }
+}
+
+priv fn stop_started_network(move started: StartedNetwork) {
+    let StartedNetwork { state } = move started
+    state.with(|st| { stop_network_threads(st) })
+    state.release_with(drop_network_tcp_state)
+}
+
+priv fn network_tcp_call_impl(
+    state: std.sync.Shared<NetworkTcpState>,
+    dc: i32,
+    query: Vec<u8>,
+) -> Vec<u8> needs { std.sys.Clock } fails { CallError } {
+    let (cfg, closed, workers, event_q, event_notify_tx, keys_store, hub_tx, gate) = state.with(|st| {
+        (
+            st.cfg.clone(),
+            st.closed.share(),
+            st.workers.share(),
+            st.event_q.share(),
+            st.event_notify_tx.share(),
+            st.keys_store.share(),
+            st.hub_tx.share(),
+            st.gate.share(),
+        )
+    })
+    let res: Result<Vec<u8>, CallError> = try {
+        if closed.with(|a| a.load(std.sync.Ordering.Acquire)) {
+            fail CallError.Closed
+        }
+        let (cmd_tx, waker) = get_or_spawn_worker(
+            gate,
+            cfg,
+            dc,
+            closed,
+            workers,
+            event_q,
+            event_notify_tx,
+            keys_store,
+            hub_tx,
+        )?
+
+        let reply_ch = std.sync.Channel.new<Result<Vec<u8>, CallError>>(1u64)
+        let reply_tx = reply_ch.sink()
+        let timeout_ns: u64 = if cfg.call_timeout_ms == 0u64 {
+            std.u64.MAX
+        } else {
+            cfg.call_timeout_ms * 1_000_000u64
+        }
+        let deadline_ns: u64 = if timeout_ns == std.u64.MAX {
+            std.u64.MAX
+        } else {
+            std.sys.Clock.now() + timeout_ns
+        }
+
+        let send_res = cmd_tx.try_send(DcCmd.Call {
+            query: query.clone(),
+            reply_tx: move reply_tx,
+            deadline_ns,
+        })
+        waker.wake()
+        cmd_tx.release()
+        waker.release()
+
+        match move send_res {
+            .Ok(()) => {},
+            .Err(std.sync.SendError.Full(cmd)) => {
+                dc_cmd_drop_closed(move cmd)
+                reply_ch.release()
+                fail CallError.Lost { detail: "pending call queue full" }
+            },
+            .Err(std.sync.SendError.Closed(cmd)) => {
+                dc_cmd_drop_closed(move cmd)
+                reply_ch.release()
+                fail CallError.Closed
+            },
+        }
+
+        if timeout_ns == std.u64.MAX {
+            let r: Result<Result<Vec<u8>, CallError>, std.sync.ChannelClosed> = try {
+                .Ok(reply_ch.recv()?)
+            } catch { e => .Err(e) }
+            reply_ch.release()
+            match r {
+                .Ok(.Ok(body)) => .Ok(body),
+                .Ok(.Err(e)) => .Err(e),
+                .Err(_) => .Err(CallError.Closed),
+            }
+        } else {
+            let r = reply_ch.recv_timeout(timeout_ns)
+            reply_ch.release()
+            match r {
+                .Ok(.Ok(body)) => .Ok(body),
+                .Ok(.Err(e)) => .Err(e),
+                .Err(std.sync.RecvTimeoutError.Timeout) => {
+                    .Err(CallError.Lost { detail: "call timed out" })
+                },
+                .Err(std.sync.RecvTimeoutError.Closed) => {
+                    .Err(CallError.Closed)
+                },
+            }
+        }
+    } catch { e => .Err(e) }
+
+    hub_tx.release()
+    gate.release_mutex()
+    event_notify_tx.release()
+    event_q.release_mutex()
+    keys_store.release_mutex()
+    workers.release_mutex_with(|move ws| { ws.drain_with(shutdown_worker_handle) })
+    closed.release_atomic()
+
+    match res {
+        .Ok(body) => body,
+        .Err(e) => fail e,
+    }
+}
+
+/// Live TCP layer for `Network`.
+///
+/// Opens connections lazily on the first `call(dc, ...)`, reconnects with bounded exponential
+/// backoff + jitter, delivers unsolicited updates even when no `call()` is in flight, and
+/// closes all worker threads and sockets on `close()` or scope exit.
+pub layer Network.Tcp(move started: StartedNetwork): Network needs { std.sys.Clock } {
+    let own: StartedNetwork = move started
+    defer stop_started_network(move own)
+
+    fn call(dc: i32, query: Vec<u8>) -> Vec<u8> fails { CallError } {
+        network_tcp_call_impl(own.state, dc, query)?
+    }
+
+    fn events(wait_ms: u64) -> Vec<NetworkEvent> {
+        own.state.with(|st| {
+            let first = st.event_q.with_mutex(|mut q| q.drain())
+            if first.len() > 0u64 || wait_ms == 0u64 {
+                return first
+            }
+            if st.closed.with(|a| a.load(std.sync.Ordering.Acquire)) {
+                return []
+            }
+            let _ = st.event_notify_ch.recv_timeout(wait_ms * 1_000_000u64)
+            st.event_q.with_mutex(|mut q| q.drain())
+        })
+    }
+
+    fn keys() -> Vec<DcKey> {
+        own.state.with(|st| {
+            st.keys_store.with_mutex(|mut ks| {
+                let out: Vec<DcKey> = []
+                for k in ks {
+                    out.push(DcKey {
+                        dc: k.dc,
+                        auth_key: k.auth_key.clone(),
+                        salt: k.salt,
+                        time_offset: k.time_offset,
+                    })
+                }
+                out
+            })
+        })
+    }
+
+    fn close() {
+        own.state.with(|st| { stop_network_threads(st) })
+    }
+}

@@ -1,0 +1,578 @@
+/// Tests for `Network.Tcp`, DC/CDN endpoint & RSA key resolution, reconnect backoff,
+/// bounded event queue overflow, and loopback TCP integration scenarios.
+namespace bloodgram.mtproto
+
+priv const TEST_CDN_PEM: str = "-----BEGIN RSA PUBLIC KEY-----\nMBgCEQDTp/XhybOHZUMh/ty6mHZTAgMBAAE=\n-----END RSA PUBLIC KEY-----"
+
+test "network resolve_dc_endpoint prod, test, and CDN isolation" {
+    // Production DC 2 uses prod IP + prod RSA keys.
+    let prod_cfg = NetworkTcpConfig {}
+    let ep2 = resolve_dc_endpoint(prod_cfg, 2i32)?
+    assert ep2.host == "149.154.167.51"
+    assert ep2.port == 443u16
+    assert !ep2.is_cdn
+    assert ep2.obf_dc_id == .Some(2i16)
+    let prod_keys = telegram_prod_rsa_keys()?
+    assert ep2.rsa_keys == prod_keys
+
+    // Test DC 2 uses test IP + test RSA keys + obfuscated DC ID 10002.
+    let test_cfg = NetworkTcpConfig { is_test: true }
+    let ep_test = resolve_dc_endpoint(test_cfg, 2i32)?
+    assert ep_test.host == "149.154.167.40"
+    assert ep_test.obf_dc_id == .Some(10002i16)
+    assert ep_test.rsa_keys == telegram_test_rsa_keys()?
+
+    // CDN DC uses ONLY its own PEM RSA keys (never Telegram's normal prod/test keys).
+    let cdn_cfg = NetworkTcpConfig {
+        extra_dcs: [
+            ExtraDcConfig {
+                dc_id: 203i32,
+                host: "149.154.175.203",
+                port: 443u16,
+                is_cdn: true,
+                rsa_keys_pem: [TEST_CDN_PEM].to_vec(),
+            },
+        ].to_vec(),
+    }
+    let ep_cdn = resolve_dc_endpoint(cdn_cfg, 203i32)?
+    assert ep_cdn.is_cdn
+    assert ep_cdn.host == "149.154.175.203"
+    assert ep_cdn.rsa_keys.len() == 1u64
+    let expected_cdn_key = RsaPublicKey.from_pem(TEST_CDN_PEM)?
+    assert ep_cdn.rsa_keys[0] == expected_cdn_key
+    for pk in prod_keys {
+        assert ep_cdn.rsa_keys[0] != pk
+    }
+
+    // CDN DC with no RSA public keys must be rejected (never falls back to Telegram keys).
+    let bad_cdn_cfg = NetworkTcpConfig {
+        extra_dcs: [
+            ExtraDcConfig {
+                dc_id: 203i32,
+                host: "149.154.175.203",
+                port: 443u16,
+                is_cdn: true,
+                rsa_keys_pem: [],
+            },
+        ].to_vec(),
+    }
+    let rejected = try {
+        let _ = resolve_dc_endpoint(bad_cdn_cfg, 203i32)?
+        false
+    } catch { LinkError.InvalidConfig(_) => true, _ => false }
+    assert rejected
+}
+
+test "network reconnect_backoff_ms grows and caps near 30s with jitter" {
+    let b1 = reconnect_backoff_ms(1u32, 0u8)
+    let b2 = reconnect_backoff_ms(2u32, 0u8)
+    let b3 = reconnect_backoff_ms(3u32, 0u8)
+    let b10 = reconnect_backoff_ms(10u32, 0u8)
+    let b10_jit = reconnect_backoff_ms(10u32, 255u8)
+    assert b1 == 250u64
+    assert b2 == 500u64
+    assert b3 == 1000u64
+    assert b10 == 30_000u64
+    assert b10_jit > b10
+    assert b10_jit <= 33_750u64
+}
+
+test "network bounded event queue drops updates and emits NewSession on overflow" {
+    let q = BoundedEventQueue.new(3u64)
+    q.push(NetworkEvent.Update { dc: 2i32, body: [1u8, 2u8, 3u8, 4u8].to_vec() })
+    q.push(NetworkEvent.Update { dc: 2i32, body: [5u8, 6u8, 7u8, 8u8].to_vec() })
+    q.push(NetworkEvent.Update { dc: 2i32, body: [9u8, 10u8, 11u8, 12u8].to_vec() })
+    // Overflow: should drop oldest Update and record NewSession { dc: 2 }.
+    q.push(NetworkEvent.Update { dc: 2i32, body: [13u8, 14u8, 15u8, 16u8].to_vec() })
+    // Second overflow for the same DC coalesces NewSession without exceeding cap.
+    q.push(NetworkEvent.Update { dc: 2i32, body: [17u8, 18u8, 19u8, 20u8].to_vec() })
+
+    let evs = q.drain()
+    assert evs.len() == 3u64
+    let saw_new_session = false
+    for ev in evs {
+        if ev is NetworkEvent.NewSession { dc: 2i32 } {
+            saw_new_session = true
+        }
+    }
+    assert saw_new_session
+}
+
+// ---------------------------------------------------------------------------
+// Native loopback TCP tests against a real local fake MTProto server
+// Tagged "slow" because they require native sockets & threads (not VM engine).
+// ---------------------------------------------------------------------------
+
+priv struct FakeNetServerArgs {
+    listener: std.os.Fd
+    auth_key: Vec<u8>
+    mode: TransportMode
+    scenario: i32 // 1 = concurrent + update, 2 = drop mid-call + reconnect, 3 = -404, 4 = hold open for close(), 5 = -429
+}
+
+priv fn fake_net_read_exact(
+    fd: std.os.Fd,
+    mut buf: Vec<u8>,
+    n: u64,
+) -> bool needs { std.sys.Net } {
+    while buf.len() < n {
+        let tmp = std.bytes.Bytes.with_capacity(n - buf.len())
+        let got: u64 = try {
+            std.sys.Net.recv_upto(fd, mut tmp, n - buf.len())?
+        } catch { _ => return false }
+        if got == 0u64 { return false }
+        for b in tmp.view_of() { buf.push(b) }
+    }
+    true
+}
+
+priv fn fake_net_recv_frame(
+    fd: std.os.Fd,
+    mut dec: TransportDecoder,
+) -> Option<TransportFrame> needs { std.sys.Net } {
+    while true {
+        let f_opt: Option<TransportFrame> = try { dec.next_frame()? } catch { _ => return .None }
+        if f_opt is .Some(f) { return .Some(f) }
+        let tmp = std.bytes.Bytes.with_capacity(4096u64)
+        let n: u64 = try {
+            std.sys.Net.recv_upto(fd, mut tmp, 4096u64)?
+        } catch { _ => return .None }
+        if n == 0u64 { return .None }
+        dec.feed(tmp.view_of())
+    }
+    .None
+}
+
+priv fn fake_net_send_encrypted(
+    fd: std.os.Fd,
+    mut enc: TransportEncoder,
+    auth_key: [u8],
+    salt: u64,
+    session_id: u64,
+    msg_id: u64,
+    seq_no: u32,
+    body: [u8],
+) -> bool needs { std.sys.Net } {
+    // At least 12 bytes, and enough to fill the last block.
+    let pad = Vec.filled(12u64 + (16u64 - (44u64 + body.len()) % 16u64) % 16u64, 0x22u8)
+    let pkt_res: Result<Vec<u8>, KdfError> = try {
+        .Ok(encrypt_message(auth_key, Direction.ServerToClient, salt, session_id, msg_id, seq_no, body, pad)?)
+    } catch { e => .Err(e) }
+    match pkt_res {
+        .Ok(pkt) => {
+            let wire_res: Result<Vec<u8>, TransportError> = try {
+                .Ok(enc.encode(pkt, [], false)?)
+            } catch { e => .Err(e) }
+            match wire_res {
+                .Ok(wire) => {
+                    try { std.sys.Net.send(fd, wire)?; true } catch { _ => false }
+                },
+                .Err(_) => false,
+            }
+        },
+        .Err(_) => false,
+    }
+}
+
+/// The client chooses the session ID, so a server reads it from the first packet.
+priv fn fake_net_session_id(auth_key: [u8], pkt: [u8]) -> u64 fails { KdfError } {
+    if pkt.len() < 72u64 { fail KdfError.InvalidPacketLength { got: pkt.len() } }
+    let ki = derive_aes_key_iv(auth_key, pkt[8..24], Direction.ClientToServer)?
+    let plain = try { ige_decrypt(ki.key, ki.iv, pkt[24..pkt.len()])? } catch { e => fail KdfError.Aes(e) }
+    std.bytes.load_u64_le(plain, 8)
+}
+
+/// Returns what the scenario counts: requests for a new key (3) or real connections (5).
+priv fn fake_net_server_main(
+    move args: FakeNetServerArgs,
+) -> i32 needs { std.sys.Net, std.sys.Clock } {
+    let seen: i32 = 0i32
+    let FakeNetServerArgs { listener, auth_key, mode, scenario } = move args
+    let srv_msg_seq: u64 = 0u64
+    let conns_to_accept: i32 = if scenario == 2i32 || scenario == 3i32 || scenario == 5i32 { 2i32 } else { 1i32 }
+    let accepted: i32 = 0i32
+
+    while accepted < conns_to_accept {
+        let acc_res: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Net.accept(listener)?)
+        } catch { e => .Err(e) }
+        let cfd = match move acc_res {
+            .Ok(f) => f,
+            .Err(_) => break,
+        }
+        accepted += 1i32
+
+        // Read 4-byte Intermediate header (0xee 0xee 0xee 0xee).
+        let hdr: Vec<u8> = []
+        if !fake_net_read_exact(cfd, mut hdr, 4u64) {
+            std.sys.Net.close_quiet(move cfd)
+            continue
+        }
+
+        let dec = TransportDecoder.new(mode)
+        let enc = TransportEncoder.new(mode)
+
+        if scenario == 3i32 {
+            // Wait for first frame, then send transport error -404. A frame with key ID 0 asks for a new key.
+            if fake_net_recv_frame(cfd, mut dec) is .Some(TransportFrame.Payload(b)) && b.len() >= 8u64 && std.bytes.load_u64_le(b, 0) == 0u64 {
+                seen += 1i32
+            }
+            let err_frame: [u8; 8] = [0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x6cu8, 0xfeu8, 0xffu8, 0xffu8]
+            try { std.sys.Net.send(cfd, err_frame)? } catch { _ => {} }
+            std.sys.Net.close_quiet(move cfd)
+            continue
+        }
+
+        if scenario == 5i32 {
+            seen += 1i32
+            let _ = fake_net_recv_frame(cfd, mut dec)
+            let err_frame: [u8; 8] = [0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x53u8, 0xfeu8, 0xffu8, 0xffu8]
+            try { std.sys.Net.send(cfd, err_frame)? } catch { _ => {} }
+            std.sys.Net.close_quiet(move cfd)
+            continue
+        }
+
+        if scenario == 4i32 {
+            // Read one frame and intentionally never reply until the client closes.
+            let _ = fake_net_recv_frame(cfd, mut dec)
+            let _ = fake_net_recv_frame(cfd, mut dec)
+            std.sys.Net.close_quiet(move cfd)
+            continue
+        }
+
+        let answered: i32 = 0i32
+        let pushed = false
+        while true {
+            let frame_opt = fake_net_recv_frame(cfd, mut dec)
+            let pkt = match frame_opt {
+                .Some(TransportFrame.Payload(b)) => b,
+                _ => break,
+            }
+            let dec_res: Result<DecryptedMessage, KdfError> = try {
+                .Ok(decrypt_message(auth_key, Direction.ClientToServer, fake_net_session_id(auth_key, pkt)?, pkt)?)
+            } catch { e => .Err(e) }
+            let dm = match dec_res {
+                .Ok(d) => d,
+                .Err(_) => break,
+            }
+            let now_secs = (std.sys.Clock.wall().ns / 1_000_000_000i64).to_u64()
+            let parsed_res: Result<MtprotoMessage, WireError> = try {
+                .Ok(decode_mtproto_message(dm.data)?)
+            } catch { e => .Err(e) }
+            let msg = match parsed_res {
+                .Ok(m) => m,
+                .Err(_) => break,
+            }
+
+            if scenario == 2i32 && accepted == 1i32 {
+                // Drop connection immediately after receiving first query (without replying).
+                break
+            }
+
+            match msg {
+                MtprotoMessage.Raw(qbody) => {
+                    // Echo query back inside rpc_result.
+                    let w = TlWriter.new()
+                    w.write_u32(TL_RPC_RESULT)
+                    w.write_u64(dm.msg_id)
+                    w.write_raw(qbody)
+                    srv_msg_seq += 4u64
+                    let srv_mid = (now_secs << 32) | (srv_msg_seq + 1u64)
+                    let _ = fake_net_send_encrypted(cfd, mut enc, auth_key, dm.salt, dm.session_id, srv_mid, 1u32, w.into_bytes())
+                    answered += 1i32
+                },
+                MtprotoMessage.MsgContainer(cont) => {
+                    for it in cont.messages {
+                        if it.body.len() >= 4u64 && std.bytes.load_u32_le(it.body, 0) != TL_MSGS_ACK && std.bytes.load_u32_le(it.body, 0) != TL_MSGS_STATE_REQ {
+                            let w = TlWriter.new()
+                            w.write_u32(TL_RPC_RESULT)
+                            w.write_u64(it.msg_id)
+                            w.write_raw(it.body)
+                            srv_msg_seq += 4u64
+                            let srv_mid = (now_secs << 32) | (srv_msg_seq + 1u64)
+                            let _ = fake_net_send_encrypted(cfd, mut enc, auth_key, dm.salt, dm.session_id, srv_mid, 1u32, w.into_bytes())
+                            answered += 1i32
+                        }
+                    }
+                },
+                MtprotoMessage.MsgsStateReq(sr) => {
+                    // Report all queried IDs as unknown (code 1) so client resends them.
+                    let info = Vec.filled(sr.msg_ids.len(), 1u8)
+                    let si_res: Result<Vec<u8>, WireError> = try {
+                        .Ok(MsgsStateInfo { req_msg_id: dm.msg_id, info }.encode()?)
+                    } catch { e => .Err(e) }
+                    if si_res is .Ok(si_bytes) {
+                        srv_msg_seq += 4u64
+                        let srv_mid = (now_secs << 32) | (srv_msg_seq + 1u64)
+                        let _ = fake_net_send_encrypted(cfd, mut enc, auth_key, dm.salt, dm.session_id, srv_mid, 0u32, si_bytes)
+                    }
+                },
+                _ => {},
+            }
+            // Also push an update that no call asked for, whether the queries came alone or together.
+            if scenario == 1i32 && answered > 0i32 && !pushed {
+                pushed = true
+                srv_msg_seq += 4u64
+                let upd_mid = (now_secs << 32) | (srv_msg_seq + 1u64)
+                let upd_body: Vec<u8> = [0x99u8, 0x88u8, 0x77u8, 0x66u8].to_vec()
+                let _ = fake_net_send_encrypted(cfd, mut enc, auth_key, dm.salt, dm.session_id, upd_mid, 3u32, upd_body)
+            }
+        }
+        std.sys.Net.close_quiet(move cfd)
+    }
+    std.sys.Net.close_quiet(move listener)
+    seen
+}
+
+priv fn start_fake_net_server(
+    auth_key: Vec<u8>,
+    scenario: i32,
+) -> (u16, std.sys.Thread<i32>) needs { std.sys.Net, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
+    let bind_addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]), 0u16)
+    let listener = std.sys.Net.listen(bind_addr, std.sys.ListenOptions {})?
+    let port_res: Result<u16, std.sys.IoError> = try {
+        .Ok(std.sys.Net.local_port(listener)?)
+    } catch { e => .Err(e) }
+    let port = match port_res {
+        .Ok(p) => p,
+        .Err(e) => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        },
+    }
+    let args = FakeNetServerArgs {
+        listener: move listener,
+        auth_key: auth_key.clone(),
+        mode: TransportMode.Intermediate,
+        scenario,
+    }
+    let spawned = std.sys.Thread.spawn(move args, std.sys.Thread.Options {}, fake_net_server_main)
+    match move spawned {
+        .Ok(t) => (port, move t),
+        .Err(err) => {
+            let FakeNetServerArgs { listener: l, .. } = move err.arg
+            std.sys.Net.close_quiet(move l)
+            fail std.sys.io(std.sys.IoKind.Other { code: 1i32 }, "failed to spawn fake server")
+        },
+    }
+}
+
+@tag("slow")
+test "network tcp concurrent calls, update without call, and Connected event" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+    let auth_key = Vec.filled(256u64, 0x42u8)
+    let (port, srv_thread) = start_fake_net_server(auth_key.clone(), 1i32)?
+    let cfg = NetworkTcpConfig {
+        mode: TransportMode.Intermediate,
+        call_timeout_ms: 5000u64,
+        connect_timeout_ms: 3000u64,
+        extra_dcs: [
+            ExtraDcConfig { dc_id: 2i32, host: "127.0.0.1", port, is_cdn: false, rsa_keys_pem: [] },
+        ].to_vec(),
+    }
+    let init_keys = [DcKey { dc: 2i32, auth_key: auth_key.clone(), salt: 0x1111u64, time_offset: 0i64 }].to_vec()
+
+    let test_ok: Result<(), CallError> = try {
+        provide { Network.Tcp(start_network(cfg, init_keys)?) } {
+            let q1: Vec<u8> = [0x01u8, 0x02u8, 0x03u8, 0x04u8].to_vec()
+            let q2: Vec<u8> = [0x05u8, 0x06u8, 0x07u8, 0x08u8].to_vec()
+            let (j1_res, j2_res) = scope {
+                let t1 = fork {
+                    let res: Result<Vec<u8>, CallError> = try { .Ok(Network.call(2i32, q1.clone())?) } catch { e => .Err(e) }
+                    res
+                }
+                let t2 = fork {
+                    let res: Result<Vec<u8>, CallError> = try { .Ok(Network.call(2i32, q2.clone())?) } catch { e => .Err(e) }
+                    res
+                }
+                let o1: Result<Vec<u8>, CallError> = try { t1.join()? } catch { _ => .Err(CallError.Closed) }
+                let o2: Result<Vec<u8>, CallError> = try { t2.join()? } catch { _ => .Err(CallError.Closed) }
+                (o1, o2)
+            }
+            let r1 = match j1_res { .Ok(b) => b, .Err(e) => fail e }
+            let r2 = match j2_res { .Ok(b) => b, .Err(e) => fail e }
+            assert r1 == q1
+            assert r2 == q2
+
+            // The update may come a moment after the answers, so ask again until it is there.
+            let saw_connected = false
+            let saw_update = false
+            let asked = 0u64
+            while !saw_update && asked < 5u64 {
+                asked += 1u64
+                for ev in Network.events(1000u64) {
+                    if ev is NetworkEvent.Connected { dc: 2i32 } { saw_connected = true }
+                    if ev is NetworkEvent.Update { dc: 2i32, body } && body == [0x99u8, 0x88u8, 0x77u8, 0x66u8].to_vec() { saw_update = true }
+                }
+            }
+            assert saw_connected
+            assert saw_update
+            Network.close()
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    let _ = srv_thread.join()
+    std.test.assert_eq("failure", if test_ok is .Err(e) { std.text.show(e) } else { "none" }, "none")
+    }
+}
+
+@tag("slow")
+test "network tcp reconnects after broken link mid-call and emits Disconnected + Connected" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    let auth_key = Vec.filled(256u64, 0x43u8)
+    let (port, srv_thread) = start_fake_net_server(auth_key.clone(), 2i32)?
+    let cfg = NetworkTcpConfig {
+        mode: TransportMode.Intermediate,
+        call_timeout_ms: 8000u64,
+        connect_timeout_ms: 3000u64,
+        extra_dcs: [
+            ExtraDcConfig { dc_id: 2i32, host: "127.0.0.1", port, is_cdn: false, rsa_keys_pem: [] },
+        ].to_vec(),
+    }
+    let init_keys = [DcKey { dc: 2i32, auth_key: auth_key.clone(), salt: 0x2222u64, time_offset: 0i64 }].to_vec()
+
+    let test_ok: Result<(), CallError> = try {
+        provide { Network.Tcp(start_network(cfg, init_keys)?) } {
+            let q: Vec<u8> = [0x11u8, 0x22u8, 0x33u8, 0x44u8].to_vec()
+            let ans = Network.call(2i32, q.clone())?
+            assert ans == q
+
+            let evs = Network.events(500u64)
+            let connected_count: u64 = 0u64
+            let saw_disconnected = false
+            for ev in evs {
+                if ev is NetworkEvent.Connected { dc: 2i32 } { connected_count += 1u64 }
+                if ev is NetworkEvent.Disconnected { dc: 2i32 } { saw_disconnected = true }
+            }
+            assert saw_disconnected
+            assert connected_count >= 2u64
+            Network.close()
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    let _ = srv_thread.join()
+    std.test.assert_eq("failure", if test_ok is .Err(e) { std.text.show(e) } else { "none" }, "none")
+    }
+}
+
+@tag("slow")
+test "network tcp reports KeyRefused on -404 and does not silently make a new key" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    let auth_key = Vec.filled(256u64, 0x44u8)
+    let (port, srv_thread) = start_fake_net_server(auth_key.clone(), 3i32)?
+    let cfg = NetworkTcpConfig {
+        mode: TransportMode.Intermediate,
+        call_timeout_ms: 2000u64,
+        connect_timeout_ms: 3000u64,
+        extra_dcs: [
+            ExtraDcConfig { dc_id: 2i32, host: "127.0.0.1", port, is_cdn: false, rsa_keys_pem: [] },
+        ].to_vec(),
+    }
+    let init_keys = [DcKey { dc: 2i32, auth_key: auth_key.clone(), salt: 0x3333u64, time_offset: 0i64 }].to_vec()
+
+    let test_ok: Result<(), CallError> = try {
+        provide { Network.Tcp(start_network(cfg, init_keys)?) } {
+            let failed_lost = try {
+                let _ = Network.call(2i32, [0x01u8, 0x02u8, 0x03u8, 0x04u8].to_vec())?
+                false
+            } catch { CallError.Lost { .. } => true, _ => false }
+            assert failed_lost
+
+            let evs = Network.events(500u64)
+            let saw_refused = false
+            let saw_key_made = false
+            for ev in evs {
+                if ev is NetworkEvent.KeyRefused { dc: 2i32 } { saw_refused = true }
+                if ev is NetworkEvent.KeyMade(_) { saw_key_made = true }
+            }
+            assert saw_refused
+            assert !saw_key_made
+            assert Network.keys().len() == 0u64
+
+            // The refusal was reported, so the next call may ask for a new key.
+            let again = try { let _ = Network.call(2i32, [1u8, 2u8, 3u8, 4u8].to_vec())?; true } catch { _ => false }
+            assert !again
+            Network.close()
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    assert srv_thread.join() == 1i32
+    std.test.assert_eq("failure", if test_ok is .Err(e) { std.text.show(e) } else { "none" }, "none")
+    }
+}
+
+@tag("slow")
+test "network tcp close fails waiting calls with Closed" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+    let auth_key = Vec.filled(256u64, 0x45u8)
+    let (port, srv_thread) = start_fake_net_server(auth_key.clone(), 4i32)?
+    let cfg = NetworkTcpConfig {
+        mode: TransportMode.Intermediate,
+        call_timeout_ms: 10000u64,
+        connect_timeout_ms: 3000u64,
+        extra_dcs: [
+            ExtraDcConfig { dc_id: 2i32, host: "127.0.0.1", port, is_cdn: false, rsa_keys_pem: [] },
+        ].to_vec(),
+    }
+    let init_keys = [DcKey { dc: 2i32, auth_key: auth_key.clone(), salt: 0x4444u64, time_offset: 0i64 }].to_vec()
+
+    let test_ok: Result<(), CallError> = try {
+        provide { Network.Tcp(start_network(cfg, init_keys)?) } {
+            let inflight_closed = scope {
+                let t = fork {
+                    try {
+                        let _ = Network.call(2i32, [0x01u8, 0x02u8, 0x03u8, 0x04u8].to_vec())?
+                        false
+                    } catch { CallError.Closed => true, _ => false }
+                }
+                // Wait until the DC has connected and the call is waiting on the silent server, then close.
+                let _ = Network.events(150u64)
+                Network.close()
+                try { t.join()? } catch { _ => false }
+            }
+            assert inflight_closed
+
+            let post_close_closed = try {
+                let _ = Network.call(2i32, [0x05u8, 0x06u8, 0x07u8, 0x08u8].to_vec())?
+                false
+            } catch { CallError.Closed => true, _ => false }
+            assert post_close_closed
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    let _ = srv_thread.join()
+    std.test.assert_eq("failure", if test_ok is .Err(e) { std.text.show(e) } else { "none" }, "none")
+    }
+}
+
+@tag("slow")
+test "network tcp stays away for seconds after too many connections (-429)" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    let auth_key = Vec.filled(256u64, 0x46u8)
+    let (port, srv_thread) = start_fake_net_server(auth_key.clone(), 5i32)?
+    let cfg = NetworkTcpConfig {
+        mode: TransportMode.Intermediate,
+        call_timeout_ms: 2000u64,
+        connect_timeout_ms: 3000u64,
+        extra_dcs: [
+            ExtraDcConfig { dc_id: 2i32, host: "127.0.0.1", port, is_cdn: false, rsa_keys_pem: [] },
+        ].to_vec(),
+    }
+    let init_keys = [DcKey { dc: 2i32, auth_key: auth_key.clone(), salt: 0x5555u64, time_offset: 0i64 }].to_vec()
+    let test_ok: Result<(), CallError> = try {
+        provide { Network.Tcp(start_network(cfg, init_keys)?) } {
+            let answered = try { let _ = Network.call(2i32, [1u8, 2u8, 3u8, 4u8].to_vec())?; true } catch { _ => false }
+            assert !answered
+            assert Network.keys().len() == 1u64
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    // A connection of the test itself ends the server; it greets nobody and is not counted.
+    let _ = try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]), port), .None)?
+        std.sys.Net.close_quiet(move fd)
+    } catch { _ => {} }
+    assert srv_thread.join() == 1i32
+    std.test.assert_eq("failure", if test_ok is .Err(e) { std.text.show(e) } else { "none" }, "none")
+    }
+}
