@@ -1,0 +1,280 @@
+namespace bloodgram.mtproto
+
+/// RSA public key (PKCS#1 modulus `n` and public exponent `e`, minimal big-endian bytes).
+@derive(Eq, Show)
+pub struct RsaPublicKey {
+    pub n: Vec<u8>
+    pub e: Vec<u8>
+}
+
+/// Errors returned by RSA PEM parsing, key validation, and `RSA_PAD`.
+@derive(Copy, Eq, Show)
+pub enum RsaError {
+    /// PEM text is missing PKCS#1 headers/footers or contains invalid base64.
+    InvalidPem,
+    /// ASN.1 DER structure is malformed, truncated, has trailing bytes, or has invalid integers.
+    InvalidDer,
+    /// RSA modulus or exponent is empty, zero, or even.
+    InvalidKey,
+    /// `RSA_PAD` requires a 2048-bit (256-byte) RSA modulus.
+    InvalidKeySize { got: u64 },
+    /// `RSA_PAD` input data exceeds the 144-byte maximum.
+    DataTooLong { got: u64 },
+    /// `data.len() + random_padding.len()` must be exactly 192 bytes.
+    InvalidPaddingLength { got: u64, expected: u64 },
+    /// `temp_key` must be exactly 32 bytes.
+    InvalidTempKeyLength { got: u64 },
+    /// `key_aes_encrypted >= modulus`: caller must retry with a fresh random `temp_key`.
+    RetryTempKey,
+    /// Plaintext integer for raw RSA encryption is `>= modulus`.
+    MessageTooLarge,
+    /// Underlying AES error.
+    Aes(AesError),
+    /// Underlying bignum error.
+    Bignum(BignumError),
+}
+
+priv fn strip_leading_zeros(b: [u8]) -> Vec<u8> {
+    let i: u64 = 0
+    while i < b.len() && b[i] == 0u8 { i += 1 }
+    b[i..b.len()].to_vec()
+}
+
+/// Constructs an `RsaPublicKey` from big-endian `n` and `e`, stripping leading zeros and
+/// validating that `n` is odd and non-zero and `e` is non-zero.
+pub fn RsaPublicKey.from_parts(n: [u8], e: [u8]) -> RsaPublicKey fails { RsaError } {
+    let ns = strip_leading_zeros(n)
+    let es = strip_leading_zeros(e)
+    if ns.len() == 0 || es.len() == 0 { fail RsaError.InvalidKey }
+    if (ns[ns.len() - 1] & 1u8) == 0u8 { fail RsaError.InvalidKey }
+    RsaPublicKey { n: ns, e: es }
+}
+
+priv fn find_subslice(hay: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    if needle.len() == 0 || from + needle.len() > hay.len() { return .None }
+    let pos = std.bytes.find(hay, from, hay.len(), needle)
+    if pos == hay.len() { .None } else { .Some(pos) }
+}
+
+priv fn der_read_len(der: [u8], mut pos: u64) -> u64 fails { RsaError } {
+    if pos >= der.len() { fail RsaError.InvalidDer }
+    let first = der[pos]
+    pos += 1
+    if (first & 0x80u8) == 0u8 {
+        return first.to_u64()
+    }
+    let count = (first & 0x7fu8).to_u64()
+    if count == 0 || count > 4 || pos + count > der.len() {
+        fail RsaError.InvalidDer
+    }
+    // Reject non-minimal DER length encoding (leading zero byte or short-form value).
+    if der[pos] == 0u8 { fail RsaError.InvalidDer }
+    let len: u64 = 0
+    for i in 0..count {
+        len = (len << 8) | der[pos + i].to_u64()
+    }
+    pos += count
+    if len < 0x80u64 { fail RsaError.InvalidDer }
+    len
+}
+
+priv fn der_read_uint(der: [u8], mut pos: u64) -> Vec<u8> fails { RsaError } {
+    if pos >= der.len() || der[pos] != 0x02u8 { fail RsaError.InvalidDer }
+    pos += 1
+    let len = der_read_len(der, mut pos)?
+    if len == 0 || pos + len > der.len() { fail RsaError.InvalidDer }
+    let slice = der[pos..pos + len]
+    pos += len
+    // Negative two's-complement ASN.1 INTEGER is rejected.
+    if (slice[0] & 0x80u8) != 0u8 { fail RsaError.InvalidDer }
+    // Non-canonical leading zero byte when next byte does not have high bit set.
+    if slice.len() > 1 && slice[0] == 0u8 && (slice[1] & 0x80u8) == 0u8 {
+        fail RsaError.InvalidDer
+    }
+    strip_leading_zeros(slice)
+}
+
+/// Parses a PKCS#1 PEM public key (`-----BEGIN RSA PUBLIC KEY----- ... -----END RSA PUBLIC KEY-----`).
+pub fn RsaPublicKey.from_pem(pem: str) -> RsaPublicKey fails { RsaError } {
+    let raw = std.bytes.of_str(pem)
+    let hdr = std.bytes.of_str("-----BEGIN RSA PUBLIC KEY-----")
+    let ftr = std.bytes.of_str("-----END RSA PUBLIC KEY-----")
+    let start_hdr = find_subslice(raw, 0, hdr)
+    let start = match start_hdr {
+        .Some(p) => p + hdr.len(),
+        .None => fail RsaError.InvalidPem,
+    }
+    let end_ftr = find_subslice(raw, start, ftr)
+    let end = match end_ftr {
+        .Some(p) => p,
+        .None => fail RsaError.InvalidPem,
+    }
+    let b64: Vec<u8> = Vec.with_capacity(end - start)
+    for i in start..end {
+        let c = raw[i]
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+            b64.push(c)
+        }
+    }
+    if b64.len() == 0 { fail RsaError.InvalidPem }
+    let der = try { std.enc.base64_decode_vec(b64, std.enc.Base64.Standard)? } catch { _ => fail RsaError.InvalidPem }
+
+    let pos: u64 = 0
+    if pos >= der.len() || der[pos] != 0x30u8 { fail RsaError.InvalidDer }
+    pos += 1
+    let seq_len = der_read_len(der, mut pos)?
+    if pos + seq_len != der.len() { fail RsaError.InvalidDer }
+
+    let n = der_read_uint(der, mut pos)?
+    let e = der_read_uint(der, mut pos)?
+    if pos != der.len() { fail RsaError.InvalidDer }
+
+    RsaPublicKey.from_parts(n, e)?
+}
+
+priv fn tl_push_bytes(mut out: Vec<u8>, b: [u8]) {
+    let l = b.len()
+    let hdr_len: u64 = if l <= 253 {
+        out.push(l.to_u8())
+        1
+    } else {
+        out.push(0xfeu8)
+        out.push((l & 0xff).to_u8())
+        out.push(((l >> 8) & 0xff).to_u8())
+        out.push(((l >> 16) & 0xff).to_u8())
+        4
+    }
+    out.push_bytes(b)
+    let rem = (hdr_len + l) % 4
+    if rem != 0 {
+        for _ in 0..(4 - rem) { out.push(0u8) }
+    }
+}
+
+/// Computes the 8-byte Telegram RSA public key fingerprint:
+/// the 64 lower-order bits (last 8 bytes) of `SHA1(bare rsa_public_key(n, e))`.
+pub fn RsaPublicKey.fingerprint_bytes(k: RsaPublicKey) -> [u8; 8] {
+    let buf: Vec<u8> = Vec.with_capacity(k.n.len() + k.e.len() + 16)
+    tl_push_bytes(mut buf, k.n)
+    tl_push_bytes(mut buf, k.e)
+    let h = std.crypto.sha1(buf)
+    let out: [u8; 8] = [0u8; 8]
+    for i in 0..8 { out[i] = h[12 + i] }
+    out
+}
+
+/// Computes the Telegram RSA public key fingerprint as a little-endian `u64`.
+pub fn RsaPublicKey.fingerprint(k: RsaPublicKey) -> u64 {
+    let fp = k.fingerprint_bytes()
+    std.bytes.load_u64_le(fp, 0)
+}
+
+/// Performs raw RSA encryption `block^e mod n` (big-endian), failing if `block >= n`.
+pub fn rsa_encrypt_raw(block: [u8], key: RsaPublicKey) -> Vec<u8> fails { RsaError } {
+    if cmp_be(block, key.n) != std.Ordering.Less {
+        fail RsaError.MessageTooLarge
+    }
+    try { modexp(block, key.e, key.n)? } catch { e => fail RsaError.Bignum(e) }
+}
+
+/// Performs the OAEP+ padding and AES-256-IGE stage of MTProto `RSA_PAD` (`mtproto_auth_key.html` §4.1),
+/// producing the 256-byte `key_aes_encrypted` block prior to modular exponentiation.
+/// Fails with `RsaError.RetryTempKey` when `key_aes_encrypted >= modulus`.
+pub fn rsa_pad_prepare(
+    data: [u8],
+    random_padding: [u8],
+    temp_key: [u8],
+    modulus: [u8],
+) -> Vec<u8> fails { RsaError } {
+    if data.len() > 144 { fail RsaError.DataTooLong { got: data.len() } }
+    let need_pad = 192 - data.len()
+    if random_padding.len() != need_pad {
+        fail RsaError.InvalidPaddingLength { got: random_padding.len(), expected: need_pad }
+    }
+    if temp_key.len() != 32 { fail RsaError.InvalidTempKeyLength { got: temp_key.len() } }
+    if modulus.len() != 256 { fail RsaError.InvalidKeySize { got: modulus.len() } }
+
+    let data_with_padding: Vec<u8> = Vec.with_capacity(192)
+    data_with_padding.push_bytes(data)
+    data_with_padding.push_bytes(random_padding)
+
+    let h1 = std.crypto.Sha256.new()
+    h1.update(temp_key)
+    h1.update(data_with_padding)
+    let hash1 = h1.finish()
+
+    // data_with_hash = reverse(data_with_padding) || SHA256(temp_key || data_with_padding)
+    let data_with_hash: Vec<u8> = Vec.with_capacity(224)
+    let i: u64 = 192
+    while i > 0 {
+        i -= 1
+        data_with_hash.push(data_with_padding[i])
+    }
+    data_with_hash.push_bytes(hash1)
+
+    let zero_iv: [u8; 32] = [0u8; 32]
+    let aes_encrypted = try { ige_encrypt(temp_key, zero_iv, data_with_hash)? } catch { e => fail RsaError.Aes(e) }
+
+    let h2 = std.crypto.sha256(aes_encrypted)
+    let key_aes_encrypted: Vec<u8> = Vec.with_capacity(256)
+    for j in 0..32 {
+        key_aes_encrypted.push(temp_key[j] ^ h2[j])
+    }
+    key_aes_encrypted.push_bytes(aes_encrypted)
+
+    if cmp_be(key_aes_encrypted, modulus) != std.Ordering.Less {
+        fail RsaError.RetryTempKey
+    }
+    key_aes_encrypted
+}
+
+/// Telegram's production 2048-bit RSA public key (PKCS#1 PEM), taken from TDLib
+/// `td/telegram/net/PublicRsaKeySharedMain.cpp` (Boost Software License 1.0).
+pub const TELEGRAM_PROD_RSA_KEY_PEM: str = "-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\nt6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n-----END RSA PUBLIC KEY-----"
+
+/// Expected little-endian `u64` fingerprint of `TELEGRAM_PROD_RSA_KEY_PEM`
+/// (wire bytes `85fd64de851d9dd0`, matching `mtproto_samples-auth_key.html`).
+pub const TELEGRAM_PROD_RSA_FINGERPRINT: u64 = 0xd09d_1d85_de64_fd85u64
+
+/// Telegram's test DC 2048-bit RSA public key (PKCS#1 PEM), taken from TDLib
+/// `td/telegram/net/PublicRsaKeySharedMain.cpp` (Boost Software License 1.0).
+pub const TELEGRAM_TEST_RSA_KEY_PEM: str = "-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEAyMEdY1aR+sCR3ZSJrtztKTKqigvO/vBfqACJLZtS7QMgCGXJ6XIR\nyy7mx66W0/sOFa7/1mAZtEoIokDP3ShoqF4fVNb6XeqgQfaUHd8wJpDWHcR2OFwv\nplUUI1PLTktZ9uW2WE23b+ixNwJjJGwBDJPQEQFBE+vfmH0JP503wr5INS1poWg/\nj25sIWeYPHYeOrFp/eXaqhISP6G+q2IeTaWTXpwZj4LzXq5YOpk4bYEQ6mvRq7D1\naHWfYmlEGepfaYR8Q0YqvvhYtMte3ITnuSJs171+GDqpdKcSwHnd6FudwGO4pcCO\nj4WcDuXc2CTHgH8gFTNhp/Y8/SpDOhvn9QIDAQAB\n-----END RSA PUBLIC KEY-----"
+
+/// Expected little-endian `u64` fingerprint of `TELEGRAM_TEST_RSA_KEY_PEM`
+/// (wire bytes `03268d20df9858b2`).
+pub const TELEGRAM_TEST_RSA_FINGERPRINT: u64 = 0xb258_98df_208d_2603u64
+
+/// Returns Telegram's production RSA public keys.
+pub fn telegram_prod_rsa_keys() -> Vec<RsaPublicKey> fails { RsaError } {
+    [RsaPublicKey.from_pem(TELEGRAM_PROD_RSA_KEY_PEM)?]
+}
+
+/// Returns Telegram's test-DC RSA public keys.
+pub fn telegram_test_rsa_keys() -> Vec<RsaPublicKey> fails { RsaError } {
+    [RsaPublicKey.from_pem(TELEGRAM_TEST_RSA_KEY_PEM)?]
+}
+
+/// Finds the first key in `keys` matching any fingerprint in `server_fingerprints`.
+pub fn find_rsa_key(keys: [RsaPublicKey], server_fingerprints: [u64]) -> Option<RsaPublicKey> {
+    for fp in server_fingerprints {
+        for k in keys {
+            if k.fingerprint() == fp {
+                return .Some(RsaPublicKey { n: k.n.clone(), e: k.e.clone() })
+            }
+        }
+    }
+    .None
+}
+
+/// Computes MTProto `RSA_PAD(data, server_public_key)` (`mtproto_auth_key.html` §4.1).
+/// Pure: caller supplies `random_padding` (`192 - data.len()` bytes) and 32-byte `temp_key`.
+/// If `RsaError.RetryTempKey` is returned, the caller must generate a new `temp_key` and retry.
+pub fn rsa_pad(
+    data: [u8],
+    random_padding: [u8],
+    temp_key: [u8],
+    key: RsaPublicKey,
+) -> Vec<u8> fails { RsaError } {
+    let padded = rsa_pad_prepare(data, random_padding, temp_key, key.n)?
+    try { modexp(padded, key.e, key.n)? } catch { e => fail RsaError.Bignum(e) }
+}

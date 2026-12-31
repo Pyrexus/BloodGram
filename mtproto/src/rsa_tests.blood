@@ -1,0 +1,147 @@
+namespace bloodgram.mtproto
+
+fn rsa_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "rsa from_pem, fingerprint, and raw encrypt on small key" {
+    let pem = "-----BEGIN RSA PUBLIC KEY-----\nMBgCEQDTp/XhybOHZUMh/ty6mHZTAgMBAAE=\n-----END RSA PUBLIC KEY-----"
+    let key = RsaPublicKey.from_pem(pem)?
+    assert std.enc.hex_str(key.n) == "d3a7f5e1c9b387654321fedcba987653"
+    assert std.enc.hex_str(key.e) == "010001"
+    assert std.enc.hex_str(key.fingerprint_bytes()) == "52d68546985faedd"
+    assert key.fingerprint() == 15973810035952571986u64
+
+    // Raw RSA encrypt of small block
+    let m = rsa_hx("0000000000000000000000000000002a")?
+    let c = rsa_encrypt_raw(m, key)?
+    assert c.len() == 16
+    assert c == modexp(m, key.e, key.n)?
+
+    // Reject block >= n
+    let r_big = try { let _ = rsa_encrypt_raw(key.n, key)?; false } catch { RsaError.MessageTooLarge => true, _ => false }
+    assert r_big
+}
+
+test "rsa rejects malformed PEM and DER" {
+    let r_no_hdr = try { let _ = RsaPublicKey.from_pem("not a pem")?; false } catch { RsaError.InvalidPem => true, _ => false }
+    assert r_no_hdr
+
+    let r_bad_b64 = try {
+        let _ = RsaPublicKey.from_pem("-----BEGIN RSA PUBLIC KEY-----\n!!!\n-----END RSA PUBLIC KEY-----")?
+        false
+    } catch { RsaError.InvalidPem => true, _ => false }
+    assert r_bad_b64
+
+    // Valid base64 but wrong ASN.1 tag (0x31 instead of 0x30)
+    let r_bad_tag = try {
+        let _ = RsaPublicKey.from_pem("-----BEGIN RSA PUBLIC KEY-----\nMQAA\n-----END RSA PUBLIC KEY-----")?
+        false
+    } catch { RsaError.InvalidDer => true, _ => false }
+    assert r_bad_tag
+
+    // Trailing garbage byte after valid DER sequence
+    let r_trail = try {
+        let _ = RsaPublicKey.from_pem("-----BEGIN RSA PUBLIC KEY-----\nMBgCEQDTp/XhybOHZUMh/ty6mHZTAgMBAAEA\n-----END RSA PUBLIC KEY-----")?
+        false
+    } catch { RsaError.InvalidDer => true, _ => false }
+    assert r_trail
+
+    // Even modulus rejected
+    let r_even = try {
+        let _ = RsaPublicKey.from_parts([0x10u8], [0x03u8])?
+        false
+    } catch { RsaError.InvalidKey => true, _ => false }
+    assert r_even
+}
+
+test "rsa_pad_prepare round-trip verification and RetryTempKey" {
+    // 256-byte modulus with high byte 0xff so key_aes_encrypted < modulus succeeds
+    let mod_hi: Vec<u8> = Vec.filled(256, 0xffu8)
+    let data = rsa_hx("955ff5a90102030405060708090a0b0c")? // 16 bytes
+    let pad: Vec<u8> = Vec.filled(192 - 16, 0x3cu8)
+    let temp_key: Vec<u8> = []
+    for i in 0..32 { temp_key.push((i + 1).to_u8()) }
+
+    let key_aes_enc = rsa_pad_prepare(data, pad, temp_key, mod_hi)?
+    assert key_aes_enc.len() == 256
+
+    // Invert RSA_PAD steps 1..7 and verify recovered data and SHA-256
+    let aes_enc = key_aes_enc.view_of()[32..256]
+    let h2 = std.crypto.sha256(aes_enc)
+    let rec_tk: Vec<u8> = Vec.with_capacity(32)
+    for i in 0..32 { rec_tk.push(key_aes_enc[i] ^ h2[i]) }
+    assert rec_tk == temp_key
+
+    let zero_iv: [u8; 32] = [0u8; 32]
+    let dwh = ige_decrypt(rec_tk, zero_iv, aes_enc)?
+    assert dwh.len() == 224
+    let rec_dwp: Vec<u8> = Vec.with_capacity(192)
+    let i: u64 = 192
+    while i > 0 {
+        i -= 1
+        rec_dwp.push(dwh[i])
+    }
+    let hc = std.crypto.Sha256.new()
+    hc.update(rec_tk)
+    hc.update(rec_dwp)
+    let want_h1 = hc.finish()
+    assert dwh.view_of()[192..224] == want_h1
+    assert rec_dwp.view_of()[0..16] == data.view_of()
+
+    // Now pass a tiny 256-byte modulus (0x00..01) so key_aes_encrypted >= modulus -> RetryTempKey
+    let mod_lo: Vec<u8> = Vec.filled(256, 0x00u8)
+    mod_lo[255] = 0x01u8
+    let r_retry = try {
+        let _ = rsa_pad_prepare(data, pad, temp_key, mod_lo)?
+        false
+    } catch { RsaError.RetryTempKey => true, _ => false }
+    assert r_retry
+}
+
+test "rsa_pad_prepare rejects invalid data, padding, temp_key, and key sizes" {
+    let mod_hi: Vec<u8> = Vec.filled(256, 0xffu8)
+    let tk: Vec<u8> = Vec.filled(32, 0x11u8)
+
+    let r_long = try { let _ = rsa_pad_prepare(Vec.filled(145, 0u8), Vec.filled(47, 0u8), tk, mod_hi)?; false } catch { RsaError.DataTooLong { got } => got == 145, _ => false }
+    assert r_long
+
+    let r_pad = try { let _ = rsa_pad_prepare(Vec.filled(16, 0u8), Vec.filled(100, 0u8), tk, mod_hi)?; false } catch { RsaError.InvalidPaddingLength { got, expected } => got == 100 && expected == 176, _ => false }
+    assert r_pad
+
+    let r_tk = try { let _ = rsa_pad_prepare(Vec.filled(16, 0u8), Vec.filled(176, 0u8), Vec.filled(16, 0u8), mod_hi)?; false } catch { RsaError.InvalidTempKeyLength { got } => got == 16, _ => false }
+    assert r_tk
+
+    let r_ks = try { let _ = rsa_pad_prepare(Vec.filled(16, 0u8), Vec.filled(176, 0u8), tk, Vec.filled(128, 0xffu8))?; false } catch { RsaError.InvalidKeySize { got } => got == 128, _ => false }
+    assert r_ks
+}
+
+test "rsa built-in Telegram production and test keys match expected fingerprints" {
+    let prod_keys = telegram_prod_rsa_keys()?
+    assert prod_keys.len() == 1
+    assert prod_keys[0].n.len() == 256
+    assert std.enc.hex_str(prod_keys[0].e) == "010001"
+    assert std.enc.hex_str(prod_keys[0].fingerprint_bytes()) == "85fd64de851d9dd0"
+    assert prod_keys[0].fingerprint() == TELEGRAM_PROD_RSA_FINGERPRINT
+
+    let test_keys = telegram_test_rsa_keys()?
+    assert test_keys.len() == 1
+    assert test_keys[0].n.len() == 256
+    assert std.enc.hex_str(test_keys[0].e) == "010001"
+    assert std.enc.hex_str(test_keys[0].fingerprint_bytes()) == "03268d20df9858b2"
+    assert test_keys[0].fingerprint() == TELEGRAM_TEST_RSA_FINGERPRINT
+
+    // find_rsa_key selects matching fingerprint and returns .None on unknown fingerprints
+    assert find_rsa_key(prod_keys, [0x1111u64, TELEGRAM_PROD_RSA_FINGERPRINT]) is .Some(_)
+    assert find_rsa_key(prod_keys, [TELEGRAM_TEST_RSA_FINGERPRINT]) is .None
+    assert find_rsa_key(test_keys, [TELEGRAM_TEST_RSA_FINGERPRINT]) is .Some(_)
+}
+
+@tag("slow")
+test "rsa_pad full 2048-bit encryption" {
+    let n: Vec<u8> = Vec.filled(256, 0xffu8)
+    let key = RsaPublicKey.from_parts(n, [0x01u8, 0x00u8, 0x01u8])?
+    let data: Vec<u8> = Vec.filled(32, 0x42u8)
+    let pad: Vec<u8> = Vec.filled(160, 0x24u8)
+    let tk: Vec<u8> = Vec.filled(32, 0x19u8)
+    let ct = rsa_pad(data, pad, tk, key)?
+    assert ct.len() == 256
+}
