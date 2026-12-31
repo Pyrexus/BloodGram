@@ -69,6 +69,77 @@ test "srp rejects bad DH params, bad g_b, and zero client secret" {
     assert r_a0
 }
 
+priv fn srp_server_compute_m1(
+    p: [u8],
+    g_pad: [u8],
+    s1: [u8],
+    s2: [u8],
+    v: [u8],
+    b: [u8],
+    g_b: [u8],
+    a_pub: [u8],
+) -> [u8; 32] fails { BignumError } {
+    assert a_pub.len() == p.len()
+    assert g_b.len() == p.len()
+    assert !is_zero_be(a_pub) && cmp_be(a_pub, p) == std.Ordering.Less
+
+    // Server computes u = H(A | B), S_server = (A * v^u)^b mod p, K_server = H(S_server),
+    // and M1_server = H((H(p) xor H(g)) | H(salt1) | H(salt2) | A | B | K_server).
+    let hu = std.crypto.Sha256.new()
+    hu.update(a_pub)
+    hu.update(g_b)
+    let u = hu.finish()
+
+    let v_u = modexp(v, u, p)?
+    let av_u = mul_mod_be(a_pub, v_u, p)?
+    let s_srv = modexp(av_u, b, p)?
+    assert s_srv.len() == p.len()
+    let k_srv = std.crypto.sha256(s_srv)
+
+    let hp = std.crypto.sha256(p)
+    let hg = std.crypto.sha256(g_pad)
+    let h_pg: [u8; 32] = [0u8; 32]
+    for i in 0..32 { h_pg[i] = hp[i] ^ hg[i] }
+    let h_s1 = std.crypto.sha256(s1)
+    let h_s2 = std.crypto.sha256(s2)
+
+    let hm = std.crypto.Sha256.new()
+    hm.update(h_pg)
+    hm.update(h_s1)
+    hm.update(h_s2)
+    hm.update(a_pub)
+    hm.update(g_b)
+    hm.update(k_srv)
+    hm.finish()
+}
+
+test "srp server-side M1 verification matches client M1 (small prime)" {
+    let p = srp_hx("80000087")?
+    let g = 3u32
+    let pw = std.bytes.of_str("correct horse battery staple")
+    let s1 = std.bytes.of_str("salt1_example")
+    let s2 = std.bytes.of_str("salt2_example")
+    let v = srp_new_password_hash_with_iters(pw, s1, s2, g, p, 10u32)?
+    let a = srp_hx("12345678")?
+    let b = srp_hx("09abcdef")?
+    let g_pad: Vec<u8> = [0u8, 0u8, 0u8, 3u8].to_vec()
+    let hk = std.crypto.Sha256.new()
+    hk.update(p)
+    hk.update(g_pad)
+    let k = hk.finish()
+    let k_v = mul_mod_be(k, v, p)?
+    let g_b_pow = modexp(g_pad, b, p)?
+    let g_b = add_mod_be(k_v, g_b_pow, p)?
+
+    let res = srp_check_core(pw, s1, s2, g, p, g_b, a, 10u32)?
+    let m1_srv = srp_server_compute_m1(p, g_pad, s1, s2, v, b, g_b, res.a_pub)?
+    assert res.m1 == m1_srv
+
+    // Wrong password produces a different M1 that the server rejects.
+    let bad = srp_check_core(std.bytes.of_str("wrong password"), s1, s2, g, p, g_b, a, 10u32)?
+    assert bad.m1 != m1_srv
+}
+
 @tag("slow")
 test "srp full 2048-bit and 100000-round PBKDF2 end-to-end" {
     let p = srp_hx(KNOWN_DH_PRIME_HEX)?
@@ -94,4 +165,8 @@ test "srp full 2048-bit and 100000-round PBKDF2 end-to-end" {
     let res = srp_check(pw, s1, s2, g, p, g_b, a, [])?
     assert res.a_pub.len() == 256
     assert !is_zero_be(res.m1)
+
+    // Compute server-side S = (A * v^u)^b mod p and compare M1 directly.
+    let m1_srv = srp_server_compute_m1(p, g_pad, s1, s2, v, b, g_b, res.a_pub)?
+    assert res.m1 == m1_srv
 }
