@@ -109,6 +109,9 @@ pub struct DispatchOptions {
     pub workers: u64 = 8
     /// How many updates may wait in memory; reading pauses while the queue is full.
     pub queue: u64 = 256
+    /// Answers each callback query after its handler, which ends the button's loading sign. A
+    /// route that answers by itself, to show a text, opts out with `.with_flag("answer", "self")`.
+    pub answer_callbacks: bool = false
 }
 
 /// The routes of an `App`, checked and ready.
@@ -165,6 +168,9 @@ pub fn Dispatcher.feed(d: Dispatcher, move update: Update) -> bool needs { App, 
         ctx.entered = .None
         ctx.state = state
         let _ = d.run(mut ctx, "enter")
+    }
+    if d.options.answer_callbacks && handled && ctx.flag("answer") != .Some("self") {
+        if ctx.callback() is .Some(q) { let _ = try Bot.answer_callback_query(AnswerCallbackQuery { callback_query_id: q.id.clone() }) }
     }
     Hooks.after(ctx, handled)
     handled

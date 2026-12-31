@@ -100,6 +100,16 @@ test "callback data and member changes" {
     }
 }
 
+test "callback queries are answered when asked for" {
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, TestApp } {
+        let d = Dispatcher.new("", DispatchOptions { answer_callbacks: true })?
+        let click = std.json.decode<Update>(r#"{"update_id":1,"callback_query":{"id":"77","from":{"id":5,"is_bot":false,"first_name":"A"},"chat_instance":"x","data":"vote:up"}}"#)?
+        assert d.feed(click)
+        let calls = MockBot.calls()
+        assert calls.len() == 2 && calls[1].params == r#"{"callback_query_id":"77"}"#
+    }
+}
+
 test "field filters read any value in the event" {
     let ctx = Context.new(text_update("hey there")?)
     assert Filter.field("from.first_name", .Is(std.json.Value.Str("A"))).accepts(mut ctx)
