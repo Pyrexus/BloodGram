@@ -17,6 +17,14 @@ pub shareable service ClientHooks default ClientHooks.None {
     fn after(ctx: ClientContext, handled: bool);
     /// A handler failed, or missed updates could not be fetched; then `ctx.route` is `""`.
     fn failed(ctx: ClientContext, why: str);
+    /// The client is logged in and about to handle its first update.
+    fn started() {}
+    /// The client handled its last update; queries still work.
+    fn stopping() {}
+    /// A connection to the data center `dc` was opened, the first time or again.
+    fn connected(dc: i32) {}
+    /// A connection to `dc` broke. It is opened again when it is needed.
+    fn disconnected(dc: i32) {}
 }
 
 pub layer ClientHooks.None: ClientHooks needs { std.sys.Stdio } {
@@ -31,6 +39,10 @@ pub enum Kind {
     Message, EditedMessage, DeletedMessages, CallbackQuery, InlineQuery, ChosenInlineResult, ChatMember, ChatJoinRequest, MessageReaction, MessageReactionCount,
     Poll, PollVote, PreCheckoutQuery, ShippingQuery, UserStatus, Typing, Story, ChatBoost, BusinessConnection, BusinessMessage, EditedBusinessMessage,
     DeletedBusinessMessages, PurchasedPaidMedia, ManagedBot, GuestMessage, BotStopped, WidgetQuery,
+    /// Someone asks for a copy of a widget that others share.
+    SharedWidgetQuery,
+    /// Someone pressed "stop" while the bot was still writing its answer.
+    StoppedMessageGeneration,
     /// Anything else in Telegram's schema.
     Other,
 }
@@ -53,6 +65,7 @@ pub fn kind_of(u: bloodgram.tl.Update) -> Kind {
         .BotPrecheckoutQuery(_) => .PreCheckoutQuery,
         .BotShippingQuery { .. } => .ShippingQuery,
         .UserStatus { .. } => .UserStatus,
+        .UserTyping { action: .StopDraft { .. }, .. } | .ChatUserTyping { action: .StopDraft { .. }, .. } | .ChannelUserTyping { action: .StopDraft { .. }, .. } => .StoppedMessageGeneration,
         .UserTyping { .. } | .ChatUserTyping { .. } | .ChannelUserTyping { .. } => .Typing,
         .Story { .. } => .Story,
         .BotChatBoost { .. } => .ChatBoost,
@@ -64,7 +77,8 @@ pub fn kind_of(u: bloodgram.tl.Update) -> Kind {
         .ManagedBot { .. } => .ManagedBot,
         .BotGuestChatQuery { .. } => .GuestMessage,
         .BotStopped { .. } => .BotStopped,
-        .BotWidgetQuery(_) | .InlineBotWidgetQuery(_) | .BotWidgetCopyQuery { .. } | .BotProfileWidgetQuery { .. } => .WidgetQuery,
+        .BotWidgetQuery(_) | .InlineBotWidgetQuery(_) | .BotProfileWidgetQuery { .. } => .WidgetQuery,
+        .BotWidgetCopyQuery { .. } => .SharedWidgetQuery,
         _ => .Other,
     }
 }
