@@ -1,0 +1,216 @@
+/// Query and answer tests for business accounts, newsfeed, auth, sessions, and advanced helpers.
+namespace bloodgram.client
+
+priv fn wrap_biz<Q: bloodgram.tl.Tl>(conn: str, q: Q) -> Vec<u8> {
+    bloodgram.tl.encode(bloodgram.tl.InvokeWithBusinessConnection {
+        connection_id: conn.clone(),
+        query: bloodgram.tl.Query { data: bloodgram.tl.encode(q) },
+    })
+}
+
+test "queries: business connection, business messages/stars/gifts/transfer, accept_terms_of_service" {
+    let conn_obj = bloodgram.tl.BotBusinessConnection {
+        connection_id: "biz1", user_id: 5, dc_id: 2, date: 100,
+    }
+    let conn_upd = bloodgram.tl.encode(bloodgram.tl.Updates.Updates {
+        updates: [.BotBusinessConnect { connection: conn_obj, qts: 1 }],
+        users: [], chats: [], date: 100, seq: 1,
+    })
+    let aff = bloodgram.tl.encode(bloodgram.tl.MessagesAffectedMessages { pts: 5, pts_count: 2 })
+    let st_bal = bloodgram.tl.encode(bloodgram.tl.PaymentsStarsStatus {
+        balance: .StarsAmount { amount: 88, nanos: 0 }, chats: [], users: [],
+    })
+    let saved = bloodgram.tl.encode(bloodgram.tl.PaymentsSavedStarGifts {
+        count: 3, gifts: [], chats: [], users: [],
+    })
+    let form = bloodgram.tl.encode(bloodgram.tl.PaymentsPaymentForm.StarGift {
+        form_id: 42,
+        invoice: bloodgram.tl.Invoice { currency: "XTR", prices: [bloodgram.tl.LabeledPrice { label: "X", amount: 10 }] },
+    })
+    let paid = bloodgram.tl.encode(bloodgram.tl.PaymentsPaymentResult.PaymentResult {
+        updates: .Updates { updates: [], users: [], chats: [], date: 100, seq: 1 },
+    })
+    let tos = bloodgram.tl.HelpTermsOfService {
+        id: bloodgram.tl.DataJSON { data: "{\"v\":1}" },
+        text: "Terms",
+        entities: [],
+    }
+    let answers: Vec<Vec<u8>> = [
+        conn_upd,
+        aff,
+        st_bal,
+        saved,
+        form,
+        paid,
+        bloodgram.tl.encode(true),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let bc = Client.get_business_connection("biz1")?
+        assert(bc is .Some(c) && c.connection_id == "biz1")
+        assert only_asked(bloodgram.tl.AccountGetBotBusinessConnection { connection_id: "biz1" })
+
+        assert(Client.delete_business_messages("biz1", [10, 11])? == 2)
+        let g1 = Asked.queries()
+        Asked.forget()
+        assert(g1 == [wrap_biz("biz1", bloodgram.tl.MessagesDeleteMessages { revoke: true, id: [10, 11] })])
+
+        let bal = Client.get_business_account_star_balance("biz1")?
+        assert(bal is .StarsAmount { amount: 88, .. })
+        let g2 = Asked.queries()
+        Asked.forget()
+        assert(g2 == [wrap_biz("biz1", bloodgram.tl.PaymentsGetStarsStatus { peer: .Me })])
+
+        assert(Client.get_business_account_gifts("biz1", "o1", 25)?.count == 3)
+        let g3 = Asked.queries()
+        Asked.forget()
+        assert(g3 == [wrap_biz("biz1", bloodgram.tl.PaymentsGetSavedStarGifts { peer: .Me, offset: "o1", limit: 25 })])
+
+        let _ = Client.transfer_business_account_stars("biz1", 10)?
+        let inv: bloodgram.tl.InputInvoice = .BusinessBotTransferStars { bot: .Me, stars: 10 }
+        let g4 = Asked.queries()
+        Asked.forget()
+        assert(g4 == [
+            wrap_biz("biz1", bloodgram.tl.PaymentsGetPaymentForm { invoice: inv.clone() }),
+            wrap_biz("biz1", bloodgram.tl.PaymentsSendStarsForm { form_id: 42, invoice: inv }),
+        ])
+
+        Client.accept_terms_of_service(tos)?
+        assert only_asked(bloodgram.tl.HelpAcceptTermsOfService { id: bloodgram.tl.DataJSON { data: "{\"v\":1}" } })
+    }
+}
+
+test "queries: newsfeed, recommended feed, interest categories, sponsored messages" {
+    let ch = Who.Id(channel_id(7))
+    let pos = bloodgram.tl.FeedPosition { date: 500, peer: .Channel { channel_id: 7 }, id: 12 }
+    let fset = bloodgram.tl.FeedSettings { filter_ids: [] }
+    let feed_ans = bloodgram.tl.encode(bloodgram.tl.FeedFeedMessages.NotModified { settings: fset })
+    let for_you_ans = bloodgram.tl.encode(bloodgram.tl.FeedForYouFeed { items: [], chats: [], users: [] })
+    let cats_ans = bloodgram.tl.encode(bloodgram.tl.FeedInterestCategories.NotModified)
+    let spons_ans = bloodgram.tl.encode(bloodgram.tl.MessagesSponsoredMessages.Empty)
+    let rep_ans = bloodgram.tl.encode(bloodgram.tl.ChannelsSponsoredMessageReportResult.Reported)
+    let ad_id = bloodgram.tl.Blob { data: [1, 2, 3, 4] }
+    let answers: Vec<Vec<u8>> = [
+        feed_ans,
+        nothing(),
+        for_you_ans.clone(),
+        for_you_ans,
+        cats_ans,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        spons_ans,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        rep_ans,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.get_newsfeed(.Some(pos.clone()), 2, 30)?
+        assert only_asked(bloodgram.tl.FeedGetFeed { filter_id: 2, offset_position: .Some(pos.clone()), add_offset: 0, limit: 30, hash: 0 })
+
+        Client.read_newsfeed(pos.clone(), 2)?
+        assert only_asked(bloodgram.tl.FeedReadFeed { filter_id: 2, max_position: pos })
+
+        let _ = Client.get_recommended_newsfeed(true, 20)?
+        assert only_asked(bloodgram.tl.FeedGetForYou { refresh: true, limit: 20 })
+
+        let _ = Client.search_recommended_newsfeed("tech", 15)?
+        assert only_asked(bloodgram.tl.FeedGetForYou { refresh: false, query: .Some("tech"), limit: 15 })
+
+        let _ = Client.get_newsfeed_interest_categories()?
+        assert only_asked(bloodgram.tl.FeedGetInterestCategories { hash: 0 })
+
+        Client.set_newsfeed_interest_categories([1, 3, 5])?
+        assert only_asked(bloodgram.tl.FeedSetInterestCategories { category_ids: [1, 3, 5] })
+
+        Client.set_newsfeed_message_interest(ch.clone(), 88, true)?
+        assert only_asked(bloodgram.tl.FeedLikePost { peer: channel(), msg_id: 88 })
+
+        Client.set_newsfeed_message_interest(ch.clone(), 89, false)?
+        assert only_asked(bloodgram.tl.FeedDislikePost { peer: channel(), msg_id: 89 })
+
+        let _ = Client.get_newsfeed_sponsored_messages(true)?
+        assert only_asked(bloodgram.tl.FeedGetSponsoredMessages { for_you: true })
+
+        Client.view_newsfeed_sponsored_message(ad_id.clone())?
+        assert only_asked(bloodgram.tl.MessagesViewSponsoredMessage { random_id: ad_id.clone() })
+
+        Client.click_newsfeed_sponsored_message(ad_id.clone(), true)?
+        assert only_asked(bloodgram.tl.MessagesClickSponsoredMessage { media: true, random_id: ad_id.clone() })
+
+        let _ = Client.report_newsfeed_sponsored_message(ad_id.clone(), [9])?
+        assert only_asked(bloodgram.tl.MessagesReportSponsoredMessage { random_id: ad_id, option: bloodgram.tl.Blob { data: [9] } })
+    }
+}
+
+test "queries: sessions, change_phone, app_config, auth login/logout/resend/signup, password recovery, fill_gap" {
+    let me = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 1, access_hash: .Some(10) })
+    let auth_ok = bloodgram.tl.encode(bloodgram.tl.AuthAuthorization.Authorization { user: me.clone() })
+    let sent_ans = bloodgram.tl.encode(bloodgram.tl.AuthSentCode.SentCode {
+        type: .Sms { length: 5 }, phone_code_hash: "h2", timeout: .Some(60),
+    })
+    let pw_state = bloodgram.tl.encode(bloodgram.tl.AccountPassword {
+        has_password: true, hint: .Some("pet"),
+        new_algo: .Unknown, new_secure_algo: .Unknown, secure_random: bloodgram.tl.Blob { data: [] },
+    })
+    let app_cfg = bloodgram.tl.encode(bloodgram.tl.HelpAppConfig.AppConfig { hash: 7, config: .Null })
+    let diff_empty = bloodgram.tl.encode(bloodgram.tl.UpdatesDifference.Empty { date: 200, seq: 5 })
+    let sent_code = SentCode { phone: "10005550100", hash: "h1", how: .Sms { length: 5 }, timeout: .None }
+    let keys = AppKeys { api_id: 12345, api_hash: "0123456789abcdef0123456789abcdef" }
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(bloodgram.tl.AccountAuthorizations { authorization_ttl_days: 180, authorizations: [] }),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(me),
+        app_cfg,
+        auth_ok.clone(),
+        bloodgram.tl.encode(bloodgram.tl.AuthLoggedOut {}),
+        sent_ans,
+        auth_ok.clone(),
+        pw_state,
+        bloodgram.tl.encode(bloodgram.tl.AuthPasswordRecovery { email_pattern: "a***@example.com" }),
+        auth_ok,
+        diff_empty,
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.get_active_sessions()?
+        assert only_asked(bloodgram.tl.AccountGetAuthorizations {})
+
+        Client.reset_session(999)?
+        assert only_asked(bloodgram.tl.AccountResetAuthorization { hash: 999 })
+
+        Client.reset_sessions()?
+        assert only_asked(bloodgram.tl.AuthResetAuthorizations {})
+
+        let _ = Client.change_phone_number(sent_code.clone(), " 12345 ")?
+        assert only_asked(bloodgram.tl.AccountChangePhone { phone_number: "10005550100", phone_code_hash: "h1", phone_code: "12345" })
+
+        assert(Client.get_app_config()? is .Some(.Null))
+        assert only_asked(bloodgram.tl.HelpGetAppConfig { hash: 0 })
+
+        let _ = sign_in_bot(keys, "000000:TEST_BOT_TOKEN")?
+        assert only_asked(bloodgram.tl.AuthImportBotAuthorization { flags: 0, api_id: 12345, api_hash: "0123456789abcdef0123456789abcdef", bot_auth_token: "000000:TEST_BOT_TOKEN" })
+
+        log_out()?
+        assert only_asked(bloodgram.tl.AuthLogOut {})
+
+        let _ = sent_code.resend()?
+        assert only_asked(bloodgram.tl.AuthResendCode { phone_number: "10005550100", phone_code_hash: "h1" })
+
+        let _ = sent_code.sign_up("Ada", "Lovelace")?
+        assert only_asked(bloodgram.tl.AuthSignUp { phone_number: "10005550100", phone_code_hash: "h1", first_name: "Ada", last_name: "Lovelace" })
+
+        assert(get_password_hint()? == "pet")
+        assert only_asked(bloodgram.tl.AccountGetPassword {})
+
+        assert(send_recovery_code()? == "a***@example.com")
+        assert only_asked(bloodgram.tl.AuthRequestPasswordRecovery {})
+
+        let _ = recover_password(" 987654 ")?
+        assert only_asked(bloodgram.tl.AuthRecoverPassword { code: "987654" })
+
+        let st = UpdateState { pts: 10, qts: 2, date: 100, seq: 1 }
+        st.fill_gap(.Common, |_| {})?
+        assert(st.date == 200 && st.seq == 5)
+        assert only_asked(bloodgram.tl.UpdatesGetDifference { pts: 10, date: 100, qts: 2 })
+    }
+}
