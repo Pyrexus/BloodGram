@@ -1,0 +1,55 @@
+/// Topics of forums.
+namespace bloodgram.client
+
+/// Creates a topic and returns its ID.
+pub fn Client.create_forum_topic(chat: Who, title: str, color: Option<i32> = .None, emoji: Option<i64> = .None) -> i32 needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let made = sent_messages(bloodgram.tl.Api.messages_create_forum_topic(bloodgram.tl.MessagesCreateForumTopic { peer: Client.input_peer(chat)?, title: title.clone(), icon_color: color, icon_emoji_id: emoji, random_id: random_id()? })?)
+    for m in made { if m is .Service(d) { return d.id } }
+    fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no topic" }
+}
+
+priv fn change_topic(q: bloodgram.tl.MessagesEditForumTopic) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answered(bloodgram.tl.Api.messages_edit_forum_topic(q)?) }
+
+/// Changes a topic's name or emoji; what is left out stays. An emoji of 0 removes it.
+pub fn Client.edit_forum_topic(chat: Who, topic: i32, title: Option<str> = .None, emoji: Option<i64> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    change_topic(bloodgram.tl.MessagesEditForumTopic { peer: Client.input_peer(chat)?, topic_id: topic, title: title.clone(), icon_emoji_id: emoji })?
+}
+
+pub fn Client.close_forum_topic(chat: Who, topic: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { change_topic(bloodgram.tl.MessagesEditForumTopic { peer: Client.input_peer(chat)?, topic_id: topic, closed: .Some(true) })? }
+
+pub fn Client.reopen_forum_topic(chat: Who, topic: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { change_topic(bloodgram.tl.MessagesEditForumTopic { peer: Client.input_peer(chat)?, topic_id: topic, closed: .Some(false) })? }
+
+pub fn Client.hide_general_forum_topic(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { change_topic(bloodgram.tl.MessagesEditForumTopic { peer: Client.input_peer(chat)?, topic_id: 1, hidden: .Some(true) })? }
+
+pub fn Client.unhide_general_forum_topic(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { change_topic(bloodgram.tl.MessagesEditForumTopic { peer: Client.input_peer(chat)?, topic_id: 1, hidden: .Some(false) })? }
+
+pub fn Client.pin_forum_topic(chat: Who, topic: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_update_pinned_forum_topic(bloodgram.tl.MessagesUpdatePinnedForumTopic { peer: Client.input_peer(chat)?, topic_id: topic, pinned: true })?) }
+
+pub fn Client.unpin_forum_topic(chat: Who, topic: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_update_pinned_forum_topic(bloodgram.tl.MessagesUpdatePinnedForumTopic { peer: Client.input_peer(chat)?, topic_id: topic, pinned: false })?) }
+
+/// Deletes a topic with all its messages.
+pub fn Client.delete_forum_topic(chat: Who, topic: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.MessagesDeleteTopicHistory { peer: Client.input_peer(chat)?, top_msg_id: topic }
+    loop { if bloodgram.tl.Api.messages_delete_topic_history(q.clone())?.offset == 0 { return } }
+}
+
+priv fn read_topics(t: bloodgram.tl.MessagesForumTopics) -> Vec<bloodgram.tl.ForumTopic> needs { Client } {
+    Client.learn(t.users, t.chats)
+    t.topics.clone()
+}
+
+/// Up to 100 topics, or those whose name contains `text`.
+pub fn Client.get_forum_topics(chat: Who, text: Option<str> = .None, limit: i32 = 100) -> Vec<bloodgram.tl.ForumTopic> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    read_topics(bloodgram.tl.Api.messages_get_forum_topics(bloodgram.tl.MessagesGetForumTopics { peer: Client.input_peer(chat)?, q: text.clone(), offset_date: 0, offset_id: 0, offset_topic: 0, limit })?)
+}
+
+pub fn Client.get_forum_topics_by_id(chat: Who, topics: Vec<i32>) -> Vec<bloodgram.tl.ForumTopic> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    read_topics(bloodgram.tl.Api.messages_get_forum_topics_by_id(bloodgram.tl.MessagesGetForumTopicsByID { peer: Client.input_peer(chat)?, topics: topics.clone() })?)
+}
+
+pub fn Client.unpin_all_chat_messages(chat: Who, topic: Option<i32> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.MessagesUnpinAllMessages { peer: Client.input_peer(chat)?, top_msg_id: topic }
+    loop { if bloodgram.tl.Api.messages_unpin_all_messages(q.clone())?.offset == 0 { return } }
+}
+
+pub fn Client.unpin_all_forum_topic_messages(chat: Who, topic: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.unpin_all_chat_messages(chat, .Some(topic))? }
