@@ -38,7 +38,7 @@ The studied sources were surveyed by structure, feature list and key files. They
 | AES-256-IGE | matches OpenSSL-derived values; about 52 MB/s encrypt, 33 MB/s decrypt | CI |
 | pq factoring | correct, 11 ms | CI |
 | Native crypto by FFI | AWS-LC: modexp 2.3 ms, IGE 620 MB/s | CI |
-| Code generation | a generator written in Blood turned the 225 schema into 8,467 lines, and they pass `blood check` | CI |
+| Code generation | a generator written in Blood turned the 225 schema into 8,467 lines, and they pass `blood check` in 0:00.14 (m:ss), peak memory 87 MB. Types only: no serialisers, no native build | CI |
 | Database | wrote and read a session row in a SQLite file | CI |
 | Packages | `blood pkg add` from this GitHub repo, then `bloodgram.ping()`, worked | CI |
 

@@ -51,7 +51,7 @@ Crypto tests use published vectors plus values computed with OpenSSL and Python.
 | Blood is pre-alpha with near-daily releases and no compatibility promise | breakage | pin 0.0.28; upgrade in a dedicated commit using `blood rewrite` |
 | Blood crypto and TLS are unaudited | security | AWS-LC for TLS; optional AWS-LC backend for MTProto; warn users in the README |
 | Pure-Blood AES is not constant time | key leakage on shared machines | document it; recommend the native backend for user accounts |
-| Compile time of about 2,700 TL definitions | slow builds | measured in research.md; split by group |
+| Compile time of about 2,700 TL definitions | slow builds | type check measured in research.md; native build time is still unknown, so measure it early in phase 1 and split by group |
 | No multipart request builder in `pkg/http` | blocks uploads | write a small one in phase 2; check streaming for large files |
 | Handlers cannot be stored as closures | API differs from aiogram | `App` service design in architecture.md |
 | Telegram may limit accounts that use unofficial clients | account loss | use test DCs first and a spare account, never a main one |
