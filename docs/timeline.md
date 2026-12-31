@@ -71,7 +71,9 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T054 | 2026-12-31 23:10 | lead | create | client/src/files.blood | A transfer could not be stopped | done: `Progress.stopped`; CI passes | see git log |
 | T055 | 2026-12-31 23:10 | lead | create | storage/, ci.yml | SQLite, Redis and PostgreSQL storages on Blood's own packages; the `sql` interface cannot be shared between parallel workers, so connections are held directly | done; CI passes with real Redis 7 and PostgreSQL 17 servers | see git log |
 | T056 | 2026-12-31 23:10 | lead | decision | storage/ | Blood has no MongoDB client | MongoDB skipped; `Storage` can be implemented by anyone | see git log |
-| T057 | 2026-12-31 23:10 | lead | create | src/app/actor.blood, examples/src/many.blood | Pretend users for tests; several bots in one process | type-checked; CI run pending | see git log |
+| T057 | 2026-12-31 23:10 | lead | create | src/app/actor.blood, examples/src/many.blood | Pretend users for tests; several bots in one process | done; CI passes | see git log |
+| T058 | 2026-12-31 23:35 | lead | note | commit 7940284 | The CI script had staged everything, so this commit also holds the storage packages and their CI job, which its title does not say | left as it is; the script now has an index of its own | 7940284 |
+| T059 | 2026-12-31 23:35 | lead | create | docs/guide.md, tools/check_docs.py, examples/src/parts.blood | The guide for writing bots; CI checks that its code is part of a compiled example | type-checked; CI run pending | see git log |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

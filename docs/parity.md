@@ -739,7 +739,7 @@ Differences from aiogram, on purpose:
 | HTML and Markdown parsers and unparsers | `parser/` | 3 | tested |
 | Bot API compatible file_id codec | `file_id.py` | 6 | tested against a separate encoder; not yet with an ID from Telegram |
 | Decorators and handler groups, stop and continue propagation | `methods/decorators, dispatcher.py` | 5 | tested against scripted answers; routes are data |
-| Smart plugins (Blood has no dynamic import; use compile-time registration) | `client.py` | 5 | todo |
+| Smart plugins | `client.py` | 5 | skip: Blood cannot load code at run time; parts are lists of routes with a handler each, as in `examples/src/parts.blood` |
 | Built-in filters | `filters.py` | 5 | tested |
 | FloodWait auto-sleep, typed RPC errors | `errors/` | 4 | tested against scripted answers |
 | idle, compose (run several clients) | `methods/utilities` | 5 | todo |
