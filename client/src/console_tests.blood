@@ -1,0 +1,24 @@
+namespace bloodgram.client
+
+test "the console login reads several answers from one input" {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, Ask.Console } {
+        std.sys.Stdio.Capture.feed_text("+49 151\r\n12345\npass word\n")
+        assert Ask.phone()? == "+49 151"
+        assert Ask.code(SentCode { phone: "49151", hash: "h", how: .Sms { length: 5 }, timeout: .None })? == "12345"
+        assert Ask.password("cat")? == "pass word"
+        assert std.sys.Stdio.Capture.stdout_text()? == "Phone number, with the country code: Code (sent by SMS): Password (hint: cat): "
+        let ended = try { let _ = Ask.phone()?; false } catch { LoginError { .. } => true }
+        assert ended
+    }
+}
+
+test "a hidden password can be corrected and given up" {
+    let typed: Vec<u8> = []
+    assert !take_keys_typed(mut typed, std.bytes.of_str("abé"))?
+    assert !take_keys_typed(mut typed, [127])?
+    assert typed == std.bytes.of_str("ab")
+    assert take_keys_typed(mut typed, [8, 'c', '\r'])?
+    assert typed == std.bytes.of_str("ac")
+    let gave_up = try { let _ = take_keys_typed(mut typed, [3])?; false } catch { LoginError { .. } => true }
+    assert gave_up
+}

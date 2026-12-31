@@ -1,0 +1,114 @@
+/// A login at the terminal.
+namespace bloodgram.client
+
+/// Asks for the phone number, the code and the password at the terminal. The password is not shown
+/// while it is typed.
+pub layer Ask.Console: Ask needs { std.sys.Stdio, std.sys.Tty } {
+    let rest: std.sync.Shared<std.sync.Mutex<Vec<u8>>> = std.sync.Shared.new_mutex<Vec<u8>>([])
+
+    fn phone() -> str fails { LoginError } { ask_line("Phone number, with the country code: ", rest)? }
+
+    fn code(sent: SentCode) -> str fails { LoginError } { ask_line("Code (${code_place(sent.how)}): ", rest)? }
+
+    fn password(hint: str) -> str fails { LoginError } {
+        let question = if hint.is_empty() { "Password: " } else { "Password (hint: $hint): " }
+        if std.sys.Stdio.is_tty(0) { ask_hidden(question)? } else { ask_line(question, rest)? }
+    }
+}
+
+/// Where Telegram sent a login code, in words.
+pub fn code_place(how: bloodgram.tl.AuthSentCodeType) -> str {
+    match how {
+        .App { .. } => "sent to your other Telegram apps",
+        .Sms { .. } | .SmsWord { .. } | .SmsPhrase { .. } | .FirebaseSms { .. } => "sent by SMS",
+        .Call { .. } => "told in a phone call",
+        .FlashCall { .. } | .MissedCall { .. } => "the last digits of the number that calls you",
+        .EmailCode { .. } => "sent by e-mail",
+        .FragmentSms { .. } => "sent to fragment.com",
+        _ => "sent by Telegram",
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { LoginError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail LoginError { detail: "cannot write to the terminal" } }
+}
+
+/// One read may bring several lines; `rest` keeps the later ones for the next question.
+priv fn ask_line(question: str, rest: std.sync.Shared<std.sync.Mutex<Vec<u8>>>) -> str needs { std.sys.Stdio } fails { LoginError } {
+    say(question)?
+    let got = std.sync.Shared.with_mutex(rest, { r => r.clone() })
+    loop {
+        if line_end(got) is .Some(end) {
+            let later = got[end + 1..].to_vec()
+            std.sync.Shared.with_mutex(rest, { mut r => r = later.clone() })
+            return typed_text(got[0..end].to_vec())?
+        }
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut part) catch { std.sys.IoError { .. } => fail LoginError { detail: "cannot read from the terminal" } }
+        if n == 0 { fail LoginError { detail: "the input ended before the login was complete" } }
+        got.push_bytes(part)
+    }
+}
+
+priv fn line_end(b: Vec<u8>) -> Option<u64> {
+    for i in 0..b.len() { if b[i] == '\n' { return .Some(i) } }
+    .None
+}
+
+priv fn typed_text(b: Vec<u8>) -> str fails { LoginError } {
+    let s = std.text.from_utf8(b) catch { std.Malformed { .. } => fail LoginError { detail: "the input is not UTF-8 text" } }
+    if s.ends_with("\r") { s[0..s.len() - 1].clone() } else { s }
+}
+
+priv fn ask_hidden(question: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { LoginError } {
+    say(question)?
+    // Borrowed from the process: `into_raw` gives it back without closing it.
+    let input = std.os.from_raw(0)
+    let mode = try std.sys.Tty.raw_mode(input)
+    let typed: Result<Vec<u8>, LoginError> = if mode is .Ok(before) {
+        let t = try read_hidden()
+        let _ = try std.sys.Tty.restore(input, before)
+        t
+    } else { .Err(LoginError { detail: "cannot hide the password on this terminal" }) }
+    let _ = std.os.into_raw(move input)
+    say("\r\n")?
+    match move typed {
+        .Ok(b) => typed_text(b)?,
+        .Err(e) => fail e,
+    }
+}
+
+priv const CTRL_C: u8 = 3
+priv const CTRL_D: u8 = 4
+priv const BACKSPACE: u8 = 8
+priv const DELETE: u8 = 127
+
+priv fn read_hidden() -> Vec<u8> needs { std.sys.Stdio } fails { LoginError } {
+    let typed: Vec<u8> = []
+    loop {
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut part) catch { std.sys.IoError { .. } => fail LoginError { detail: "cannot read from the terminal" } }
+        if n == 0 { fail LoginError { detail: "the input ended before the login was complete" } }
+        if take_keys_typed(mut typed, part)? { return typed }
+    }
+}
+
+/// Answers whether Enter was pressed.
+priv fn take_keys_typed(mut typed: Vec<u8>, keys: [u8]) -> bool fails { LoginError } {
+    for k in keys {
+        match k {
+            '\r' | '\n' => return true,
+            CTRL_C | CTRL_D => fail LoginError { detail: "the login was given up" },
+            BACKSPACE | DELETE => {
+                // A letter may be several bytes long; the later ones look like 10xxxxxx.
+                while typed.len() > 0 {
+                    let b = typed[typed.len() - 1]
+                    typed.truncate(typed.len() - 1)
+                    if b & 0xc0 != 0x80 { break }
+                }
+            },
+            _ => typed.push(k),
+        }
+    }
+    false
+}
