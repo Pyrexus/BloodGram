@@ -1,0 +1,144 @@
+/// Members of chats: listing, adding, restricting and promoting them.
+namespace bloodgram.client
+
+/// Adds users to a chat. Returns those whose privacy settings did not allow it.
+pub fn Client.add_chat_members(chat: Who, users: Vec<Who>, show_messages: i32 = 100) -> Vec<bloodgram.tl.MissingInvitee> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let people = input_users(users)?
+    let missing: Vec<bloodgram.tl.MissingInvitee> = []
+    match place_of(chat)? {
+        .Group(chat_id) => for user_id in people {
+            let r = bloodgram.tl.Api.messages_add_chat_user(bloodgram.tl.MessagesAddChatUser { chat_id, user_id: user_id.clone(), fwd_limit: show_messages })?
+            Client.answered(r.updates)
+            for m in r.missing_invitees { missing.push(m.clone()) }
+        },
+        .Channel(channel) => {
+            let r = bloodgram.tl.Api.channels_invite_to_channel(bloodgram.tl.ChannelsInviteToChannel { channel, users: people })?
+            Client.answered(r.updates)
+            for m in r.missing_invitees { missing.push(m.clone()) }
+        },
+    }
+    missing
+}
+
+/// Members of a supergroup or channel, up to 200 at a time. For a basic group, all of them.
+pub fn Client.get_chat_members(chat: Who, filter: bloodgram.tl.ChannelParticipantsFilter = .Recent, offset: i32 = 0, limit: i32 = 200) -> Vec<bloodgram.tl.ChannelParticipant> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match place_of(chat)? {
+        .Group(chat_id) => group_members(chat_id)?,
+        .Channel(channel) => match bloodgram.tl.Api.channels_get_participants(bloodgram.tl.ChannelsGetParticipants { channel, filter: filter.clone(), offset, limit, hash: 0 })? {
+            .ChannelParticipants { participants, chats, users, .. } => {
+                Client.learn(users, chats)
+                participants.clone()
+            },
+            .NotModified => [],
+        },
+    }
+}
+
+/// The members of a basic group, in the form supergroups use.
+priv fn group_members(chat_id: i64) -> Vec<bloodgram.tl.ChannelParticipant> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let full = bloodgram.tl.Api.messages_get_full_chat(bloodgram.tl.MessagesGetFullChat { chat_id })?
+    Client.learn(full.users, full.chats)
+    let .ChatFull(d) = full.full_chat else { return [] }
+    let .ChatParticipants { participants, .. } = d.participants else { return [] }
+    let out: Vec<bloodgram.tl.ChannelParticipant> = []
+    let all = bloodgram.tl.ChatAdminRights { change_info: true, delete_messages: true, ban_users: true, invite_users: true, pin_messages: true, manage_call: true, other: true }
+    for p in participants {
+        out.push(match p {
+            .ChatParticipant { user_id, date, rank, .. } => .ChannelParticipant { user_id, date, rank: rank.clone() },
+            .Creator { user_id, rank } => .Creator { user_id, admin_rights: all.clone(), rank: rank.clone() },
+            .Admin { user_id, inviter_id, date, rank } => .Admin(bloodgram.tl.ChannelParticipantAdminData { user_id, inviter_id: .Some(inviter_id), promoted_by: inviter_id, date, admin_rights: all.clone(), rank: rank.clone() }),
+        })
+    }
+    out
+}
+
+/// One member; `.None` if the user is not in the chat.
+pub fn Client.get_chat_member(chat: Who, user: Who) -> Option<bloodgram.tl.ChannelParticipant> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match place_of(chat)? {
+        .Group(chat_id) => {
+            let id = match Client.input_user(user)? { .InputUser { user_id, .. } => user_id, _ => Client.me() }
+            for m in group_members(chat_id)? { if member_id(m) == id { return .Some(m.clone()) } }
+            .None
+        },
+        .Channel(channel) => {
+            let participant = Client.input_peer(user)?
+            let r = bloodgram.tl.Api.channels_get_participant(bloodgram.tl.ChannelsGetParticipant { channel, participant }) catch {
+                e => if e.name() == "USER_NOT_PARTICIPANT" { return .None } else { fail e },
+            }
+            Client.learn(r.users, r.chats)
+            .Some(r.participant.clone())
+        },
+    }
+}
+
+/// The Bot API ID of the user or channel that a member is.
+pub fn member_id(m: bloodgram.tl.ChannelParticipant) -> i64 {
+    match m {
+        .ChannelParticipant { user_id, .. } => user_id,
+        .Me { user_id, .. } => user_id,
+        .Creator { user_id, .. } => user_id,
+        .Admin(d) => d.user_id,
+        .Banned { peer, .. } => peer_id(peer),
+        .Left { peer } => peer_id(peer),
+    }
+}
+
+pub fn Client.get_chat_members_count(chat: Who) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match Client.get_chat(chat)?.full_chat {
+        .ChatFull(d) => if d.participants is .ChatParticipants { participants, .. } { participants.len().to_i32() } else { 0 },
+        .ChannelFull(d) => d.participants_count ?? 0,
+        _ => 0,
+    }
+}
+
+/// Everything forbidden, which is what a ban is.
+priv fn banned(until: i32) -> bloodgram.tl.ChatBannedRights { bloodgram.tl.ChatBannedRights { view_messages: true, until_date: until } }
+
+priv fn edit_banned(channel: bloodgram.tl.InputChannel, who: Who, rights: bloodgram.tl.ChatBannedRights) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.channels_edit_banned(bloodgram.tl.ChannelsEditBanned { channel: channel.clone(), participant: Client.input_peer(who)?, banned_rights: rights.clone() })?)
+}
+
+/// Removes a user or channel and keeps them out until the Unix time `until`; 0 is for ever. From a
+/// basic group a user is only removed.
+pub fn Client.ban_chat_member(chat: Who, user: Who, until: i32 = 0) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match place_of(chat)? {
+        .Group(chat_id) => Client.answered(bloodgram.tl.Api.messages_delete_chat_user(bloodgram.tl.MessagesDeleteChatUser { chat_id, user_id: Client.input_user(user)? })?),
+        .Channel(channel) => edit_banned(channel, user, banned(until))?,
+    }
+}
+
+/// Lets a banned user join again.
+pub fn Client.unban_chat_member(chat: Who, user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { edit_banned(Client.input_channel(chat)?, user, bloodgram.tl.ChatBannedRights { until_date: 0 })? }
+
+/// Forbids a member what `forbidden` names, until its `until_date`.
+pub fn Client.restrict_chat_member(chat: Who, user: Who, forbidden: bloodgram.tl.ChatBannedRights) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { edit_banned(Client.input_channel(chat)?, user, forbidden)? }
+
+/// Gives a member administrator rights; no rights at all make an ordinary member again. In a basic
+/// group the rights cannot be chosen, and any right makes an administrator.
+pub fn Client.promote_chat_member(chat: Who, user: Who, rights: bloodgram.tl.ChatAdminRights, title: Option<str> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let user_id = Client.input_user(user)?
+    match place_of(chat)? {
+        .Group(chat_id) => {
+            let none = bloodgram.tl.encode(rights) == bloodgram.tl.encode(bloodgram.tl.ChatAdminRights {})
+            let _ = bloodgram.tl.Api.messages_edit_chat_admin(bloodgram.tl.MessagesEditChatAdmin { chat_id, user_id, is_admin: !none })?
+        },
+        .Channel(channel) => Client.answered(bloodgram.tl.Api.channels_edit_admin(bloodgram.tl.ChannelsEditAdmin { channel, user_id, admin_rights: rights.clone(), rank: title.clone() })?),
+    }
+}
+
+/// Changes the title shown next to an administrator's name and keeps their rights.
+pub fn Client.set_administrator_title(chat: Who, user: Who, title: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let rights: bloodgram.tl.ChatAdminRights = match Client.get_chat_member(chat, user)? {
+        .Some(.Admin(d)) => d.admin_rights.clone(),
+        .Some(.Creator { admin_rights, .. }) => admin_rights.clone(),
+        _ => fail bloodgram.tl.ApiError.Rpc { code: 400, message: "USER_NOT_ADMIN" },
+    }
+    Client.promote_chat_member(chat, user, rights, .Some(title.clone()))?
+}
+
+/// Deletes everything a member wrote in a supergroup.
+pub fn Client.delete_user_history(chat: Who, user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.ChannelsDeleteParticipantHistory { channel: Client.input_channel(chat)?, participant: Client.input_peer(user)? }
+    // Telegram deletes a part at a time and says how much is left.
+    loop { if bloodgram.tl.Api.channels_delete_participant_history(q.clone())?.offset == 0 { return } }
+}
