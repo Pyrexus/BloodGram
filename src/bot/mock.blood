@@ -1,0 +1,80 @@
+/// A Bot for tests: it records every request and answers from a script.
+namespace bloodgram
+
+/// What the mock does with a request.
+pub enum MockReply {
+    /// The JSON text of the `result`.
+    Result(str),
+    Fail(BotError),
+}
+
+/// Reads and steers `Bot.Mock` from a test.
+pub shareable service MockBot {
+    /// Answers the next call of `method` with `reply`. Replies for one method are used in order,
+    /// and the last one is kept for every call after it.
+    fn on(method: str, reply: MockReply);
+    /// Serves `data` for `file_path`.
+    fn put_file(file_path: str, data: Vec<u8>);
+    /// Every request so far, oldest first.
+    fn calls() -> Vec<MockCall>;
+    fn clear();
+}
+
+/// A request that the mock received; `files` lists the form fields that carried an upload.
+@derive(std.Eq, std.Show)
+pub struct MockCall { pub method: str, pub params: str, pub files: Vec<str> }
+
+priv struct MockState { replies: Vec<(str, MockReply)>, files: Vec<(str, Vec<u8>)>, calls: Vec<MockCall> }
+
+/// Any method without a scripted reply returns `true`, which suits most methods; script the
+/// ones that return an object. Its bot ID is 42.
+pub layer Bot.Mock: Bot, MockBot {
+    let state: std.sync.Shared<std.sync.Mutex<MockState>> = std.sync.Shared.new_mutex(MockState { replies: [], files: [], calls: [] })
+
+    fn send(call: Call) -> str fails { BotError } {
+        let reply = std.sync.Shared.with_mutex(state, { mut s =>
+            let files: Vec<str> = []
+            for f in call.form.files { files.push(f.field.clone()) }
+            s.calls.push(MockCall { method: call.method.clone(), params: call.params.clone(), files })
+            mock_take(mut s.replies, call.method)
+        })
+        match reply {
+            .Result(text) => text.clone(),
+            .Fail(e) => fail e.clone(),
+        }
+    }
+
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError } {
+        let found = std.sync.Shared.with_mutex(state, { s => s.files.find({ f => f.0 == file_path }) })
+        let .Some(f) = found else { fail BotError.NotFound { description: "Not Found" } }
+        f.1.clone()
+    }
+
+    fn id() -> i64 { 42 }
+
+    fn on(method: str, reply: MockReply) {
+        std.sync.Shared.with_mutex(state, { mut s => s.replies.push((method.clone(), reply.clone())) })
+    }
+
+    fn put_file(file_path: str, data: Vec<u8>) {
+        std.sync.Shared.with_mutex(state, { mut s => s.files.push((file_path.clone(), data.clone())) })
+    }
+
+    fn calls() -> Vec<MockCall> { std.sync.Shared.with_mutex(state, { s => s.calls.clone() }) }
+
+    fn clear() { std.sync.Shared.with_mutex(state, { mut s => s.calls.clear() }) }
+}
+
+priv fn mock_take(mut replies: Vec<(str, MockReply)>, method: str) -> MockReply {
+    let first: Option<u64> = .None
+    let more = false
+    for i in 0..replies.len() {
+        if replies[i].0 == method {
+            if first is .None { first = .Some(i) } else { more = true }
+        }
+    }
+    let .Some(i) = first else { return .Result("true") }
+    let reply = replies[i].1.clone()
+    if more { let _ = try replies.remove(i) }
+    reply
+}

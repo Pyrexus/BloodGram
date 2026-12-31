@@ -1,0 +1,82 @@
+/// Files to send, and the list of uploads that goes with a request.
+namespace bloodgram
+
+/// A file to send: one that Telegram already has or can fetch, or bytes to upload.
+pub enum InputFile { Id(str), Upload(Upload) }
+
+/// A file's bytes, with the name Telegram shows. `key` ties it to its place in the request.
+pub struct Upload { pub name: str, pub data: Vec<u8>, key: str }
+
+/// A file already on Telegram's servers.
+pub fn InputFile.file_id(id: str) -> InputFile { .Id(id.clone()) }
+
+/// A file for Telegram to download; with a local Bot API server, also `file:///path`.
+pub fn InputFile.url(url: str) -> InputFile { .Id(url.clone()) }
+
+pub fn InputFile.from_bytes(name: str, move data: Vec<u8>) -> InputFile {
+    let h = std.hash.fnv1a(data) ^ std.hash.fnv1a(name)
+    .Upload(Upload { name: name.clone(), key: "f${h}", data })
+}
+
+/// Reads the file at `path` into memory, to upload it under its own name.
+pub fn InputFile.open(path: str) -> InputFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = path.replace("\\", "/").split("/")
+    InputFile.from_bytes(parts[parts.len() - 1], std.sys.Fs.read(path)?)
+}
+
+impl std.Json for InputFile {
+    fn to_json(x: InputFile, mut out: [u8], mut at: u64) {
+        match x {
+            .Id(v) => std.Json.to_json<str>(v, mut out, mut at),
+            .Upload(v) => std.Json.to_json<str>("attach://${v.key}", mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> InputFile fails { std.json.Bad } { .Id(std.Json.from_json<str>(bytes, mut at)?) }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> InputFile fails { std.json.Bad } { .Id(std.Json.from_json_at<str>(bytes, mut at, depth)?) }
+    fn absent() -> InputFile fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "file", found: .Missing } }
+}
+
+/// The files that travel with a request.
+pub struct Form { pub files: Vec<FormFile> }
+
+/// One file of a multipart request; `field` is the form field that carries it.
+pub struct FormFile { pub field: str, pub name: str, pub data: Vec<u8> }
+
+pub fn Form.new() -> Form { Form { files: [] } }
+
+pub fn Form.has(f: Form, field: str) -> bool {
+    for x in f.files { if x.field == field { return true } }
+    false
+}
+
+/// Adds `file` to `form` if it is an upload. A named field carries the file itself; a file
+/// inside an object goes in a part of its own, which `attach://` refers to.
+priv fn attach_input_file(file: InputFile, field: str, mut form: Form) {
+    let .Upload(u) = file else { return }
+    let part = if field.is_empty() { u.key.clone() } else { field.clone() }
+    if !form.has(part) { form.files.push(FormFile { field: part, name: u.name.clone(), data: u.data.clone() }) }
+}
+
+/// Builds the body of a multipart/form-data request: the members of the JSON object `json`
+/// become form fields, and the files follow. `boundary` must not occur in any of them.
+pub fn Form.encode(f: Form, json: str, boundary: str) -> Vec<u8> fails { std.json.Bad } {
+    let size: u64 = json.len() + 1024
+    for x in f.files { size += x.data.len() + 512 }
+    let out = std.bytes.Bytes.with_capacity(size)
+    let object = std.json.Cursor.new(json)
+    while object.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        if f.has(name) { continue }
+        out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n")
+        if member.value.kind()? is .Str { out.push_str(member.value.as_str()?) } else { out.push_bytes(member.value.raw()?) }
+        out.push_str("\r\n")
+    }
+    for x in f.files {
+        let shown = x.name.replace("\\", "_").replace("\"", "%22").replace("\r", " ").replace("\n", " ")
+        out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${x.field}\"; filename=\"$shown\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        out.push_bytes(x.data)
+        out.push_str("\r\n")
+    }
+    out.push_str("--$boundary--\r\n")
+    out.into_vec()
+}

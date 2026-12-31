@@ -1,0 +1,94 @@
+/// The connection between a bot and the Bot API.
+namespace bloodgram
+
+/// Sends Bot API requests. `Bot.Live` talks to Telegram; tests use `Bot.Mock`.
+/// Call the methods through `Bot.send_message(..)`, `Bot.get_me(..)` and the rest.
+pub shareable service Bot {
+    /// Sends one request and returns the JSON text of its `result`.
+    fn send(call: Call) -> str fails { BotError };
+    /// Downloads a file by the `file_path` that `Bot.get_file` returned.
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError };
+    /// The bot's user ID, which is the first part of its token.
+    fn id() -> i64;
+}
+
+/// One request: the method, its parameters as a JSON object, and any files to upload.
+pub struct Call {
+    pub method: str
+    pub params: str
+    pub form: Form
+}
+
+/// Why a request failed. The `description` is Telegram's own text.
+@derive(std.Eq, std.Show)
+pub enum BotError {
+    /// Too many requests: try again after `seconds`.
+    RetryAfter { seconds: i64, description: str },
+    /// The group is now the supergroup `chat_id`.
+    MigrateToChat { chat_id: i64, description: str },
+    BadRequest { description: str },
+    /// The token is wrong or was revoked.
+    Unauthorized { description: str },
+    /// The bot was blocked, removed, or lacks a right.
+    Forbidden { description: str },
+    NotFound { description: str },
+    /// Another program is already receiving this bot's updates.
+    Conflict { description: str },
+    EntityTooLarge { description: str },
+    /// Telegram had a problem of its own.
+    Server { code: i64, description: str },
+    Other { code: i64, description: str },
+    /// The request did not get through. Whether Telegram acted on it is unknown.
+    Network { detail: str },
+    /// Telegram's answer to `method` was not what the Bot API describes.
+    Decode { method: str, detail: str },
+}
+
+/// Telegram's explanation, for logs and messages to the bot's owner.
+pub fn BotError.description(e: BotError) -> str {
+    match e {
+        .RetryAfter { description, .. } | .MigrateToChat { description, .. } | .BadRequest { description } | .Unauthorized { description } | .Forbidden { description } | .NotFound { description } | .Conflict { description } | .EntityTooLarge { description } | .Server { description, .. } | .Other { description, .. } => description.clone(),
+        .Network { detail } => "network: $detail",
+        .Decode { method, detail } => "unexpected answer to $method: $detail",
+    }
+}
+
+/// Whether sending the same request again can help.
+pub fn BotError.is_temporary(e: BotError) -> bool { e is .RetryAfter { .. } | .Server { .. } | .Network { .. } }
+
+@derive(std.Json)
+priv struct ReplyParams { migrate_to_chat_id: Option<i64> = .None, retry_after: Option<i64> = .None }
+
+@derive(std.Json)
+priv struct Envelope {
+    ok: bool
+    @std.Json(raw: true) result: str = "null"
+    error_code: i64 = 0
+    description: str = ""
+    parameters: ReplyParams = ReplyParams {}
+}
+
+/// Reads Telegram's `{"ok": ..}` envelope and returns the JSON text of the result.
+pub fn read_envelope(method: str, body: str) -> str fails { BotError } {
+    let e = std.json.decode<Envelope>(body) catch { bad => fail BotError.Decode { method: method.clone(), detail: bad.format() } }
+    if e.ok { return e.result.clone() }
+    let description = e.description.clone()
+    if e.parameters.retry_after is .Some(seconds) { fail BotError.RetryAfter { seconds, description } }
+    if e.parameters.migrate_to_chat_id is .Some(chat_id) { fail BotError.MigrateToChat { chat_id, description } }
+    fail match e.error_code {
+        400 => BotError.BadRequest { description },
+        401 => BotError.Unauthorized { description },
+        403 => BotError.Forbidden { description },
+        404 => BotError.NotFound { description },
+        409 => BotError.Conflict { description },
+        413 => BotError.EntityTooLarge { description },
+        code if code >= 500 => BotError.Server { code, description },
+        code => BotError.Other { code, description },
+    }
+}
+
+/// Encodes `req`, sends it and decodes the answer. The generated methods all go through here.
+priv fn bot_call<M: std.Json, R: std.Json>(method: str, req: M, move form: Form) -> R needs { Bot } fails { BotError } {
+    let result = Bot.send(Call { method: method.clone(), params: std.json.encode(req), form })?
+    std.json.decode<R>(result) catch { bad => fail BotError.Decode { method: method.clone(), detail: bad.format() } }
+}

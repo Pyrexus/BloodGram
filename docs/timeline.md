@@ -2,12 +2,11 @@
 
 ## CURRENT STATE
 
-- **Phase:** 0, planning: finished, waiting for owner approval
-- **Work in progress:** none
-- **Active sub-agents:** none (the lead worked alone)
-- **Blockers:** owner approval and the questions at the end of plan.md
-- **Last commit:** the newest commit on `main` (`git log -1`); it contains all planning docs
-- **Exact next step:** after approval, record the owner's answers here, then start phase 1 in plan.md. Write no library code before that
+- **Phase:** 1 and 2, foundation and Bot API, in progress; phase 4 crypto and transports started in parallel
+- **Work in progress:** Bot API types, methods and HTTPS layer (lead, `main`); MTProto crypto and transports (agy, branch `phase4/crypto-transport`)
+- **Active sub-agents:** agy (Antigravity CLI, Gemini 4 Neon XHigh), at the owner's request; the lead reviews its work before merging
+- **Blockers:** none. A test bot token and an `api_id` are needed later for live tests
+- **Exact next step:** make the Bot API tests pass in CI, then the framework (phase 3)
 
 ## LOG
 
@@ -37,6 +36,11 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T019 | 2026-12-31 16:06 | lead | create | docs/research.md | Required by the brief | done | this commit |
 | T020 | 2026-12-31 16:07 | lead | edit | docs/research.md, docs/plan.md | Compile-time figure was missing and the risk row overstated it | done | commit after 60ae0f5 |
 | T021 | 2026-12-31 16:10 | lead | test run, edit | docs/research.md | The 0.14 s CI check time looked wrong | desktop recheck: about 10 s fresh, planted error rejected; figure replaced | commit after T020 |
+| T022 | 2026-12-31 18:50 | lead | decision | whole project | Owner approved the build and asked for recommended options | MIT licence, `App` service style, optional native crypto package, bot side first, repo stays on Pyrexus | this commit |
+| T023 | 2026-12-31 18:55 | lead | decision | tools/gen | D3 said the generators are written in Blood; the desktop cannot run native Blood programs, so each change would need a CI round | generators are Python (standard library only); generated code and the library stay pure Blood | this commit |
+| T024 | 2026-12-31 19:05 | lead | create | tools/gen/bot_api_extract.py, tools/gen/bot_api.py, schema/bot_api.json | Generate the Bot API | 426 types, 194 methods, all type-check | this commit |
+| T025 | 2026-12-31 19:20 | lead | create | src/types, src/bot, package.blood, workspace.blood | Hand-written core: unions, uploads, errors, live layer, mock | check passes; 7 of 10 tests run on the desktop VM (one test sample had its members in the wrong order, fixed); 3 need CI | this commit |
+| T026 | 2026-12-31 19:55 | lead | delegate | branch phase4/crypto-transport | Owner asked to share work with the Antigravity CLI | PLANNED: crypto and transport codecs, in a separate worktree | |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

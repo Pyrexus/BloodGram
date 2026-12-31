@@ -1,0 +1,122 @@
+/// Hand-written pieces that the generated Bot API types build on.
+namespace bloodgram
+
+/// A value kept on the heap, so that a type can contain itself. Read it with `get()`.
+pub struct Ref<T> { cell: Box<T> }
+
+pub fn Ref.new<T>(move value: T) -> Ref<T> { Ref { cell: Box.new(move value) } }
+
+pub fn Ref.get<T>(r: Ref<T>) -> view T { r.cell.view() }
+
+impl<T: std.Json> std.Json for Ref<T> {
+    fn to_json(x: Ref<T>, mut out: [u8], mut at: u64) { std.Json.to_json<T>(x.cell.view(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Ref<T> fails { std.json.Bad } { Ref { cell: Box.new(std.Json.from_json<T>(bytes, mut at)?) } }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Ref<T> fails { std.json.Bad } { Ref { cell: Box.new(std.Json.from_json_at<T>(bytes, mut at, depth)?) } }
+    fn absent() -> Ref<T> fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "object", found: .Missing } }
+}
+
+/// Text of string member `key` in the object that starts at `at`; empty when it is not there.
+priv fn json_tag(bytes: [u8], at: u64, key: str) -> str {
+    let found = try { std.json.Cursor.new(bytes[at..bytes.len()]).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    found ?? ""
+}
+
+/// Integer member `key` in the object that starts at `at`; -1 when it is not there.
+priv fn json_int(bytes: [u8], at: u64, key: str) -> i64 {
+    std.json.Cursor.new(bytes[at..bytes.len()]).i64_or(key, -1) ?? -1
+}
+
+/// The kind of JSON token that starts at `at`: only `Str`, `OpenList` and `Open` are told apart.
+priv fn json_kind(bytes: [u8], at: u64) -> std.json.Token {
+    let i = at
+    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\n' || bytes[i] == '\r' || bytes[i] == '\t') { i += 1 }
+    if i >= bytes.len() { return .End }
+    match bytes[i] {
+        '"' => .Str,
+        '[' => .OpenList,
+        '{' => .Open,
+        _ => .Other,
+    }
+}
+
+/// A chat, user or channel: its number, or `@username`.
+@derive(std.Eq, std.Show)
+pub enum ChatId { Id(i64), Username(str) }
+
+impl std.Json for ChatId {
+    fn to_json(x: ChatId, mut out: [u8], mut at: u64) {
+        match x {
+            .Id(v) => std.Json.to_json<i64>(v, mut out, mut at),
+            .Username(v) => std.Json.to_json<str>(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> ChatId fails { std.json.Bad } { std.Json.from_json_at<ChatId>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ChatId fails { std.json.Bad } {
+        if json_kind(bytes, at) is .Str { .Username(std.Json.from_json_at<str>(bytes, mut at, depth)?) } else { .Id(std.Json.from_json_at<i64>(bytes, mut at, depth)?) }
+    }
+    fn absent() -> ChatId fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "chat id", found: .Missing } }
+}
+
+/// What an edit returns: the message, or `Done` when it was an inline message.
+pub enum MessageOrTrue { Message(Ref<Message>), Done }
+
+impl std.Json for MessageOrTrue {
+    fn to_json(x: MessageOrTrue, mut out: [u8], mut at: u64) {
+        match x {
+            .Message(v) => std.Json.to_json<Ref<Message>>(v, mut out, mut at),
+            .Done => std.Json.to_json<bool>(true, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> MessageOrTrue fails { std.json.Bad } { std.Json.from_json_at<MessageOrTrue>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> MessageOrTrue fails { std.json.Bad } {
+        if json_kind(bytes, at) is .Open { return .Message(std.Json.from_json_at<Ref<Message>>(bytes, mut at, depth)?) }
+        let _ = std.Json.from_json_at<bool>(bytes, mut at, depth)?
+        .Done
+    }
+    fn absent() -> MessageOrTrue fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "Message or true", found: .Missing } }
+}
+
+/// The first member of `u`'s object that is not `update_id` names the event. An event whose
+/// content cannot be read becomes `Unknown`, so one odd update never blocks the ones after it.
+impl std.Json for Update {
+    fn to_json(x: Update, mut out: [u8], mut at: u64) {
+        json_put(mut out, mut at, r#"{"update_id":"#)
+        std.Json.to_json<i64>(x.update_id, mut out, mut at)
+        let name = x.event.name()
+        if !name.is_empty() {
+            json_put(mut out, mut at, ",\"$name\":")
+            event_to(x.event, mut out, mut at)
+        }
+        json_put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Update fails { std.json.Bad } { std.Json.from_json_at<Update>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Update fails { std.json.Bad } {
+        let start = at
+        let whole = std.Json.from_json_at<std.json.Value>(bytes, mut at, depth)?
+        let object = std.json.Cursor.new(bytes[start..at])
+        let id = object.field("update_id")?.as_i64()?
+        while object.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            if name == "update_id" || !is_update_type(name) { continue }
+            let raw = f.value.raw()?
+            let from: u64 = 0
+            let event = event_from(raw, name, mut from, depth) catch { std.json.Bad { .. } => break }
+            return Update { update_id: id, event }
+        }
+        Update { update_id: id, event: .Unknown(whole) }
+    }
+    fn absent() -> Update fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "Update", found: .Missing } }
+}
+
+priv fn is_update_type(name: str) -> bool {
+    for known in UPDATE_TYPES { if known == name { return true } }
+    false
+}
+
+/// Copies `s` to `out` at `at`, counting what does not fit, as `std.Json.to_json` asks.
+priv fn json_put(mut out: [u8], mut at: u64, s: str) {
+    for i in 0..s.len() {
+        if at < out.len() { out[at] = s.byte(i) }
+        at += 1
+    }
+}

@@ -1,0 +1,94 @@
+namespace bloodgram
+
+const SAMPLE: str = r#"{"message_id":7,"from":{"id":99,"is_bot":false,"first_name":"Ada"},"date":1700000000,"chat":{"id":-1001234567890,"type":"supergroup","title":"Lab"},"text":"hi"}"#
+
+test "a message decodes, with replies inside it" {
+    let m = std.json.decode<Message>(r#"{"message_id":8,"date":1,"chat":{"id":1,"type":"private"},"brand_new_field":[1,{}],"reply_to_message":{"message_id":7,"date":1,"chat":{"id":1,"type":"private"},"text":"first"},"photo":[{"file_id":"a","file_unique_id":"b","width":1,"height":2}]}"#)?
+    let .Some(r) = m.reply_to_message else { assert false; return }
+    assert r.get().text == .Some("first")
+    assert m.content_type() == "photo"
+}
+
+test "an unknown kind in a union keeps its JSON" {
+    let r = std.json.decode<ReactionType>(r#"{"type":"hologram","x":1}"#)?
+    let .Unknown(v) = r else { assert false; return }
+    assert std.json.encode(v) == r#"{"type":"hologram","x":1}"#
+}
+
+test "an inaccessible message is told apart by its date" {
+    assert std.json.decode<MaybeInaccessibleMessage>(r#"{"chat":{"id":1,"type":"private"},"message_id":2,"date":0}"#)? is .InaccessibleMessage(_)
+    assert std.json.decode<MaybeInaccessibleMessage>(SAMPLE)? is .Message(_)
+}
+
+test "updates: known, new and broken ones" {
+    let us = std.json.decode<Vec<Update>>(r#"[{"update_id":1,"poll_answer":{"poll_id":"p","option_ids":[0],"option_persistent_ids":["x"]}},{"update_id":2,"future_thing":{"a":1}},{"update_id":3,"message":{"date":"wrong"}}]"#)?
+    assert us.len() == 3
+    assert us[0].event.name() == "poll_answer"
+    assert us[1].update_id == 2 && us[1].event is .Unknown(_)
+    assert us[2].update_id == 3 && us[2].event is .Unknown(_)
+}
+
+test "an update survives a round trip" {
+    let text = "{\"update_id\":5,\"message\":$SAMPLE}"
+    let u = std.json.decode<Update>(text)?
+    assert u.event.name() == "message"
+    assert std.json.encode(u) == text
+}
+
+test "a method sends only what is set and decodes the result" {
+    provide { Bot.Mock } {
+        MockBot.on("sendMessage", .Result(SAMPLE))
+        let m = Bot.send_message(chat_id: .Some(.Username("@lab")), text: "hi", parse_mode: .Some(ParseMode.HTML))?
+        assert m.message_id == 7
+        assert MockBot.calls() == [MockCall { method: "sendMessage", params: r#"{"chat_id":"@lab","text":"hi","parse_mode":"HTML"}"#, files: [] }]
+    }
+}
+
+test "a file goes in its own part, and nested files are attached" {
+    provide { Bot.Mock } {
+        MockBot.on("sendPhoto", .Result(SAMPLE))
+        MockBot.on("sendMediaGroup", .Result("[$SAMPLE]"))
+        let _ = Bot.send_photo(chat_id: .Some(.Id(1)), photo: InputFile.from_bytes("a.png", [1, 2, 3]))?
+        assert MockBot.calls()[0].files == ["photo"]
+        let album: Vec<InputMedia> = [
+            .Photo(InputMediaPhoto { media: InputFile.from_bytes("a.png", [1, 2, 3]) }),
+            .Photo(InputMediaPhoto { media: InputFile.file_id("abc") }),
+        ]
+        let _ = Bot.send_media_group(chat_id: .Id(1), media: album)?
+        let call = MockBot.calls()[1].clone()
+        assert call.files.len() == 1
+        assert call.params.contains("attach://${call.files[0]}")
+        assert call.params.contains(r#""media":"abc""#)
+    }
+}
+
+test "multipart body" {
+    let form = Form.new()
+    attach_input_file(InputFile.from_bytes("a\"b.txt", b"DATA"), "document", mut form)
+    let body = form.encode(r#"{"chat_id":5,"caption":"h\u00e9 \"q\"","document":"attach://x","reply_markup":{"a":[1]}}"#, "BB")?
+    let want = "--BB\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n5\r\n--BB\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nhé \"q\"\r\n--BB\r\nContent-Disposition: form-data; name=\"reply_markup\"\r\n\r\n{\"a\":[1]}\r\n--BB\r\nContent-Disposition: form-data; name=\"document\"; filename=\"a%22b.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nDATA\r\n--BB--\r\n"
+    assert std.text.from_utf8(body)? == want
+}
+
+test "errors carry their type" {
+    let wait = read_envelope("m", r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 9","parameters":{"retry_after":9}}"#) catch { e => { assert e == BotError.RetryAfter { seconds: 9, description: "Too Many Requests: retry after 9" }; assert e.is_temporary(); "" } }
+    assert wait == ""
+    let blocked = try { read_envelope("m", r#"{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}"#)?; false } catch { BotError.Forbidden { .. } => true, _ => false }
+    assert blocked
+    let moved = try { read_envelope("m", r#"{"ok":false,"error_code":400,"description":"x","parameters":{"migrate_to_chat_id":-100123456789012}}"#)?; false } catch { BotError.MigrateToChat { chat_id, .. } => chat_id == -100123456789012, _ => false }
+    assert moved
+    let odd = try { read_envelope("m", "<html>")?; false } catch { BotError.Decode { .. } => true, _ => false }
+    assert odd
+}
+
+test "the live layer: request, answer, download" {
+    provide { http.Client.Stub(.empty()), std.sys.Random.Fixed, Bot.Live(BotConfig.new("42:secret")) } {
+        http.ClientStubCtrl.on_post("/bot42:secret/sendMessage", 200, "{\"ok\":true,\"result\":$SAMPLE}")
+        http.ClientStubCtrl.on_get("/file/bot42:secret/photos/1.jpg", 200, "JPEG")
+        assert Bot.id() == 42
+        assert Bot.send_message(chat_id: .Some(.Id(1)), text: "hi")?.text == .Some("hi")
+        assert Bot.fetch("photos/1.jpg")? == b"JPEG".to_vec()
+        let failed = Bot.get_me(.{}) catch { e => { assert !"$e".contains("secret"); return } }
+        assert false
+    }
+}

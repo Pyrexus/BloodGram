@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main, "phase*/**"]
+    paths-ignore: ["docs/**", "*.md"]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BLOOD_VERSION: 0.0.28
+      BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generated code is up to date
+        run: |
+          for g in tools/gen/bot_api.py tools/gen/tl.py; do if [ -f "$g" ]; then python3 "$g"; fi; done
+          git diff --exit-code
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  blood-$BLOOD_VERSION-linux-x86_64.tar.gz" | sha256sum -c
+          tar xzf *.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test

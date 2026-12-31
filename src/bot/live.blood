@@ -1,0 +1,95 @@
+/// The Bot API over HTTPS.
+namespace bloodgram
+
+/// How to reach the Bot API. For a local Bot API server, set `server` to its address and,
+/// for plain `http`, allow it in the `http.Client` you provide.
+pub struct BotConfig {
+    pub token: std.Redacted<str>
+    pub server: str = "https://api.telegram.org"
+    /// Uses Telegram's test environment.
+    pub test_server: bool = false
+    /// Longest wait for an ordinary request. Long polling adds its own `timeout`.
+    pub timeout_ms: u64 = 60_000
+    /// Longest wait for an upload or a download.
+    pub transfer_timeout_ms: u64 = 600_000
+    /// Largest file `Bot.fetch` accepts.
+    pub max_download_bytes: u64 = 67_108_864
+}
+
+pub fn BotConfig.new(token: str) -> BotConfig { BotConfig { token: std.Redacted.new(token.trim()) } }
+
+/// The bot's ID, read from its token; 0 when the token is malformed.
+pub fn BotConfig.bot_id(c: BotConfig) -> i64 {
+    let t = c.token.expose()
+    let end = t.find(":") ?? return 0
+    std.num.parse_i64(t[0..end]) ?? 0
+}
+
+priv fn BotConfig.base(c: BotConfig, prefix: str) -> str {
+    "${c.server}${prefix}/bot${c.token.expose()}${if c.test_server { "/test" } else { "" }}"
+}
+
+/// Talks to the Bot API with the `http.Client` you provide, which decides about TLS.
+pub layer Bot.Live(move config: BotConfig): Bot needs { http.Client, std.sys.Random } {
+    fn send(call: Call) -> str fails { BotError } {
+        let url = "${config.base("")}/${call.method}"
+        let request = http.ClientRequest.post(url)
+        let upload = !call.form.files.is_empty()
+        let wait = if upload { config.transfer_timeout_ms } else { config.timeout_ms }
+        if call.method == "getUpdates" { wait += poll_wait_ms(call.params) }
+        if upload {
+            let boundary = "bloodgram-${std.enc.hex_str(random_bytes(16)?)}"
+            let body = call.form.encode(call.params, boundary) catch { bad => fail BotError.Decode { method: call.method.clone(), detail: bad.format() } }
+            request = with_type(move request, "multipart/form-data; boundary=$boundary")?.with_bytes_body(move body)
+        } else {
+            request = request.with_json_body(call.params)
+        }
+        let limits = http.ClientTimeout { headers_ms: wait, total_ms: wait, idle_ms: wait }
+        let reply = http.Client.execute(request.with_timeout(limits).with_max_response_bytes(64 * 1024 * 1024)) catch { e => fail network(e) }
+        // An error page from something between us and Telegram is not JSON.
+        let text = reply.text() catch { e => fail network(e) }
+        if reply.status >= 500 && !text.starts_with("{") { fail BotError.Server { code: reply.status.to_i64(), description: "HTTP ${reply.status}" } }
+        read_envelope(call.method, text)?
+    }
+
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError } {
+        let url = "${config.base("/file")}/$file_path"
+        let wait = config.transfer_timeout_ms
+        let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: wait }).with_max_response_bytes(config.max_download_bytes)
+        let reply = http.Client.execute(request) catch { e => fail network(e) }
+        if !reply.is_ok() { let _ = read_envelope("file", reply.text() ?? "")? }
+        reply.bytes().to_vec()
+    }
+
+    fn id() -> i64 { config.bot_id() }
+}
+
+/// The `timeout` of a getUpdates request, in milliseconds.
+priv fn poll_wait_ms(params: str) -> u64 {
+    let seconds = json_int(params, 0, "timeout")
+    if seconds > 0 { seconds.to_u64() * 1000 } else { 0 }
+}
+
+priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { BotError } {
+    std.sys.Random.bytes(n) catch { _ => fail BotError.Network { detail: "the system has no random numbers" } }
+}
+
+priv fn with_type(move r: http.ClientRequest, value: str) -> http.ClientRequest fails { BotError } {
+    r.with_header("Content-Type", value) catch { _ => fail BotError.Network { detail: "bad header" } }
+}
+
+/// Names the failure without its URL, which contains the token.
+priv fn network(e: http.ClientError) -> BotError {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => BotError.Network { detail: "timeout" },
+            .Cancelled => BotError.Network { detail: "cancelled" },
+            .Connect { .. } => BotError.Network { detail: "could not connect" },
+            .Dns { host, .. } => BotError.Network { detail: "no address for $host" },
+            .Tls { detail, .. } => BotError.Network { detail: "TLS: $detail" },
+            .Insecure => BotError.Network { detail: "plain http is not allowed by the http.Client" },
+            _ => BotError.Network { detail: "the request did not go through" },
+        },
+        .Response { status, .. } => BotError.Network { detail: "unreadable answer, HTTP $status" },
+    }
+}
