@@ -43,10 +43,10 @@ test "each channel has a sequence of its own" {
 test "a gap is filled in portions" {
     let first = bloodgram.tl.UpdatesDifference.Slice(bloodgram.tl.UpdatesDifferenceSliceData { new_messages: [text_message(2, "b")], new_encrypted_messages: [], other_updates: [], chats: [], users: [], intermediate_state: bloodgram.tl.UpdatesState { pts: 12, qts: 0, date: 2, seq: 1, unread_count: 0 } })
     let second = bloodgram.tl.UpdatesDifference.Difference(bloodgram.tl.UpdatesDifferenceData { new_messages: [text_message(3, "c")], new_encrypted_messages: [], other_updates: [.Config], chats: [], users: [], state: bloodgram.tl.UpdatesState { pts: 13, qts: 0, date: 3, seq: 2, unread_count: 0 } })
-    provide { Script([bloodgram.tl.encode(first), bloodgram.tl.encode(second)]) } {
+    provide { Client.Local(1, false, []), Script([bloodgram.tl.encode(first), bloodgram.tl.encode(second)]) } {
         let s = UpdateState { pts: 11, seq: 1 }
         let count: u64 = 0
-        s.fill_gap(.Common, PeerBook.new(), { b => count += b.updates.len() })?
+        s.fill_gap(.Common, { b => count += b.updates.len() })?
         assert count == 3 && s.pts == 13 && s.seq == 2
         assert s.receive(new_message(3, 13), 1).batch.updates.is_empty()
     }

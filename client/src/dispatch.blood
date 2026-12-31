@@ -1,0 +1,74 @@
+/// Takes updates from the connection to the handlers, in order and without losing any.
+namespace bloodgram.client
+
+/// The routes of a `ClientApp`, checked and ready.
+pub struct ClientDispatcher { routes: Vec<ClientRoute> }
+
+/// Fails on a pattern that does not compile and on two routes with one name.
+pub fn ClientDispatcher.new() -> ClientDispatcher needs { ClientApp } fails { bloodgram.AppError } {
+    let routes = ClientApp.routes()
+    let names: Set<str> = Set.new()
+    for r in routes {
+        if !names.insert(r.name.clone()) { fail bloodgram.AppError { detail: "two routes are named '${r.name}'" } }
+        if bad_pattern(r.filter) is .Some(p) { fail bloodgram.AppError { detail: "route '${r.name}' has an invalid pattern: $p" } }
+    }
+    ClientDispatcher { routes }
+}
+
+/// Runs one update through the hooks, the filters and the handler. Answers whether a route took
+/// it. Errors go to `ClientHooks.failed` and never leave this function.
+pub fn ClientDispatcher.feed(d: ClientDispatcher, move update: bloodgram.tl.Update) -> bool needs { ClientApp, ClientHooks } {
+    let ctx = ClientContext.new(move update)
+    if !ClientHooks.before(mut ctx) { return false }
+    let handled = false
+    for r in d.routes {
+        if !r.kinds.is_empty() && !r.kinds.contains(ctx.kind) { continue }
+        ctx.command = .None
+        ctx.matches = []
+        if !r.filter.accepts(mut ctx) { continue }
+        ctx.route = r.name.clone()
+        let skipped = try {
+            ClientApp.handle(mut ctx)?
+            false
+        } catch {
+            bloodgram.Skip {} => true,
+            bloodgram.AppError { detail } => { ClientHooks.failed(ctx, detail); false },
+            bloodgram.MarkupError { detail, .. } => { ClientHooks.failed(ctx, "markup: $detail"); false },
+            PeerError.Unknown { id } => { ClientHooks.failed(ctx, "the account does not know $id"); false },
+            PeerError.NotAUser | PeerError.NotAChannel | PeerError.NotAGroup => { ClientHooks.failed(ctx, "wrong kind of chat or user"); false },
+            TransferError.Api(e) => { ClientHooks.failed(ctx, "file transfer: $e"); false },
+            TransferError.Io { detail } => { ClientHooks.failed(ctx, "file transfer: $detail"); false },
+            TransferError.Empty => { ClientHooks.failed(ctx, "file transfer: the file is empty"); false },
+            TransferError.Refused { part } => { ClientHooks.failed(ctx, "file transfer: part $part was refused"); false },
+            TransferError.Short { got, size } => { ClientHooks.failed(ctx, "file transfer: $got of $size bytes arrived"); false },
+            e => { ClientHooks.failed(ctx, "$e"); false },
+        }
+        if !skipped {
+            handled = true
+            break
+        }
+    }
+    ClientHooks.after(ctx, handled)
+    handled
+}
+
+/// Handles what the server sent and fetches what it says is missing. `state` moves on with every
+/// update, so storing it after this call is enough to continue there after a restart.
+pub fn ClientDispatcher.receive(d: ClientDispatcher, mut state: UpdateState, updates: bloodgram.tl.Updates) needs { Client, ClientApp, ClientHooks, bloodgram.tl.Api } {
+    let sorted = state.receive(updates, Client.me())
+    d.run_batch(sorted.batch)
+    for gap in sorted.gaps { d.recover(mut state, gap) }
+}
+
+/// Fetches everything missed since `state` was stored. Call it once after connecting.
+pub fn ClientDispatcher.catch_up(d: ClientDispatcher, mut state: UpdateState) needs { Client, ClientApp, ClientHooks, bloodgram.tl.Api } { d.recover(mut state, .Common) }
+
+priv fn ClientDispatcher.recover(d: ClientDispatcher, mut state: UpdateState, gap: Gap) needs { Client, ClientApp, ClientHooks, bloodgram.tl.Api } {
+    let end = try state.fill_gap(gap, { b => d.run_batch(b) })
+    if end is .Err(e) { ClientHooks.failed(ClientContext.new(.PtsChanged), "missed updates could not be fetched: $e") }
+}
+
+priv fn ClientDispatcher.run_batch(d: ClientDispatcher, b: Batch) needs { Client, ClientApp, ClientHooks } {
+    Client.learn(b.users, b.chats)
+    for u in b.updates { let _ = d.feed(u.clone()) }
+}

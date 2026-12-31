@@ -133,10 +133,10 @@ pub fn UpdateState.start() -> UpdateState needs { bloodgram.tl.Api } fails { blo
 
 /// Fetches the updates missing in `gap`. `handle` gets them in portions, in order. The state moves
 /// on after each portion, so a failure in between loses nothing.
-pub fn UpdateState.fill_gap(mut s: UpdateState, gap: Gap, peers: PeerBook, handle: |Batch| -> ()) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+pub fn UpdateState.fill_gap(mut s: UpdateState, gap: Gap, handle: |Batch| -> ()) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
     match gap {
         .Common => s.fill_common(handle)?,
-        .Channel(id) => s.fill_channel(id, peers, handle)?,
+        .Channel(id) => s.fill_channel(id, handle)?,
     }
 }
 
@@ -175,8 +175,8 @@ priv fn UpdateState.portion(mut s: UpdateState, messages: Vec<bloodgram.tl.Messa
     Batch { updates, users: users.clone(), chats: chats.clone() }
 }
 
-priv fn UpdateState.fill_channel(mut s: UpdateState, id: i64, peers: PeerBook, handle: |Batch| -> ()) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
-    let known = peers.get(channel_id(id)) ?? return
+priv fn UpdateState.fill_channel(mut s: UpdateState, id: i64, handle: |Batch| -> ()) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let known = Client.known(channel_id(id)) ?? return
     let channel = known.input_channel() ?? return
     loop {
         // A channel met for the first time has no position; 1 asks for the present one.

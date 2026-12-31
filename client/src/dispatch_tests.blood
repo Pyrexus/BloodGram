@@ -1,0 +1,80 @@
+namespace bloodgram.client
+
+/// Writes down what its routes took.
+priv shareable service Diary {
+    fn note(line: str);
+    fn lines() -> Vec<str>;
+}
+
+priv layer Diary.Memory: Diary {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn note(line: str) { std.sync.Shared.with_mutex(kept, { mut k => k.push(line.clone()) }) }
+
+    fn lines() -> Vec<str> { std.sync.Shared.with_mutex(kept, { k => k.clone() }) }
+}
+
+priv layer SampleClient: ClientApp needs { Diary } {
+    fn routes() -> Vec<ClientRoute> {
+        [
+            ClientRoute.message("skipped", .Any),
+            ClientRoute.message("ping", ClientFilter.commands(["ping"], ".").and(.Outgoing)),
+            ClientRoute.message("number", ClientFilter.regex("^n([0-9]+)$").and(.Private)),
+            ClientRoute.message("bad", ClientFilter.text("bad")),
+            ClientRoute.on(.DeletedMessages, "deleted", .Any),
+        ]
+    }
+
+    fn handle(mut ctx: ClientContext) fails { bloodgram.tl.ApiError, PeerError, TransferError, bloodgram.MarkupError, bloodgram.AppError, bloodgram.Skip } {
+        match ctx.route {
+            "skipped" => fail bloodgram.Skip {},
+            "bad" => fail bloodgram.AppError { detail: "on purpose" },
+            "number" => Diary.note("number ${ctx.matches[1]}"),
+            r => Diary.note(r),
+        }
+    }
+}
+
+priv layer NoteFailures: ClientHooks needs { Diary } {
+    fn before(mut ctx: ClientContext) -> bool { true }
+    fn after(ctx: ClientContext, handled: bool) {}
+    fn failed(ctx: ClientContext, why: str) { Diary.note("${ctx.route} failed: $why") }
+}
+
+priv fn said(text: str, out: bool, pts: i32) -> bloodgram.tl.Update {
+    .NewMessage { message: .Message(bloodgram.tl.MessageData { out, id: pts, peer_id: .User { user_id: 5 }, date: 1, message: text.clone() }), pts, pts_count: 1 }
+}
+
+test "updates go to the first route that takes them" {
+    provide { Diary.Memory, NoteFailures, SampleClient } {
+        let d = ClientDispatcher.new()?
+        assert d.feed(said(".ping", true, 1))
+        assert !d.feed(said(".ping", false, 2))
+        assert d.feed(said("n42", false, 3))
+        assert d.feed(said("bad", false, 4))
+        assert d.feed(.DeleteMessages { messages: [1], pts: 5, pts_count: 1 })
+        assert Diary.lines() == ["ping", "number 42", "bad failed: on purpose", "deleted"]
+    }
+}
+
+test "a gap is filled before later updates are handled" {
+    let missed = bloodgram.tl.UpdatesDifference.Difference(bloodgram.tl.UpdatesDifferenceData {
+        new_messages: [.Message(bloodgram.tl.MessageData { id: 2, peer_id: .User { user_id: 5 }, date: 1, message: "n2" }), .Message(bloodgram.tl.MessageData { id: 3, peer_id: .User { user_id: 5 }, date: 1, message: "n3" })],
+        new_encrypted_messages: [], other_updates: [], chats: [], users: [.User(bloodgram.tl.UserData { id: 5, access_hash: .Some(1) })], state: bloodgram.tl.UpdatesState { pts: 3, qts: 0, date: 1, seq: 0, unread_count: 0 },
+    })
+    provide { Diary.Memory, NoteFailures, SampleClient, Client.Local(1, false, []), Script([bloodgram.tl.encode(missed)]) } {
+        let d = ClientDispatcher.new()?
+        let state = UpdateState { pts: 1 }
+        d.receive(mut state, .UpdateShort { update: said("n3", false, 3), date: 1 })
+        assert Diary.lines() == ["number 2", "number 3"] && state.pts == 3
+        assert Client.known(5) is .Some(_)
+        // The next gap finds no answer; the failure is reported and the state stays.
+        d.receive(mut state, .UpdateShort { update: said("n9", false, 9), date: 1 })
+        assert state.pts == 3 && Diary.lines().len() == 3
+    }
+}
+
+test "media kinds follow the file's attributes" {
+    let file = bloodgram.tl.MessageMediaDocumentData { document: .Some(.Document(bloodgram.tl.DocumentData { id: 1, access_hash: 1, file_reference: bloodgram.tl.Blob { data: [] }, date: 1, mime_type: "", size: 1, dc_id: 1, attributes: [.Audio { voice: true, duration: 1 }] })) }
+    assert media_kind(bloodgram.tl.MessageData { id: 1, peer_id: .User { user_id: 5 }, date: 1, message: "", media: .Some(.Document(file)) }) == .Some(.Voice)
+}
