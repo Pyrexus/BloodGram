@@ -1,0 +1,53 @@
+namespace bloodgram.client
+
+/// Answers queries from a list, in order.
+priv layer Script(answers: Vec<Vec<u8>>): bloodgram.tl.Api {
+    let at: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let i = std.sync.Shared.with_mutex(at, { mut n => n += 1; n - 1 })
+        if i >= answers.len() { fail .Network { detail: "no more answers" } }
+        answers[i].clone()
+    }
+}
+
+priv fn text_message(id: i32, text: str) -> bloodgram.tl.Message {
+    .Message(bloodgram.tl.MessageData { id, peer_id: .User { user_id: 5 }, date: 1, message: text.clone() })
+}
+
+priv fn new_message(id: i32, pts: i32) -> bloodgram.tl.Updates { .UpdateShort { update: .NewMessage { message: text_message(id, "x"), pts, pts_count: 1 }, date: 1 } }
+
+priv fn gone_message(pts: i32) -> bloodgram.tl.Updates { .UpdateShort { update: .DeleteChannelMessages { channel_id: 7, messages: [1], pts, pts_count: 1 }, date: 1 } }
+
+test "updates in order pass, repeated ones are dropped, missing ones are noticed" {
+    let s = UpdateState { pts: 10, seq: 1 }
+    assert s.receive(new_message(1, 11), 1).batch.updates.len() == 1
+    let again = s.receive(new_message(1, 11), 1)
+    assert again.batch.updates.is_empty() && again.gaps.is_empty()
+    let ahead = s.receive(new_message(3, 13), 1)
+    assert ahead.batch.updates.is_empty() && ahead.gaps == [Gap.Common] && s.pts == 11
+    let late = s.receive(.Updates { updates: [.Config], users: [], chats: [], date: 5, seq: 9 }, 1)
+    assert late.gaps == [Gap.Common] && s.seq == 1
+    let next = s.receive(.Updates { updates: [.Config], users: [], chats: [], date: 5, seq: 2 }, 1)
+    assert next.batch.updates.len() == 1 && s.seq == 2 && s.date == 5
+}
+
+test "each channel has a sequence of its own" {
+    let s = UpdateState { pts: 1 }
+    assert s.receive(gone_message(50), 1).batch.updates.len() == 1
+    assert s.receive(gone_message(51), 1).batch.updates.len() == 1
+    assert s.receive(gone_message(53), 1).gaps == [Gap.Channel(7)]
+    assert s.pts == 1
+}
+
+test "a gap is filled in portions" {
+    let first = bloodgram.tl.UpdatesDifference.Slice(bloodgram.tl.UpdatesDifferenceSliceData { new_messages: [text_message(2, "b")], new_encrypted_messages: [], other_updates: [], chats: [], users: [], intermediate_state: bloodgram.tl.UpdatesState { pts: 12, qts: 0, date: 2, seq: 1, unread_count: 0 } })
+    let second = bloodgram.tl.UpdatesDifference.Difference(bloodgram.tl.UpdatesDifferenceData { new_messages: [text_message(3, "c")], new_encrypted_messages: [], other_updates: [.Config], chats: [], users: [], state: bloodgram.tl.UpdatesState { pts: 13, qts: 0, date: 3, seq: 2, unread_count: 0 } })
+    provide { Script([bloodgram.tl.encode(first), bloodgram.tl.encode(second)]) } {
+        let s = UpdateState { pts: 11, seq: 1 }
+        let count: u64 = 0
+        s.fill_gap(.Common, PeerBook.new(), { b => count += b.updates.len() })?
+        assert count == 3 && s.pts == 13 && s.seq == 2
+        assert s.receive(new_message(3, 13), 1).batch.updates.is_empty()
+    }
+}

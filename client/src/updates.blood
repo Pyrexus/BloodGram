@@ -1,0 +1,205 @@
+/// Puts updates in order, notices missing ones, and drops those that came twice.
+/// See [Working with Updates](https://core.telegram.org/api/updates).
+namespace bloodgram.client
+
+/// How far the client has followed each event sequence. Store it to continue after a restart.
+@derive(std.Json, std.Eq, std.Show)
+pub struct UpdateState {
+    pub pts: i32 = 0
+    pub qts: i32 = 0
+    pub date: i32 = 0
+    pub seq: i32 = 0
+    pub channels: Vec<ChannelPts> = []
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct ChannelPts { pub id: i64, pub pts: i32 }
+
+priv fn UpdateState.channel(s: UpdateState, id: i64) -> Option<i32> {
+    for c in s.channels { if c.id == id { return .Some(c.pts) } }
+    .None
+}
+
+pub fn UpdateState.set_channel(mut s: UpdateState, id: i64, pts: i32) {
+    for i in 0..s.channels.len() { if s.channels[i].id == id { s.channels[i].pts = pts; return } }
+    s.channels.push(ChannelPts { id, pts })
+}
+
+/// Updates that can be handled now, with the users and chats they mention.
+pub struct Batch { pub updates: Vec<bloodgram.tl.Update>, pub users: Vec<bloodgram.tl.User>, pub chats: Vec<bloodgram.tl.Chat> }
+
+/// A place where updates are missing and have to be fetched.
+@derive(std.Eq, std.Show, Copy)
+pub enum Gap { Common, Channel(i64) }
+
+priv enum Verdict { Next, Old, Missing(Gap) }
+
+/// Compares an update with the state, and moves the state on if it is the next one.
+priv fn UpdateState.judge(mut s: UpdateState, q: bloodgram.tl.Sequence) -> Verdict {
+    match q {
+        .Free => .Next,
+        .Common { pts, count } => {
+            let v = place(s.pts, pts, count, .Common)
+            if v is .Next { s.pts = std.num.max(s.pts, pts) }
+            v
+        },
+        .Secondary { qts } => {
+            // The first qts ever seen has nothing to be compared with.
+            let v = if s.qts == 0 { Verdict.Next } else { place(s.qts, qts, 1, .Common) }
+            if v is .Next { s.qts = qts }
+            v
+        },
+        .Channel { id, pts, count } => {
+            let v = if s.channel(id) is .Some(have) { place(have, pts, count, .Channel(id)) } else { Verdict.Next }
+            if v is .Next { s.set_channel(id, pts) }
+            v
+        },
+    }
+}
+
+priv fn place(have: i32, pts: i32, count: i32, gap: Gap) -> Verdict {
+    let before = pts.to_i64() - count.to_i64()
+    // Updates that count nothing, such as read marks, are repeated without harm.
+    if before == have.to_i64() || (count == 0 && before < have.to_i64()) { .Next } else if before < have.to_i64() { .Old } else { .Missing(gap) }
+}
+
+/// What came of a delivery: the updates to handle, and the gaps to fill.
+pub struct Sorted { pub batch: Batch, pub gaps: Vec<Gap> }
+
+/// Takes what the server sent. Updates behind a gap are left out: `fill_gap` brings them.
+/// `me` is the account's own user ID, which short messages leave out.
+pub fn UpdateState.receive(mut s: UpdateState, u: bloodgram.tl.Updates, me: i64) -> Sorted {
+    let out = Sorted { batch: Batch { updates: [], users: [], chats: [] }, gaps: [] }
+    match u {
+        .TooLong => out.gaps.push(.Common),
+        .UpdateShort { update, .. } => s.sort(mut out, [update.clone()]),
+        .UpdateShortMessage(d) => {
+            let from: bloodgram.tl.Peer = .User { user_id: if d.out { me } else { d.user_id } }
+            let m = bloodgram.tl.MessageData {
+                out: d.out, mentioned: d.mentioned, media_unread: d.media_unread, silent: d.silent, id: d.id, from_id: .Some(from), peer_id: .User { user_id: d.user_id },
+                fwd_from: d.fwd_from.clone(), via_bot_id: d.via_bot_id, reply_to: d.reply_to.clone(), date: d.date, message: d.message.clone(), entities: d.entities.clone(), ttl_period: d.ttl_period,
+            }
+            s.sort(mut out, [.NewMessage { message: .Message(m), pts: d.pts, pts_count: d.pts_count }])
+        },
+        .UpdateShortChatMessage(d) => {
+            let m = bloodgram.tl.MessageData {
+                out: d.out, mentioned: d.mentioned, media_unread: d.media_unread, silent: d.silent, id: d.id, from_id: .Some(.User { user_id: d.from_id }), peer_id: .Chat { chat_id: d.chat_id },
+                fwd_from: d.fwd_from.clone(), via_bot_id: d.via_bot_id, reply_to: d.reply_to.clone(), date: d.date, message: d.message.clone(), entities: d.entities.clone(), ttl_period: d.ttl_period,
+            }
+            s.sort(mut out, [.NewMessage { message: .Message(m), pts: d.pts, pts_count: d.pts_count }])
+        },
+        // The answer to the client's own message: its text is known to the sender only.
+        .UpdateShortSentMessage(d) => if s.judge(.Common { pts: d.pts, count: d.pts_count }) is .Missing(g) { out.gaps.push(g) },
+        .Updates { updates, users, chats, date, seq } => s.sort_numbered(mut out, updates, users, chats, date, seq, seq),
+        .Combined { updates, users, chats, date, seq_start, seq } => s.sort_numbered(mut out, updates, users, chats, date, seq_start, seq),
+    }
+    out
+}
+
+priv fn UpdateState.sort_numbered(mut s: UpdateState, mut out: Sorted, updates: Vec<bloodgram.tl.Update>, users: Vec<bloodgram.tl.User>, chats: Vec<bloodgram.tl.Chat>, date: i32, first: i32, last: i32) {
+    if first != 0 && s.seq != 0 {
+        if first > s.seq + 1 { out.gaps.push(.Common); return }
+        if first <= s.seq { return }
+    }
+    out.batch.users = users.clone()
+    out.batch.chats = chats.clone()
+    s.sort(mut out, updates)
+    if last != 0 {
+        s.seq = last
+        s.date = date
+    }
+}
+
+priv fn UpdateState.sort(mut s: UpdateState, mut out: Sorted, updates: Vec<bloodgram.tl.Update>) {
+    for u in updates {
+        let verdict = match u {
+            .ChannelTooLong { channel_id, .. } => Verdict.Missing(.Channel(channel_id)),
+            .PtsChanged => Verdict.Missing(.Common),
+            _ => s.judge(u.sequence()),
+        }
+        match verdict {
+            .Next => out.batch.updates.push(u.clone()),
+            .Old => {},
+            .Missing(g) => if !out.gaps.any({ x => x == g }) { out.gaps.push(g) },
+        }
+    }
+}
+
+/// Reads the account's present position, for a client that starts without a stored state.
+pub fn UpdateState.start() -> UpdateState needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let now = bloodgram.tl.Api.updates_get_state(bloodgram.tl.UpdatesGetState {})?
+    UpdateState { pts: now.pts, qts: now.qts, date: now.date, seq: now.seq }
+}
+
+/// Fetches the updates missing in `gap`. `handle` gets them in portions, in order. The state moves
+/// on after each portion, so a failure in between loses nothing.
+pub fn UpdateState.fill_gap(mut s: UpdateState, gap: Gap, peers: PeerBook, handle: |Batch| -> ()) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    match gap {
+        .Common => s.fill_common(handle)?,
+        .Channel(id) => s.fill_channel(id, peers, handle)?,
+    }
+}
+
+priv fn UpdateState.fill_common(mut s: UpdateState, handle: |Batch| -> ()) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    loop {
+        match bloodgram.tl.Api.updates_get_difference(bloodgram.tl.UpdatesGetDifference { pts: s.pts, date: s.date, qts: s.qts })? {
+            .Empty { date, seq } => {
+                s.date = date
+                s.seq = seq
+                return
+            },
+            .Difference(d) => {
+                handle(s.portion(d.new_messages, d.new_encrypted_messages, d.other_updates, d.users, d.chats, d.state))
+                return
+            },
+            .Slice(d) => handle(s.portion(d.new_messages, d.new_encrypted_messages, d.other_updates, d.users, d.chats, d.intermediate_state)),
+            // Too much was missed to be sent one by one: go on from the new position.
+            .TooLong { pts } => s.pts = pts,
+        }
+    }
+}
+
+priv fn UpdateState.portion(mut s: UpdateState, messages: Vec<bloodgram.tl.Message>, secret: Vec<bloodgram.tl.EncryptedMessage>, others: Vec<bloodgram.tl.Update>, users: Vec<bloodgram.tl.User>, chats: Vec<bloodgram.tl.Chat>, to: bloodgram.tl.UpdatesState) -> Batch {
+    let updates: Vec<bloodgram.tl.Update> = []
+    for m in messages { updates.push(.NewMessage { message: m.clone(), pts: 0, pts_count: 0 }) }
+    for m in secret { updates.push(.NewEncryptedMessage { message: m.clone(), qts: 0 }) }
+    for u in others {
+        // Channels have sequences of their own, also in here.
+        if u.sequence() is .Channel { .. } { if !(s.judge(u.sequence()) is .Next) { continue } }
+        updates.push(u.clone())
+    }
+    s.pts = to.pts
+    s.qts = to.qts
+    s.date = to.date
+    s.seq = to.seq
+    Batch { updates, users: users.clone(), chats: chats.clone() }
+}
+
+priv fn UpdateState.fill_channel(mut s: UpdateState, id: i64, peers: PeerBook, handle: |Batch| -> ()) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let known = peers.get(channel_id(id)) ?? return
+    let channel = known.input_channel() ?? return
+    loop {
+        // A channel met for the first time has no position; 1 asks for the present one.
+        let pts = s.channel(id) ?? 1
+        match bloodgram.tl.Api.updates_get_channel_difference(bloodgram.tl.UpdatesGetChannelDifference { channel: channel.clone(), filter: .Empty, pts, limit: 100 })? {
+            .Empty { pts, .. } => { s.set_channel(id, pts); return },
+            .TooLong(d) => {
+                if d.dialog is .Dialog(x) { if x.pts is .Some(p) { s.set_channel(id, p) } }
+                handle(channel_batch(d.messages, [], d.users, d.chats))
+                return
+            },
+            .ChannelDifference(d) => {
+                s.set_channel(id, d.pts)
+                handle(channel_batch(d.new_messages, d.other_updates, d.users, d.chats))
+                if d.final { return }
+            },
+        }
+    }
+}
+
+priv fn channel_batch(messages: Vec<bloodgram.tl.Message>, others: Vec<bloodgram.tl.Update>, users: Vec<bloodgram.tl.User>, chats: Vec<bloodgram.tl.Chat>) -> Batch {
+    let updates: Vec<bloodgram.tl.Update> = []
+    for m in messages { updates.push(.NewChannelMessage { message: m.clone(), pts: 0, pts_count: 0 }) }
+    for u in others { updates.push(u.clone()) }
+    Batch { updates, users: users.clone(), chats: chats.clone() }
+}
