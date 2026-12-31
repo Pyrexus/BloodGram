@@ -74,8 +74,10 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T057 | 2026-12-31 23:10 | lead | create | src/app/actor.blood, examples/src/many.blood | Pretend users for tests; several bots in one process | done; CI passes | see git log |
 | T058 | 2026-12-31 23:35 | lead | note | commit 7940284 | The CI script had staged everything, so this commit also holds the storage packages and their CI job, which its title does not say | left as it is; the script now has an index of its own | 7940284 |
 | T059 | 2026-12-31 23:35 | lead | create | docs/guide.md, tools/check_docs.py, examples/src/parts.blood | The guide for writing bots; CI checks that its code is part of a compiled example | done; CI passes | see git log |
-| T060 | 2026-12-31 23:40 | lead | create | client/src/queries_tests.blood | Model for testing which queries the client methods send; 429 rows of parity.md are still `written` | type-checked; its first CI run was still going when the session ended | see git log |
+| T060 | 2026-12-31 23:40 | lead | create | client/src/queries_tests.blood | Model for testing which queries the client methods send; 429 rows of parity.md are still `written` | done; CI passes | see git log |
 | T061 | 2026-12-31 23:40 | lead | delegate | branch phase6/query-tests | PLANNED: Neon writes such tests for all other methods, in a folder of its own | task written, not handed out yet | |
+| T062 | 2026-12-31 23:20 | lead | review and merge | mtproto/src: handshake, session, link | Neon's 7 fixes accepted; 5 gaps more were closed in the review: refused containers with other codes, unreadable answers, events lost before a broken item, stale cached salts, refused state questions | merged; every test ran natively, the slow ones and the live one too | see git log |
+| T063 | 2026-12-31 23:20 | lead | review | mtproto/src/network_tcp.blood (Neon, unfinished) | First reading of the running connections | three findings: zeros when there is no randomness, no growing pause when the server accepts and then closes, a refused key blocks a file server for ever | |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

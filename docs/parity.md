@@ -724,11 +724,11 @@ Differences from aiogram, on purpose:
 
 | Feature | Kurigram location | Phase | Status |
 |---|---|---|---|
-| TCP transports: abridged, intermediate, padded intermediate, full, obfuscated variants | `connection/transport/tcp` | 4 | tested offline: framing and obfuscation; sockets are in progress |
-| SOCKS4, SOCKS5 and HTTP proxies | `connection/proxy.py` | 4 | wip |
+| TCP transports: abridged, intermediate, padded intermediate, full, obfuscated variants | `connection/transport/tcp` | 4 | tested; the padded one also with Telegram's test server |
+| SOCKS4, SOCKS5 and HTTP proxies | `connection/proxy.py` | 4 | tested against scripted proxies |
 | MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | wip: the framing is tested offline |
-| Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested against a fake server with the full 2048-bit maths |
-| MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | wip: encryption and codec tested, session under review; on a branch, key creation and an encrypted ping work with Telegram's test server |
+| Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested, also with Telegram's test server |
+| MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | tested; an encrypted ping also with Telegram's test server |
 | Multi-DC sessions, DC migration, media sessions | `session/` | 5 | wip: following accounts and files is tested against scripted answers; connections missing |
 | Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers |
 | Session storage: file, memory, exportable string, any FSM storage | `storage/` | 5 | tested |
