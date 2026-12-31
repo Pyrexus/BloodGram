@@ -1,0 +1,133 @@
+namespace bloodgram.mtproto
+
+fn aes_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "aes fips197 appendix c3 encrypt and decrypt" {
+    let key: Vec<u8> = []
+    for i in 0..32 { key.push(i.to_u8()) }
+    let k = Aes.new(key)?
+    let block: [u8; 16] = [0u8; 16]
+    for i in 0..16 { block[i] = (i * 17).to_u8() }
+    k.encrypt_block(mut block)
+    assert std.enc.hex_str(block) == "8ea2b7ca516745bfeafc49904b496089"
+    k.decrypt_block(mut block)
+    assert std.enc.hex_str(block) == "00112233445566778899aabbccddeeff"
+}
+
+test "aes ige known vector and in-place" {
+    let key: Vec<u8> = []
+    for i in 0..32 { key.push(i.to_u8()) }
+    let iv = aes_hx("0ab306823035661bb8dba21cc25352319fe2a28eccdad81eaaaf7356ead6bf19")?
+    let pt = aes_hx("134f9a788d8fcb4d7135f07c4bce4ae4988147241a24e33b50bd424b22fa83dfc82e86d7d09aef8a18c332ad1999ab4aa7053e25bba6ecbdbf086261d9397526")?
+    let want_ct = "12ef1f3fafb7bbd9974c8e2d3d70b525923d3c971723efe0c98bf48ccb5b8e1507f18f5e74856d980f3e8924a6c897700a5846ed670b723fd4d3b9f1b1d5c20f"
+
+    let ct = ige_encrypt(key, iv, pt)?
+    assert std.enc.hex_str(ct) == want_ct
+    let dec = ige_decrypt(key, iv, ct)?
+    assert dec == pt
+
+    let buf = pt.clone()
+    ige_encrypt_in_place(key, iv, mut buf)?
+    assert std.enc.hex_str(buf) == want_ct
+    ige_decrypt_in_place(key, iv, mut buf)?
+    assert buf == pt
+}
+
+test "aes ige empty input" {
+    let key: Vec<u8> = Vec.filled(32, 0x42u8)
+    let iv: Vec<u8> = Vec.filled(32, 0x11u8)
+    let empty: Vec<u8> = []
+    let ct = ige_encrypt(key, iv, empty)?
+    assert ct.len() == 0
+    let pt = ige_decrypt(key, iv, ct)?
+    assert pt.len() == 0
+}
+
+// NIST SP 800-38A F.5.5 CTR-AES256.Encrypt
+test "aes ctr nist sp800-38a vector and arbitrary chunk splits" {
+    let key = aes_hx("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")?
+    let iv = aes_hx("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")?
+    let pt = aes_hx(
+        "6bc1bee22e409f96e93d7e117393172a"
+        // block 2
+    )?
+    let pt2 = aes_hx("ae2d8a571e03ac9c9eb76fac45af8e51")?
+    let pt3 = aes_hx("30c81c46a35ce411e5fbc1191a0a52ef")?
+    let pt4 = aes_hx("f69f2445df4f9b17ad2b417be66c3710")?
+    let full_pt: Vec<u8> = []
+    full_pt.push_bytes(pt)
+    full_pt.push_bytes(pt2)
+    full_pt.push_bytes(pt3)
+    full_pt.push_bytes(pt4)
+
+    let want_ct = "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c52b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6"
+
+    let c1 = Ctr.new(key, iv)?
+    let ct1 = c1.process(full_pt)
+    assert std.enc.hex_str(ct1) == want_ct
+
+    // Feed in awkward chunk sizes: 1, 3, 13, 16, 5, 26 (= 64 bytes)
+    let c2 = Ctr.new(key, iv)?
+    let buf = full_pt.clone()
+    let splits: [u64; 6] = [1, 3, 13, 16, 5, 26]
+    let pos: u64 = 0
+    for sz in splits {
+        let s = Vec.slice_mut<u8>(mut buf, pos, pos + sz)
+        c2.apply(mut s)
+        pos += sz
+    }
+    assert std.enc.hex_str(buf) == want_ct
+
+    // Decrypting with fresh CTR in 7-byte chunks restores plaintext
+    let c3 = Ctr.new(key, iv)?
+    let dpos: u64 = 0
+    while dpos < buf.len() {
+        let end = if dpos + 7 < buf.len() { dpos + 7 } else { buf.len() }
+        let s = Vec.slice_mut<u8>(mut buf, dpos, end)
+        c3.apply(mut s)
+        dpos = end
+    }
+    assert buf == full_pt
+}
+
+test "aes ctr 128-bit counter carry wraparound" {
+    let key: Vec<u8> = Vec.filled(32, 0x01u8)
+    let iv = aes_hx("ffffffffffffffffffffffffffffffff")?
+    let c = Ctr.new(key, iv)?
+    let zeros: Vec<u8> = Vec.filled(32, 0u8)
+    let ks = c.process(zeros)
+    // First block encrypts all-0xff, second block encrypts all-0x00
+    let k = Aes.new(key)?
+    let b0: [u8; 16] = [0xffu8; 16]
+    let b1: [u8; 16] = [0x00u8; 16]
+    k.encrypt_block(mut b0)
+    k.encrypt_block(mut b1)
+    assert ks.view_of()[0..16] == b0
+    assert ks.view_of()[16..32] == b1
+}
+
+test "aes rejects invalid key, iv, block, and unaligned lengths" {
+    let bad_key: Vec<u8> = Vec.filled(16, 0u8)
+    let r_key = try { let _ = Aes.new(bad_key)?; false } catch { AesError.InvalidKeyLength { got } => got == 16, _ => false }
+    assert r_key
+
+    let key: Vec<u8> = Vec.filled(32, 0u8)
+    let bad_ige_iv: Vec<u8> = Vec.filled(16, 0u8)
+    let ok_data: Vec<u8> = Vec.filled(16, 0u8)
+    let r_ige_iv = try { let _ = ige_encrypt(key, bad_ige_iv, ok_data)?; false } catch { AesError.InvalidIvLength { got, expected } => got == 16 && expected == 32, _ => false }
+    assert r_ige_iv
+
+    let ok_ige_iv: Vec<u8> = Vec.filled(32, 0u8)
+    let bad_data: Vec<u8> = Vec.filled(15, 0u8)
+    let r_unaligned = try { let _ = ige_decrypt(key, ok_ige_iv, bad_data)?; false } catch { AesError.UnalignedLength { got } => got == 15, _ => false }
+    assert r_unaligned
+
+    let bad_ctr_iv: Vec<u8> = Vec.filled(32, 0u8)
+    let r_ctr_iv = try { let _ = Ctr.new(key, bad_ctr_iv)?; false } catch { AesError.InvalidIvLength { got, expected } => got == 32 && expected == 16, _ => false }
+    assert r_ctr_iv
+
+    let k = Aes.new(key)?
+    let bad_blk: Vec<u8> = Vec.filled(12, 0u8)
+    let r_blk = try { k.encrypt_slice(mut bad_blk)?; false } catch { AesError.InvalidBlockLength { got } => got == 12, _ => false }
+    assert r_blk
+}
