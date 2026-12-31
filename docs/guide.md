@@ -125,6 +125,23 @@ test "notes are kept, and only the owner gets a pong" {
 }
 ```
 
+`Bot.World` goes further: a small simulated Telegram that keeps the messages of every chat and refuses what Telegram would refuse, such as an edit that changes nothing.
+
+```blood
+test "the bot answers the owner in the simulated Telegram" {
+    provide { bloodgram.Bot.World("my_bot"), bloodgram.Storage.Memory, std.sys.Stdio.Null, bloodgram.Hooks.None, Parts(7) } {
+        let d = bloodgram.Dispatcher.new("my_bot", bloodgram.DispatchOptions {})?
+        let owner = bloodgram.Actor { id: 7 }
+        assert d.feed(bloodgram.World.says(owner, "/ping"))
+        let seen = bloodgram.World.messages(7)
+        assert seen.len() == 2
+        assert seen[1].text == .Some("pong")
+    }
+}
+```
+
+`World.presses(ada, "Yes")` presses the newest button with that label, `World.joins` and `World.leaves` change a group, and after `World.blocks(ada)` the bot cannot write to them. What the world does not simulate, a test answers with `MockBot.on`.
+
 ## When a handler fails
 
 The bot goes on. The failure goes to `Hooks.failed`, which prints it unless you provide a `Hooks` layer of your own. `Hooks.before` sees every update first and can drop it.

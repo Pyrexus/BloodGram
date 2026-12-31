@@ -709,7 +709,7 @@ All constructors and functions are generated, so status is tracked per group. `t
 | Webhook server, secret token, IP allow-list | `webhook/` | 3 | tested |
 | Utilities: `auth_widget`, `backoff`, `callback_answer`, `chat_action`, `chat_member`, `class_attrs_resolver`, `deep_linking`, `formatting`, `keyboard`, `link`, `magic_filter`, `markdown`, `media_group`, `mixins`, `payload`, `serialization`, `text_decorations`, `token`, `warnings`, `web_app`, `web_app_signature` | `utils/` | 3 | tested |
 | i18n | `utils/i18n/` | 3 | tested |
-| Test toolkit (mock bot and update feeder): `actors`, `blueprint`, `calls`, `defaults`, `environment`, `errors`, `flood`, `markup`, `modeling`, `mounting`, `overrides`, `plugin`, `rejections`, `rich`, `routing`, `session`, `synthesis`, `waiting`, `world` | `test/` | 3 | wip |
+| Test toolkit (mock bot and update feeder): `actors`, `blueprint`, `calls`, `defaults`, `environment`, `errors`, `flood`, `markup`, `modeling`, `mounting`, `overrides`, `plugin`, `rejections`, `rich`, `routing`, `session`, `synthesis`, `waiting`, `world` | `test/` | 3 | tested |
 
 Differences from aiogram, on purpose:
 
@@ -718,7 +718,7 @@ Differences from aiogram, on purpose:
 - Routers are lists of routes; `guard` adds a shared filter to a list.
 - Several bots in one process each run in their own `provide`, as in `examples/src/many.blood`.
 - FSM storage: memory and files are in the core; SQLite, Redis and PostgreSQL are the packages in `storage/`. `Storage.check` tests a storage of your own.
-- The test toolkit is `Bot.Mock`, `Dispatcher.feed` and `Actor`, a pretend user whose deeds become updates. aiogram's simulated Telegram world has no counterpart yet.
+- The test toolkit is `Bot.Mock` (a script), `Bot.World` (a simulated Telegram with chats, messages, members and files), `Dispatcher.feed` and `Actor`, a pretend user. The world does not simulate payments, polls, albums and inline messages: script those with `MockBot.on`.
 
 ## Kurigram 2.2.28 features
 
@@ -751,24 +751,24 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `add_profile_audio` | written |
-| `get_account_ttl` | written |
-| `get_global_privacy_settings` | written |
-| `get_privacy` | written |
-| `remove_profile_audio` | written |
-| `set_account_ttl` | written |
-| `set_global_privacy_settings` | written |
-| `set_inactive_session_ttl` | written |
-| `set_privacy` | written |
-| `set_profile_audio_position` | written |
+| `add_profile_audio` | tested |
+| `get_account_ttl` | tested |
+| `get_global_privacy_settings` | tested |
+| `get_privacy` | tested |
+| `remove_profile_audio` | tested |
+| `set_account_ttl` | tested |
+| `set_global_privacy_settings` | tested |
+| `set_inactive_session_ttl` | tested |
+| `set_privacy` | tested |
+| `set_profile_audio_position` | tested |
 
 #### advanced (5)
 
 | Method | Status |
 |---|---|
-| `get_app_config` | written |
+| `get_app_config` | tested |
 | `invoke` | tested |
-| `recover_gaps` | written |
+| `recover_gaps` | tested: `UpdateState.fill_gap` |
 | `resolve_peer` | tested |
 | `save_file` | tested |
 
@@ -776,528 +776,528 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `accept_terms_of_service` | written |
-| `change_phone_number` | written |
+| `accept_terms_of_service` | tested |
+| `change_phone_number` | tested |
 | `check_password` | tested |
 | `connect` | tested: `bloodgram.mtproto.start_network`, connections open with the first query |
 | `disconnect` | tested: `Network.close` |
-| `get_active_sessions` | written |
-| `get_password_hint` | written |
+| `get_active_sessions` | tested |
+| `get_password_hint` | tested |
 | `initialize` | tested: `start_client` |
-| `log_out` | written |
-| `recover_password` | written |
-| `resend_phone_number_code` | written |
-| `reset_session` | written |
-| `reset_sessions` | written |
+| `log_out` | tested |
+| `recover_password` | tested |
+| `resend_phone_number_code` | tested: `SentCode.resend` |
+| `reset_session` | tested |
+| `reset_sessions` | tested |
 | `send_phone_number_code` | tested |
-| `send_recovery_code` | written |
+| `send_recovery_code` | tested |
 | `sign_in` | tested |
-| `sign_in_bot` | written |
-| `sign_up` | written |
+| `sign_in_bot` | tested |
+| `sign_up` | tested: `SentCode.sign_up` |
 | `terminate` | tested: `stop_client` |
 
 #### bots (49)
 
 | Method | Status |
 |---|---|
-| `answer_callback_query` | written |
-| `answer_chat_join_request_query` | written |
-| `answer_guest_query` | written |
-| `answer_inline_query` | written |
+| `answer_callback_query` | tested |
+| `answer_chat_join_request_query` | tested |
+| `answer_guest_query` | tested |
+| `answer_inline_query` | tested |
 | `answer_pre_checkout_query` | tested |
-| `answer_shipping_query` | written |
-| `answer_web_app_query` | written |
-| `answer_widget_query` | written |
-| `check_bot_username` | written |
-| `create_bot` | written |
-| `create_invoice_link` | written |
-| `delete_bot_commands` | written |
-| `delete_ephemeral_message` | written |
-| `edit_bot_profile_widget_chat_data` | written |
-| `edit_bot_profile_widget_data` | written |
-| `edit_ephemeral_message_caption` | written |
-| `edit_ephemeral_message_media` | written |
-| `edit_ephemeral_message_reply_markup` | written |
-| `edit_ephemeral_message_text` | written |
-| `edit_user_star_subscription` | written |
-| `get_bot_commands` | written |
-| `get_bot_default_privileges` | written |
-| `get_bot_info_description` | written |
-| `get_bot_info_short_description` | written |
-| `get_bot_name` | written |
-| `get_bot_profile_widget_public_data` | written |
-| `get_bot_profile_widget_query_answer` | written |
-| `get_chat_menu_button` | written |
-| `get_game_high_scores` | written |
-| `get_inline_bot_results` | written |
-| `get_managed_bot_access_settings` | written |
+| `answer_shipping_query` | tested |
+| `answer_web_app_query` | tested |
+| `answer_widget_query` | tested |
+| `check_bot_username` | tested |
+| `create_bot` | tested |
+| `create_invoice_link` | tested |
+| `delete_bot_commands` | tested |
+| `delete_ephemeral_message` | tested |
+| `edit_bot_profile_widget_chat_data` | tested |
+| `edit_bot_profile_widget_data` | tested |
+| `edit_ephemeral_message_caption` | tested |
+| `edit_ephemeral_message_media` | tested |
+| `edit_ephemeral_message_reply_markup` | tested |
+| `edit_ephemeral_message_text` | tested |
+| `edit_user_star_subscription` | tested |
+| `get_bot_commands` | tested |
+| `get_bot_default_privileges` | tested |
+| `get_bot_info_description` | tested |
+| `get_bot_info_short_description` | tested |
+| `get_bot_name` | tested |
+| `get_bot_profile_widget_public_data` | tested |
+| `get_bot_profile_widget_query_answer` | tested |
+| `get_chat_menu_button` | tested |
+| `get_game_high_scores` | tested |
+| `get_inline_bot_results` | tested |
+| `get_managed_bot_access_settings` | tested |
 | `get_managed_bot_token` | tested |
-| `get_owned_bots` | written |
-| `refund_star_payment` | written |
+| `get_owned_bots` | tested |
+| `refund_star_payment` | tested |
 | `replace_managed_bot_token` | tested |
-| `request_callback_answer` | written |
-| `send_chat_join_request_web_app` | written |
-| `send_game` | written |
-| `send_inline_bot_result` | written |
-| `send_invoice` | written |
-| `set_bot_commands` | written |
-| `set_bot_default_privileges` | written |
-| `set_bot_info_description` | written |
-| `set_bot_info_short_description` | written |
-| `set_bot_name` | written |
-| `set_chat_menu_button` | written |
-| `set_game_score` | written |
-| `set_managed_bot_access_settings` | written |
-| `set_my_settings` | written |
+| `request_callback_answer` | tested |
+| `send_chat_join_request_web_app` | tested |
+| `send_game` | tested |
+| `send_inline_bot_result` | tested |
+| `send_invoice` | tested |
+| `set_bot_commands` | tested |
+| `set_bot_default_privileges` | tested |
+| `set_bot_info_description` | tested |
+| `set_bot_info_short_description` | tested |
+| `set_bot_name` | tested |
+| `set_chat_menu_button` | tested |
+| `set_game_score` | tested |
+| `set_managed_bot_access_settings` | tested |
+| `set_my_settings` | tested |
 
 #### business (5)
 
 | Method | Status |
 |---|---|
 | `delete_business_messages` | tested |
-| `get_business_account_gifts` | written |
-| `get_business_account_star_balance` | written |
-| `get_business_connection` | written |
-| `transfer_business_account_stars` | written |
+| `get_business_account_gifts` | tested |
+| `get_business_account_star_balance` | tested |
+| `get_business_connection` | tested |
+| `transfer_business_account_stars` | tested |
 
 #### chats (87)
 
 | Method | Status |
 |---|---|
-| `add_chat_members` | written |
-| `archive_chats` | written |
+| `add_chat_members` | tested |
+| `archive_chats` | tested |
 | `ban_chat_member` | tested |
-| `close_forum_topic` | written |
-| `create_channel` | written |
+| `close_forum_topic` | tested |
+| `create_channel` | tested |
 | `create_folder` | tested |
-| `create_folder_invite_link` | written |
-| `create_forum_topic` | written |
-| `create_group` | written |
-| `create_supergroup` | written |
-| `delete_all_message_reactions` | written |
-| `delete_channel` | written |
-| `delete_chat_photo` | written |
-| `delete_folder` | written |
+| `create_folder_invite_link` | tested |
+| `create_forum_topic` | tested |
+| `create_group` | tested |
+| `create_supergroup` | tested |
+| `delete_all_message_reactions` | tested |
+| `delete_channel` | tested |
+| `delete_chat_photo` | tested |
+| `delete_folder` | tested |
 | `delete_folder_invite_link` | tested |
 | `delete_forum_topic` | tested |
-| `delete_message_reaction` | written |
-| `delete_supergroup` | written |
-| `delete_user_history` | written |
-| `edit_folder` | written |
-| `edit_folder_invite_link` | written |
-| `edit_forum_topic` | written |
-| `get_chat` | written |
-| `get_chat_event_log` | written |
+| `delete_message_reaction` | tested |
+| `delete_supergroup` | tested |
+| `delete_user_history` | tested |
+| `edit_folder` | tested |
+| `edit_folder_invite_link` | tested |
+| `edit_forum_topic` | tested |
+| `get_chat` | tested |
+| `get_chat_event_log` | tested |
 | `get_chat_member` | tested |
-| `get_chat_members` | written |
-| `get_chat_members_count` | written |
-| `get_chat_online_count` | written |
-| `get_chat_settings` | written |
-| `get_chat_share_theme_backdrops` | written |
+| `get_chat_members` | tested |
+| `get_chat_members_count` | tested |
+| `get_chat_online_count` | tested |
+| `get_chat_settings` | tested |
+| `get_chat_share_theme_backdrops` | tested |
 | `get_chats_for_folder_invite_link` | tested |
-| `get_dialogs` | written |
-| `get_dialogs_count` | written |
-| `get_direct_messages_topics` | written |
-| `get_direct_messages_topics_by_id` | written |
-| `get_folder_invite_links` | written |
-| `get_folders` | written |
-| `get_forum_topics` | written |
-| `get_forum_topics_by_id` | written |
-| `get_personal_channels` | written |
-| `get_send_as_chats` | written |
-| `get_similar_channels` | written |
-| `get_suitable_discussion_chats` | written |
-| `get_top_chats` | written |
-| `hide_general_forum_topic` | written |
+| `get_dialogs` | tested |
+| `get_dialogs_count` | tested |
+| `get_direct_messages_topics` | tested |
+| `get_direct_messages_topics_by_id` | tested |
+| `get_folder_invite_links` | tested |
+| `get_folders` | tested |
+| `get_forum_topics` | tested |
+| `get_forum_topics_by_id` | tested |
+| `get_personal_channels` | tested |
+| `get_send_as_chats` | tested |
+| `get_similar_channels` | tested |
+| `get_suitable_discussion_chats` | tested |
+| `get_top_chats` | tested |
+| `hide_general_forum_topic` | tested |
 | `join_chat` | tested |
-| `join_folder` | written |
-| `leave_chat` | written |
-| `leave_folder` | written |
-| `mark_chat_unread` | written |
-| `pin_chat_message` | written |
-| `pin_forum_topic` | written |
-| `process_chat_has_protected_content_disable_request` | written |
-| `promote_chat_member` | written |
-| `reopen_forum_topic` | written |
+| `join_folder` | tested |
+| `leave_chat` | tested |
+| `leave_folder` | tested |
+| `mark_chat_unread` | tested |
+| `pin_chat_message` | tested |
+| `pin_forum_topic` | tested |
+| `process_chat_has_protected_content_disable_request` | tested |
+| `promote_chat_member` | tested |
+| `reopen_forum_topic` | tested |
 | `reorder_active_usernames` | tested |
-| `reorder_folders` | written |
-| `restrict_chat_member` | written |
-| `set_administrator_title` | written |
-| `set_chat_accent_color` | written |
-| `set_chat_description` | written |
-| `set_chat_direct_messages_group` | written |
-| `set_chat_discussion_group` | written |
-| `set_chat_member_tag` | written |
-| `set_chat_permissions` | written |
-| `set_chat_photo` | written |
-| `set_chat_profile_accent_color` | written |
-| `set_chat_protected_content` | written |
+| `reorder_folders` | tested |
+| `restrict_chat_member` | tested |
+| `set_administrator_title` | tested |
+| `set_chat_accent_color` | tested |
+| `set_chat_description` | tested |
+| `set_chat_direct_messages_group` | tested |
+| `set_chat_discussion_group` | tested |
+| `set_chat_member_tag` | tested |
+| `set_chat_permissions` | tested |
+| `set_chat_photo` | tested |
+| `set_chat_profile_accent_color` | tested |
+| `set_chat_protected_content` | tested |
 | `set_chat_title` | tested |
-| `set_chat_ttl` | written |
-| `set_chat_username` | written |
-| `set_main_profile_tab` | written |
-| `set_send_as_chat` | written |
-| `set_slow_mode` | written |
-| `set_upgraded_gift_colors` | written |
-| `toggle_folder_tags` | written |
-| `toggle_forum_topics` | written |
-| `toggle_join_to_send` | written |
-| `transfer_chat_ownership` | written |
-| `unarchive_chats` | written |
-| `unban_chat_member` | written |
-| `unhide_general_forum_topic` | written |
-| `unpin_all_chat_messages` | written |
-| `unpin_all_forum_topic_messages` | written |
-| `unpin_chat_message` | written |
-| `unpin_forum_topic` | written |
-| `update_chat_notifications` | written |
+| `set_chat_ttl` | tested |
+| `set_chat_username` | tested |
+| `set_main_profile_tab` | tested |
+| `set_send_as_chat` | tested |
+| `set_slow_mode` | tested |
+| `set_upgraded_gift_colors` | tested |
+| `toggle_folder_tags` | tested |
+| `toggle_forum_topics` | tested |
+| `toggle_join_to_send` | tested |
+| `transfer_chat_ownership` | tested |
+| `unarchive_chats` | tested |
+| `unban_chat_member` | tested |
+| `unhide_general_forum_topic` | tested |
+| `unpin_all_chat_messages` | tested |
+| `unpin_all_forum_topic_messages` | tested |
+| `unpin_chat_message` | tested |
+| `unpin_forum_topic` | tested |
+| `update_chat_notifications` | tested |
 
 #### contacts (8)
 
 | Method | Status |
 |---|---|
-| `add_contact` | written |
-| `delete_contacts` | written |
-| `get_blocked_message_senders` | written |
+| `add_contact` | tested |
+| `delete_contacts` | tested |
+| `get_blocked_message_senders` | tested |
 | `get_contacts` | tested |
-| `get_contacts_count` | written |
-| `import_contacts` | written |
-| `search_contacts` | written |
-| `set_contact_note` | written |
+| `get_contacts_count` | tested |
+| `import_contacts` | tested |
+| `search_contacts` | tested |
+| `set_contact_note` | tested |
 
 #### decorators (34)
 
 | Method | Status |
 |---|---|
 | `handler_type` | skip: a helper for Python decorators; routes are data here |
-| `on_business_connection` | written: `ClientRoute.on(.BusinessConnection, ..)` |
-| `on_business_message` | written: `ClientRoute.on(.BusinessMessage, ..)` |
-| `on_callback_query` | written: `ClientRoute.on(.CallbackQuery, ..)` |
-| `on_chat_boost` | written: `ClientRoute.on(.ChatBoost, ..)` |
-| `on_chat_join_request` | written: `ClientRoute.on(.ChatJoinRequest, ..)` |
-| `on_chat_member_updated` | written: `ClientRoute.on(.ChatMember, ..)` |
-| `on_chosen_inline_result` | written: `ClientRoute.on(.ChosenInlineResult, ..)` |
+| `on_business_connection` | tested: `ClientRoute.on(.BusinessConnection, ..)` |
+| `on_business_message` | tested: `ClientRoute.on(.BusinessMessage, ..)` |
+| `on_callback_query` | tested: `ClientRoute.on(.CallbackQuery, ..)` |
+| `on_chat_boost` | tested: `ClientRoute.on(.ChatBoost, ..)` |
+| `on_chat_join_request` | tested: `ClientRoute.on(.ChatJoinRequest, ..)` |
+| `on_chat_member_updated` | tested: `ClientRoute.on(.ChatMember, ..)` |
+| `on_chosen_inline_result` | tested: `ClientRoute.on(.ChosenInlineResult, ..)` |
 | `on_connect` | tested: `ClientHooks.connected` |
-| `on_deleted_business_messages` | written: `ClientRoute.on(.DeletedBusinessMessages, ..)` |
-| `on_deleted_messages` | written: `ClientRoute.on(.DeletedMessages, ..)` |
+| `on_deleted_business_messages` | tested: `ClientRoute.on(.DeletedBusinessMessages, ..)` |
+| `on_deleted_messages` | tested: `ClientRoute.on(.DeletedMessages, ..)` |
 | `on_disconnect` | tested: the connections report it; `ClientHooks.disconnected` passes it on |
-| `on_edited_business_message` | written: `ClientRoute.on(.EditedBusinessMessage, ..)` |
-| `on_edited_message` | written: `ClientRoute.on(.EditedMessage, ..)` |
-| `on_error` | written: `ClientHooks.failed` |
-| `on_guest_message` | written: `ClientRoute.on(.GuestMessage, ..)` |
-| `on_inline_query` | written: `ClientRoute.on(.InlineQuery, ..)` |
-| `on_managed_bot` | written: `ClientRoute.on(.ManagedBot, ..)` |
-| `on_message` | written: `ClientRoute.on(.Message, ..)` |
-| `on_message_reaction` | written: `ClientRoute.on(.MessageReaction, ..)` |
-| `on_message_reaction_count` | written: `ClientRoute.on(.MessageReactionCount, ..)` |
-| `on_poll` | written: `ClientRoute.on(.Poll, ..)` |
-| `on_pre_checkout_query` | written: `ClientRoute.on(.PreCheckoutQuery, ..)` |
-| `on_purchased_paid_media` | written: `ClientRoute.on(.PurchasedPaidMedia, ..)` |
-| `on_raw_update` | written: `ClientRoute.any` |
-| `on_shared_widget_query` | written: `ClientRoute.on(.SharedWidgetQuery, ..)` |
-| `on_shipping_query` | written: `ClientRoute.on(.ShippingQuery, ..)` |
+| `on_edited_business_message` | tested: `ClientRoute.on(.EditedBusinessMessage, ..)` |
+| `on_edited_message` | tested: `ClientRoute.on(.EditedMessage, ..)` |
+| `on_error` | tested: `ClientHooks.failed` |
+| `on_guest_message` | tested: `ClientRoute.on(.GuestMessage, ..)` |
+| `on_inline_query` | tested: `ClientRoute.on(.InlineQuery, ..)` |
+| `on_managed_bot` | tested: `ClientRoute.on(.ManagedBot, ..)` |
+| `on_message` | tested: `ClientRoute.on(.Message, ..)` |
+| `on_message_reaction` | tested: `ClientRoute.on(.MessageReaction, ..)` |
+| `on_message_reaction_count` | tested: `ClientRoute.on(.MessageReactionCount, ..)` |
+| `on_poll` | tested: `ClientRoute.on(.Poll, ..)` |
+| `on_pre_checkout_query` | tested: `ClientRoute.on(.PreCheckoutQuery, ..)` |
+| `on_purchased_paid_media` | tested: `ClientRoute.on(.PurchasedPaidMedia, ..)` |
+| `on_raw_update` | tested: `ClientRoute.any` |
+| `on_shared_widget_query` | tested: `ClientRoute.on(.SharedWidgetQuery, ..)` |
+| `on_shipping_query` | tested: `ClientRoute.on(.ShippingQuery, ..)` |
 | `on_start` | tested: `ClientHooks.started` |
 | `on_stop` | tested: `ClientHooks.stopping` |
-| `on_stopped_message_generation` | written: `ClientRoute.on(.StoppedMessageGeneration, ..)` |
-| `on_story` | written: `ClientRoute.on(.Story, ..)` |
-| `on_user_status` | written: `ClientRoute.on(.UserStatus, ..)` |
-| `on_widget_query` | written: `ClientRoute.on(.WidgetQuery, ..)` |
+| `on_stopped_message_generation` | tested: `ClientRoute.on(.StoppedMessageGeneration, ..)` |
+| `on_story` | tested: `ClientRoute.on(.Story, ..)` |
+| `on_user_status` | tested: `ClientRoute.on(.UserStatus, ..)` |
+| `on_widget_query` | tested: `ClientRoute.on(.WidgetQuery, ..)` |
 | `unbound_arguments` | skip: a helper for Python decorators; routes are data here |
 
 #### folders (1)
 
 | Method | Status |
 |---|---|
-| `check_chat_folder_invite_link` | written |
+| `check_chat_folder_invite_link` | tested |
 
 #### invite_links (17)
 
 | Method | Status |
 |---|---|
-| `approve_all_chat_join_requests` | written |
-| `approve_chat_join_request` | written |
-| `create_chat_invite_link` | written |
-| `decline_all_chat_join_requests` | written |
-| `decline_chat_join_request` | written |
-| `delete_chat_admin_invite_links` | written |
-| `delete_chat_invite_link` | written |
-| `edit_chat_invite_link` | written |
-| `export_chat_invite_link` | written |
-| `get_chat_admin_invite_links` | written |
-| `get_chat_admin_invite_links_count` | written |
-| `get_chat_admins_with_invite_links` | written |
-| `get_chat_invite_link` | written |
-| `get_chat_invite_link_joiners` | written |
-| `get_chat_invite_link_joiners_count` | written |
-| `get_chat_join_requests` | written |
-| `revoke_chat_invite_link` | written |
+| `approve_all_chat_join_requests` | tested |
+| `approve_chat_join_request` | tested |
+| `create_chat_invite_link` | tested |
+| `decline_all_chat_join_requests` | tested |
+| `decline_chat_join_request` | tested |
+| `delete_chat_admin_invite_links` | tested |
+| `delete_chat_invite_link` | tested |
+| `edit_chat_invite_link` | tested |
+| `export_chat_invite_link` | tested |
+| `get_chat_admin_invite_links` | tested |
+| `get_chat_admin_invite_links_count` | tested |
+| `get_chat_admins_with_invite_links` | tested |
+| `get_chat_invite_link` | tested |
+| `get_chat_invite_link_joiners` | tested |
+| `get_chat_invite_link_joiners_count` | tested |
+| `get_chat_join_requests` | tested |
+| `revoke_chat_invite_link` | tested |
 
 #### messages (91)
 
 | Method | Status |
 |---|---|
-| `add_checklist_tasks` | written |
-| `add_poll_option` | written |
-| `add_to_gifs` | written |
-| `approve_suggested_post` | written |
-| `compose_text_with_ai` | written |
-| `copy_media_group` | written |
-| `copy_message` | written |
-| `decline_suggested_post` | written |
-| `delete_chat_history` | written |
+| `add_checklist_tasks` | tested |
+| `add_poll_option` | tested |
+| `add_to_gifs` | tested |
+| `approve_suggested_post` | tested |
+| `compose_text_with_ai` | tested |
+| `copy_media_group` | tested |
+| `copy_message` | tested |
+| `decline_suggested_post` | tested |
+| `delete_chat_history` | tested |
 | `delete_direct_messages_chat_topic_history` | tested |
-| `delete_messages` | written |
+| `delete_messages` | tested |
 | `delete_poll_option` | tested |
 | `download_media` | tested |
-| `edit_inline_caption` | written |
-| `edit_inline_media` | written |
+| `edit_inline_caption` | tested |
+| `edit_inline_media` | tested |
 | `edit_inline_reply_markup` | tested |
-| `edit_inline_text` | written |
-| `edit_message_caption` | written |
-| `edit_message_checklist` | written |
-| `edit_message_media` | written |
-| `edit_message_reply_markup` | written |
-| `edit_message_text` | written |
-| `edit_message_widget_data` | written |
-| `edit_shared_widget_data` | written |
-| `fix_text_with_ai` | written |
-| `forward_media_group` | written |
-| `forward_messages` | written |
-| `get_available_effects` | written |
+| `edit_inline_text` | tested |
+| `edit_message_caption` | tested |
+| `edit_message_checklist` | tested |
+| `edit_message_media` | tested |
+| `edit_message_reply_markup` | tested |
+| `edit_message_text` | tested |
+| `edit_message_widget_data` | tested |
+| `edit_shared_widget_data` | tested |
+| `fix_text_with_ai` | tested |
+| `forward_media_group` | tested |
+| `forward_messages` | tested |
+| `get_available_effects` | tested |
 | `get_chat_history` | tested |
-| `get_chat_history_count` | written |
-| `get_direct_messages_chat_topic_history` | written |
-| `get_discussion_message` | written |
-| `get_discussion_replies` | written |
-| `get_discussion_replies_count` | written |
-| `get_main_web_app` | written |
+| `get_chat_history_count` | tested |
+| `get_direct_messages_chat_topic_history` | tested |
+| `get_discussion_message` | tested |
+| `get_discussion_replies` | tested |
+| `get_discussion_replies_count` | tested |
+| `get_main_web_app` | tested |
 | `get_media_group` | tested |
-| `get_messages` | written |
-| `get_scheduled_messages` | written |
-| `get_user_personal_chat_messages` | written |
-| `get_web_app_link_url` | written |
-| `get_web_app_url` | written |
-| `mark_checklist_tasks_as_done` | written |
-| `open_web_app` | written |
-| `read_chat_history` | written |
-| `read_mentions` | written |
-| `read_reactions` | written |
-| `retract_vote` | written |
-| `search_global` | written |
-| `search_global_count` | written |
-| `search_messages` | written |
-| `search_messages_count` | written |
-| `search_posts` | written |
-| `search_posts_count` | written |
-| `send_animation` | written |
-| `send_audio` | written |
-| `send_cached_media` | written |
-| `send_chat_action` | written |
-| `send_checklist` | written |
-| `send_contact` | written |
-| `send_dice` | written |
-| `send_document` | written |
-| `send_live_photo` | written |
-| `send_location` | written |
-| `send_media_group` | written |
+| `get_messages` | tested |
+| `get_scheduled_messages` | tested |
+| `get_user_personal_chat_messages` | tested |
+| `get_web_app_link_url` | tested |
+| `get_web_app_url` | tested |
+| `mark_checklist_tasks_as_done` | tested |
+| `open_web_app` | tested |
+| `read_chat_history` | tested |
+| `read_mentions` | tested |
+| `read_reactions` | tested |
+| `retract_vote` | tested |
+| `search_global` | tested |
+| `search_global_count` | tested |
+| `search_messages` | tested |
+| `search_messages_count` | tested |
+| `search_posts` | tested |
+| `search_posts_count` | tested |
+| `send_animation` | tested |
+| `send_audio` | tested |
+| `send_cached_media` | tested |
+| `send_chat_action` | tested |
+| `send_checklist` | tested |
+| `send_contact` | tested |
+| `send_dice` | tested |
+| `send_document` | tested |
+| `send_live_photo` | tested |
+| `send_location` | tested |
+| `send_media_group` | tested |
 | `send_message` | tested |
-| `send_message_draft` | written |
-| `send_paid_media` | written |
-| `send_paid_reaction` | written |
-| `send_photo` | written |
-| `send_poll` | written |
-| `send_reaction` | written |
-| `send_rich_message` | written |
-| `send_rich_message_draft` | written |
-| `send_screenshot_notification` | written |
-| `send_shared_widget` | written |
-| `send_sticker` | written |
-| `send_venue` | written |
-| `send_video` | written |
-| `send_video_note` | written |
-| `send_voice` | written |
-| `send_web_page` | written |
-| `send_widget` | written |
-| `set_direct_messages_chat_topic_is_marked_as_unread` | written |
-| `start_bot` | written |
-| `stop_poll` | written |
+| `send_message_draft` | tested |
+| `send_paid_media` | tested |
+| `send_paid_reaction` | tested |
+| `send_photo` | tested |
+| `send_poll` | tested |
+| `send_reaction` | tested |
+| `send_rich_message` | tested |
+| `send_rich_message_draft` | tested |
+| `send_screenshot_notification` | tested |
+| `send_shared_widget` | tested |
+| `send_sticker` | tested |
+| `send_venue` | tested |
+| `send_video` | tested |
+| `send_video_note` | tested |
+| `send_voice` | tested |
+| `send_web_page` | tested |
+| `send_widget` | tested |
+| `set_direct_messages_chat_topic_is_marked_as_unread` | tested |
+| `start_bot` | tested |
+| `stop_poll` | tested |
 | `stream_media` | tested |
-| `summarize_message` | written |
-| `translate_message_text` | written |
-| `translate_text` | written |
-| `view_messages` | written |
+| `summarize_message` | tested |
+| `translate_message_text` | tested |
+| `translate_text` | tested |
+| `view_messages` | tested |
 | `vote_poll` | tested |
 
 #### newsfeed (11)
 
 | Method | Status |
 |---|---|
-| `click_newsfeed_sponsored_message` | written |
-| `get_newsfeed` | written |
-| `get_newsfeed_interest_categories` | written |
-| `get_newsfeed_sponsored_messages` | written |
-| `get_recommended_newsfeed` | written |
-| `read_newsfeed` | written |
-| `report_newsfeed_sponsored_message` | written |
-| `search_recommended_newsfeed` | written |
-| `set_newsfeed_interest_categories` | written |
-| `set_newsfeed_message_interest` | written |
-| `view_newsfeed_sponsored_message` | written |
+| `click_newsfeed_sponsored_message` | tested |
+| `get_newsfeed` | tested |
+| `get_newsfeed_interest_categories` | tested |
+| `get_newsfeed_sponsored_messages` | tested |
+| `get_recommended_newsfeed` | tested |
+| `read_newsfeed` | tested |
+| `report_newsfeed_sponsored_message` | tested |
+| `search_recommended_newsfeed` | tested |
+| `set_newsfeed_interest_categories` | tested |
+| `set_newsfeed_message_interest` | tested |
+| `view_newsfeed_sponsored_message` | tested |
 
 #### password (3)
 
 | Method | Status |
 |---|---|
-| `change_cloud_password` | written |
-| `enable_cloud_password` | written |
-| `remove_cloud_password` | written |
+| `change_cloud_password` | tested |
+| `enable_cloud_password` | tested |
+| `remove_cloud_password` | tested |
 
 #### payments (45)
 
 | Method | Status |
 |---|---|
-| `add_collection_gifts` | written |
-| `apply_gift_code` | written |
-| `buy_gift_upgrade` | written |
-| `check_gift_code` | written |
-| `convert_gift_to_stars` | written |
-| `craft_gift` | written |
-| `create_gift_collection` | written |
-| `delete_gift` | written |
-| `delete_gift_collection` | written |
-| `drop_gift_original_details` | written |
-| `edit_star_subscription` | written |
-| `get_available_gifts` | written |
-| `get_chat_gifts` | written |
-| `get_chat_gifts_count` | written |
-| `get_gift_auction_state` | written |
-| `get_gift_collections` | written |
-| `get_gift_upgrade_preview` | written |
-| `get_gift_upgrade_variants` | written |
-| `get_gifts_for_crafting` | written |
-| `get_payment_form` | written |
-| `get_stars_balance` | written |
-| `get_ton_balance` | written |
-| `get_upgraded_gift` | written |
-| `get_upgraded_gift_value_info` | written |
-| `gift_premium_with_stars` | written |
-| `hide_gift` | written |
-| `increase_gift_auction_bid` | written |
-| `place_gift_auction_bid` | written |
+| `add_collection_gifts` | tested |
+| `apply_gift_code` | tested |
+| `buy_gift_upgrade` | tested |
+| `check_gift_code` | tested |
+| `convert_gift_to_stars` | tested |
+| `craft_gift` | tested |
+| `create_gift_collection` | tested |
+| `delete_gift` | tested |
+| `delete_gift_collection` | tested |
+| `drop_gift_original_details` | tested |
+| `edit_star_subscription` | tested |
+| `get_available_gifts` | tested |
+| `get_chat_gifts` | tested |
+| `get_chat_gifts_count` | tested |
+| `get_gift_auction_state` | tested |
+| `get_gift_collections` | tested |
+| `get_gift_upgrade_preview` | tested |
+| `get_gift_upgrade_variants` | tested |
+| `get_gifts_for_crafting` | tested |
+| `get_payment_form` | tested |
+| `get_stars_balance` | tested |
+| `get_ton_balance` | tested |
+| `get_upgraded_gift` | tested |
+| `get_upgraded_gift_value_info` | tested |
+| `gift_premium_with_stars` | tested |
+| `hide_gift` | tested |
+| `increase_gift_auction_bid` | tested |
+| `place_gift_auction_bid` | tested |
 | `process_gift_purchase_offer` | tested |
-| `remove_collection_gifts` | written |
-| `reorder_collection_gifts` | written |
-| `reorder_gift_collections` | written |
-| `reuse_star_subscription` | written |
-| `search_gifts_for_resale` | written |
-| `send_gift` | written |
-| `send_gift_purchase_offer` | written |
-| `send_payment_form` | written |
-| `send_resold_gift` | written |
-| `set_gift_collection_name` | written |
-| `set_gift_resale_price` | written |
-| `set_pinned_gifts` | written |
-| `show_gift` | written |
-| `suggest_birthday` | written |
-| `transfer_gift` | written |
-| `upgrade_gift` | written |
+| `remove_collection_gifts` | tested |
+| `reorder_collection_gifts` | tested |
+| `reorder_gift_collections` | tested |
+| `reuse_star_subscription` | tested |
+| `search_gifts_for_resale` | tested |
+| `send_gift` | tested |
+| `send_gift_purchase_offer` | tested |
+| `send_payment_form` | tested: `Client.pay_with_stars`; a payment in real money needs a card and goes through the raw `payments.sendPaymentForm` |
+| `send_resold_gift` | tested |
+| `set_gift_collection_name` | tested |
+| `set_gift_resale_price` | tested |
+| `set_pinned_gifts` | tested |
+| `show_gift` | tested |
+| `suggest_birthday` | tested |
+| `transfer_gift` | tested |
+| `upgrade_gift` | tested |
 
 #### phone (1)
 
 | Method | Status |
 |---|---|
-| `get_call_members` | written |
+| `get_call_members` | tested |
 
 #### premium (3)
 
 | Method | Status |
 |---|---|
-| `apply_boost` | written |
-| `get_boosts` | written |
-| `get_boosts_status` | written |
+| `apply_boost` | tested |
+| `get_boosts` | tested |
+| `get_boosts_status` | tested |
 
 #### stickers (28)
 
 | Method | Status |
 |---|---|
-| `add_favorite_sticker` | written |
-| `add_recent_sticker` | written |
-| `add_sticker_to_set` | written |
-| `change_sticker_set` | written |
-| `clear_recent_stickers` | written |
-| `create_new_sticker_set` | written |
-| `delete_sticker_from_set` | written |
-| `delete_sticker_set` | written |
-| `get_custom_emoji_stickers` | written |
-| `get_favorite_stickers` | written |
-| `get_owned_sticker_sets` | written |
-| `get_recent_stickers` | written |
-| `get_sticker_set` | written |
-| `get_suggested_sticker_set_name` | written |
-| `remove_favorite_sticker` | written |
-| `remove_recent_sticker` | written |
-| `reorder_installed_sticker_sets` | written |
-| `replace_sticker_in_set` | written |
-| `search_sticker_sets` | written |
-| `search_stickers` | written |
-| `set_custom_emoji_sticker_set_thumbnail` | written |
-| `set_sticker_emoji_list` | written |
-| `set_sticker_keywords` | written |
-| `set_sticker_mask_position` | written |
-| `set_sticker_position_in_set` | written |
-| `set_sticker_set_thumbnail` | written |
-| `set_sticker_set_title` | written |
-| `upload_sticker_file` | written |
+| `add_favorite_sticker` | tested |
+| `add_recent_sticker` | tested |
+| `add_sticker_to_set` | tested |
+| `change_sticker_set` | tested |
+| `clear_recent_stickers` | tested |
+| `create_new_sticker_set` | tested |
+| `delete_sticker_from_set` | tested |
+| `delete_sticker_set` | tested |
+| `get_custom_emoji_stickers` | tested |
+| `get_favorite_stickers` | tested |
+| `get_owned_sticker_sets` | tested |
+| `get_recent_stickers` | tested |
+| `get_sticker_set` | tested |
+| `get_suggested_sticker_set_name` | tested |
+| `remove_favorite_sticker` | tested |
+| `remove_recent_sticker` | tested |
+| `reorder_installed_sticker_sets` | tested |
+| `replace_sticker_in_set` | tested |
+| `search_sticker_sets` | tested |
+| `search_stickers` | tested |
+| `set_custom_emoji_sticker_set_thumbnail` | tested |
+| `set_sticker_emoji_list` | tested |
+| `set_sticker_keywords` | tested |
+| `set_sticker_mask_position` | tested |
+| `set_sticker_position_in_set` | tested |
+| `set_sticker_set_thumbnail` | tested |
+| `set_sticker_set_title` | tested |
+| `upload_sticker_file` | tested |
 
 #### stories (21)
 
 | Method | Status |
 |---|---|
-| `can_post_stories` | written |
-| `copy_story` | written |
-| `delete_stories` | written |
-| `edit_story_caption` | written |
-| `edit_story_media` | written |
-| `edit_story_privacy` | written |
-| `enable_stealth_mode` | written |
-| `forward_story` | written |
-| `get_all_stories` | written |
-| `get_archived_stories` | written |
-| `get_chat_stories` | written |
-| `get_pinned_stories` | written |
-| `get_stories` | written |
-| `get_story_views` | written |
-| `hide_chat_stories` | written |
-| `pin_chat_stories` | written |
-| `read_chat_stories` | written |
-| `send_story` | written |
-| `show_chat_stories` | written |
-| `unpin_chat_stories` | written |
-| `view_stories` | written |
+| `can_post_stories` | tested |
+| `copy_story` | tested |
+| `delete_stories` | tested |
+| `edit_story_caption` | tested |
+| `edit_story_media` | tested |
+| `edit_story_privacy` | tested |
+| `enable_stealth_mode` | tested |
+| `forward_story` | tested |
+| `get_all_stories` | tested |
+| `get_archived_stories` | tested |
+| `get_chat_stories` | tested |
+| `get_pinned_stories` | tested |
+| `get_stories` | tested |
+| `get_story_views` | tested |
+| `hide_chat_stories` | tested |
+| `pin_chat_stories` | tested |
+| `read_chat_stories` | tested |
+| `send_story` | tested |
+| `show_chat_stories` | tested |
+| `unpin_chat_stories` | tested |
+| `view_stories` | tested |
 
 #### users (19)
 
 | Method | Status |
 |---|---|
-| `block_user` | written |
-| `check_username` | written |
-| `delete_profile_photos` | written |
-| `get_chat_audios` | written |
-| `get_chat_audios_count` | written |
-| `get_chat_photos` | written |
-| `get_chat_photos_count` | written |
-| `get_common_chats` | written |
-| `get_default_emoji_statuses` | written |
-| `get_me` | written |
-| `get_users` | written |
-| `set_emoji_status` | written |
-| `set_personal_channel` | written |
-| `set_profile_photo` | written |
-| `set_username` | written |
-| `unblock_user` | written |
-| `update_birthday` | written |
-| `update_profile` | written |
-| `update_status` | written |
+| `block_user` | tested |
+| `check_username` | tested |
+| `delete_profile_photos` | tested |
+| `get_chat_audios` | tested |
+| `get_chat_audios_count` | tested |
+| `get_chat_photos` | tested: `Client.get_user_photos`; for chats, `search_messages` with `.ChatPhotos` |
+| `get_chat_photos_count` | tested: `Client.get_user_photos_count` |
+| `get_common_chats` | tested |
+| `get_default_emoji_statuses` | tested |
+| `get_me` | tested |
+| `get_users` | tested |
+| `set_emoji_status` | tested |
+| `set_personal_channel` | tested |
+| `set_profile_photo` | tested |
+| `set_username` | tested |
+| `unblock_user` | tested |
+| `update_birthday` | tested |
+| `update_profile` | tested |
+| `update_status` | tested |
 
 #### utilities (10)
 
@@ -1306,7 +1306,7 @@ Differences from aiogram, on purpose:
 | `add_handler` | skip: routes are fixed when the program is built |
 | `compose` | written: `examples.accounts` runs several accounts in one process |
 | `export_session_string` | tested |
-| `idle` | written: `serve_client` runs until `ClientSwitch.stop`; `serve_client_with_signals` also until Ctrl+C |
+| `idle` | tested: `serve_client` runs until `ClientSwitch.stop`; `serve_client_with_signals` also until Ctrl+C, which was not tried in a real terminal |
 | `remove_handler` | skip: routes are fixed when the program is built |
 | `restart` | tested: `ClientSwitch.restart` |
 | `run` | tested: `serve_client`, over a scripted network |
@@ -1318,12 +1318,12 @@ Differences from aiogram, on purpose:
 
 | Method | Status |
 |---|---|
-| `create_user_wallet` | written |
-| `delete_ton_wallet` | written |
-| `get_address_ton_wallet` | written |
-| `get_ton_wallet_ownership_proof_challenge` | written |
-| `get_ton_wallet_stake_transaction` | written |
-| `get_ton_wallet_staking_info` | written |
-| `get_ton_wallet_unstake_transaction` | written |
-| `get_user_ton_wallet_addresses` | written |
-| `replace_ton_wallet` | written |
+| `create_user_wallet` | tested |
+| `delete_ton_wallet` | tested |
+| `get_address_ton_wallet` | tested |
+| `get_ton_wallet_ownership_proof_challenge` | tested |
+| `get_ton_wallet_stake_transaction` | tested |
+| `get_ton_wallet_staking_info` | tested |
+| `get_ton_wallet_unstake_transaction` | tested |
+| `get_user_ton_wallet_addresses` | tested |
+| `replace_ton_wallet` | tested |

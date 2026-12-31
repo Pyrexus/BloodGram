@@ -2,14 +2,14 @@
 
 A Telegram library for the [Blood](https://github.com/anomalyco/blood) language. Typed, with no hidden state, and tested against a mock Telegram.
 
-> **Status: in development, no release yet.** The Bot API side is built and passes its tests, but it has not been run against the real Telegram. The MTProto client side connects to Telegram's test servers and gets answers, but no account has logged in with it yet. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
+> **Status: in development, no release yet.** A bot has logged in to the real Telegram both ways, over the Bot API and over MTProto; no user account has yet. Everything else is tested against scripted answers. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
 
 | Part | State |
 |---|---|
 | Bot API 10.5: 194 methods, 426 types, uploads, downloads, typed errors | built |
 | Routes, filters, conversations, hooks, long polling, webhooks | built |
 | Formatting, keyboards, deep links, albums, Mini App and login checks, translations | built |
-| MTProto client: user accounts, updates, files | built, many methods not tested yet |
+| MTProto client: user accounts, updates, files | built |
 
 [docs/parity.md](docs/parity.md) lists every feature and its state.
 
@@ -54,7 +54,7 @@ BOT_TOKEN=... blood run examples.echo.main
 ## How it fits together
 
 - **Your bot is one layer** of the `App` service. `routes()` says which updates you want; `handle` gets each one with the name of its route.
-- **Services are swapped, not configured.** `Bot.Live` talks to Telegram and `Bot.Mock` answers from a script, so handlers are tested without a network; an `Actor` plays the user: `d.feed(Actor {}.writes("/start"))`. `Storage.Memory` and `Storage.File` keep conversations; the packages in [storage](storage) do so in SQLite, Redis and PostgreSQL.
+- **Services are swapped, not configured.** `Bot.Live` talks to Telegram and `Bot.Mock` answers from a script, so handlers are tested without a network. In `Bot.World`, a simulated Telegram, pretend users write and press buttons: `d.feed(World.says(ada, "/start"))`. `Storage.Memory` and `Storage.File` keep conversations; the packages in [storage](storage) do so in SQLite, Redis and PostgreSQL.
 - **Extra behaviour is a layer around the bot**: `Bot.Throttle` keeps to the message limits, `Bot.Retry` waits when Telegram asks for it, `Bot.Defaults` sets the parse mode and more.
 - **Updates of one conversation run in order**; different conversations run at the same time.
 
