@@ -1,0 +1,149 @@
+/// Contacts, users and the account's own profile.
+namespace bloodgram.client
+
+/// Adds a user to the contacts. `share_phone` lets them see the account's number.
+pub fn Client.add_contact(user: Who, first_name: str, last_name: str = "", phone: str = "", share_phone: bool = false) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.contacts_add_contact(bloodgram.tl.ContactsAddContact { add_phone_privacy_exception: share_phone, id: Client.input_user(user)?, first_name: first_name.clone(), last_name: last_name.clone(), phone: phone.clone() })?)
+}
+
+pub fn Client.delete_contacts(users: Vec<Who>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.contacts_delete_contacts(bloodgram.tl.ContactsDeleteContacts { id: input_users(users)? })?) }
+
+pub fn Client.get_contacts() -> Vec<bloodgram.tl.User> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let .Contacts { users, .. } = bloodgram.tl.Api.contacts_get_contacts(bloodgram.tl.ContactsGetContacts { hash: 0 })? else { return [] }
+    Client.learn(users, [])
+    users
+}
+
+pub fn Client.get_contacts_count() -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.get_contacts()?.len().to_i32() }
+
+/// Someone in a phone's address book.
+pub struct PhoneContact { pub phone: str, pub first_name: str, pub last_name: str = "" }
+
+/// Adds people by their phone numbers. The answer's `users` are those who have an account.
+pub fn Client.import_contacts(contacts: Vec<PhoneContact>) -> bloodgram.tl.ContactsImportedContacts needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let list: Vec<bloodgram.tl.InputContact> = []
+    for c in contacts { list.push(bloodgram.tl.InputContact { client_id: list.len().to_i64(), phone: c.phone.clone(), first_name: c.first_name.clone(), last_name: c.last_name.clone() }) }
+    let r = bloodgram.tl.Api.contacts_import_contacts(bloodgram.tl.ContactsImportContacts { contacts: list })?
+    Client.learn(r.users, [])
+    r
+}
+
+/// Looks for people and public chats by name.
+pub fn Client.search_contacts(text: str, limit: i32 = 20) -> bloodgram.tl.ContactsFound needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.contacts_search(bloodgram.tl.ContactsSearch { q: text.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// A note about a contact that only the account sees.
+pub fn Client.set_contact_note(user: Who, note: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.contacts_update_contact_note(bloodgram.tl.ContactsUpdateContactNote { id: Client.input_user(user)?, note: bloodgram.tl.TextWithEntities { text: note.clone(), entities: [] } })? }
+
+pub fn Client.block_user(user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.contacts_block(bloodgram.tl.ContactsBlock { id: Client.input_peer(user)? })? }
+
+pub fn Client.unblock_user(user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.contacts_unblock(bloodgram.tl.ContactsUnblock { id: Client.input_peer(user)? })? }
+
+pub fn Client.get_blocked_message_senders(offset: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.PeerBlocked> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    match bloodgram.tl.Api.contacts_get_blocked(bloodgram.tl.ContactsGetBlocked { offset, limit })? {
+        .Blocked { blocked, chats, users } => {
+            Client.learn(users, chats)
+            blocked
+        },
+        .Slice { blocked, chats, users, .. } => {
+            Client.learn(users, chats)
+            blocked
+        },
+    }
+}
+
+/// The account itself.
+pub fn Client.get_me() -> bloodgram.tl.User needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let found = Client.get_users([.Me])?
+    if found.is_empty() { fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no user" } }
+    found[0].clone()
+}
+
+pub fn Client.get_users(users: Vec<Who>) -> Vec<bloodgram.tl.User> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let found = bloodgram.tl.Api.users_get_users(bloodgram.tl.UsersGetUsers { id: input_users(users)? })?
+    Client.learn(found, [])
+    found
+}
+
+/// Whether the account could take this username.
+pub fn Client.check_username(username: str) -> bool needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.account_check_username(bloodgram.tl.AccountCheckUsername { username: clean_username(username) })? }
+
+/// Sets the account's username; `""` removes it.
+pub fn Client.set_username(username: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.learn([bloodgram.tl.Api.account_update_username(bloodgram.tl.AccountUpdateUsername { username: username.clone() })?], []) }
+
+/// Changes name and bio; what is left out stays.
+pub fn Client.update_profile(first_name: Option<str> = .None, last_name: Option<str> = .None, bio: Option<str> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    Client.learn([bloodgram.tl.Api.account_update_profile(bloodgram.tl.AccountUpdateProfile { first_name: first_name.clone(), last_name: last_name.clone(), about: bio.clone() })?], [])
+}
+
+/// Shows the account as online or offline.
+pub fn Client.update_status(offline: bool) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_update_status(bloodgram.tl.AccountUpdateStatus { offline })? }
+
+/// `.None` removes the birthday.
+pub fn Client.update_birthday(birthday: Option<bloodgram.tl.Birthday>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_update_birthday(bloodgram.tl.AccountUpdateBirthday { birthday: birthday.clone() })? }
+
+/// `.Empty` removes the emoji next to the name.
+pub fn Client.set_emoji_status(status: bloodgram.tl.EmojiStatus) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_update_emoji_status(bloodgram.tl.AccountUpdateEmojiStatus { emoji_status: status.clone() })? }
+
+pub fn Client.get_default_emoji_statuses() -> bloodgram.tl.AccountEmojiStatuses needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.account_get_default_emoji_statuses(bloodgram.tl.AccountGetDefaultEmojiStatuses { hash: 0 })? }
+
+/// The channel shown in the account's profile; `.None` removes it.
+pub fn Client.set_personal_channel(channel: Option<Who>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let to: bloodgram.tl.InputChannel = if channel is .Some(c) { Client.input_channel(c)? } else { .Empty }
+    let _ = bloodgram.tl.Api.account_update_personal_channel(bloodgram.tl.AccountUpdatePersonalChannel { channel: to })?
+}
+
+/// Adds a profile photo, or with `video` a profile video.
+pub fn Client.set_profile_photo(file: Source, video: bool = false) -> bloodgram.tl.Photo needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, TransferError } {
+    let .Some((_, sent)) = upload_source(file)? else { fail TransferError.Io { detail: "a profile photo must be a file or bytes" } }
+    let r = bloodgram.tl.Api.photos_upload_profile_photo(if video { bloodgram.tl.PhotosUploadProfilePhoto { video: .Some(sent) } } else { bloodgram.tl.PhotosUploadProfilePhoto { file: .Some(sent) } })?
+    Client.learn(r.users, [])
+    r.photo
+}
+
+pub fn Client.delete_profile_photos(photos: Vec<bloodgram.tl.InputPhoto>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.photos_delete_photos(bloodgram.tl.PhotosDeletePhotos { id: photos.clone() })? }
+
+/// The profile photos of a user, newest first. For chats, search their messages with the filter `.ChatPhotos`.
+pub fn Client.get_user_photos(user: Who, offset: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.Photo> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { user_photos(user, offset, limit)?.0 }
+
+pub fn Client.get_user_photos_count(user: Who) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { user_photos(user, 0, 1)?.1 }
+
+priv fn user_photos(user: Who, offset: i32, limit: i32) -> (Vec<bloodgram.tl.Photo>, i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match bloodgram.tl.Api.photos_get_user_photos(bloodgram.tl.PhotosGetUserPhotos { user_id: Client.input_user(user)?, offset, max_id: 0, limit })? {
+        .Photos { photos, users } => {
+            Client.learn(users, [])
+            let n = photos.len().to_i32()
+            (photos, n)
+        },
+        .Slice { count, photos, users } => {
+            Client.learn(users, [])
+            (photos, count)
+        },
+    }
+}
+
+/// The groups that the account and the user are both in.
+pub fn Client.get_common_chats(user: Who, limit: i32 = 100) -> Vec<bloodgram.tl.Chat> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let found = chats_of(bloodgram.tl.Api.messages_get_common_chats(bloodgram.tl.MessagesGetCommonChats { user_id: Client.input_user(user)?, max_id: 0, limit })?)
+    Client.learn([], found)
+    found
+}
+
+/// The music in a user's profile.
+pub fn Client.get_chat_audios(user: Who, offset: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.Document> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    if bloodgram.tl.Api.users_get_saved_music(bloodgram.tl.UsersGetSavedMusic { id: Client.input_user(user)?, offset, limit, hash: 0 })? is .SavedMusic { documents, .. } { documents.clone() } else { [] }
+}
+
+pub fn Client.get_chat_audios_count(user: Who) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match bloodgram.tl.Api.users_get_saved_music(bloodgram.tl.UsersGetSavedMusic { id: Client.input_user(user)?, offset: 0, limit: 1, hash: 0 })? { .SavedMusic { count, .. } => count, .NotModified { count } => count }
+}
+
+/// Shows a piece of music in the account's profile, after `after` if that is given.
+pub fn Client.add_profile_audio(audio: bloodgram.tl.InputDocument, after: Option<bloodgram.tl.InputDocument> = .None) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_save_music(bloodgram.tl.AccountSaveMusic { id: audio.clone(), after_id: after.clone() })? }
+
+pub fn Client.remove_profile_audio(audio: bloodgram.tl.InputDocument) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.account_save_music(bloodgram.tl.AccountSaveMusic { unsave: true, id: audio.clone() })? }
+
+pub fn Client.set_profile_audio_position(audio: bloodgram.tl.InputDocument, after: Option<bloodgram.tl.InputDocument>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.add_profile_audio(audio, after)? }
