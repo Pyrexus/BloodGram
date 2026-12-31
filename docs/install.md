@@ -2,8 +2,6 @@
 
 BloodGram needs Blood 0.0.28. It is not in a registry: a project names this repository and a tag in its `package.blood`. Blood asks you to approve what every package may do, so the lists of `caps` and `grants` belong to it.
 
-> The tag `v0.1.0` does not exist yet. Until the release, write `rev: ".."` with the full hash of a commit in place of `tag: "v0.1.0"`.
-
 ## A bot
 
 ```

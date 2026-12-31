@@ -730,14 +730,14 @@ Differences from aiogram, on purpose:
 | Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested, also with Telegram's test server |
 | MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | tested; an encrypted ping also with Telegram's test server |
 | Multi-DC sessions, DC migration, media sessions | `session/` | 5 | tested against scripted answers and a scripted server; one query with Telegram's test server |
-| Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers |
+| Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers; the bot token also with the real Telegram |
 | Session storage: file, memory, exportable string, any FSM storage | `storage/` | 5 | tested |
 | Peer cache and access hashes | `storage/, methods/advanced` | 5 | tested |
 | Update handling with gap recovery (getDifference) | `client.py, dispatcher.py` | 5 | tested against scripted answers |
 | Raw API: invoke any TL function | `methods/advanced/invoke` | 4 | tested against scripted answers |
-| Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | tested against scripted answers, content servers (CDN) too |
+| Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | tested, also with the real Telegram; content servers (CDN) only against scripted answers |
 | HTML and Markdown parsers and unparsers | `parser/` | 3 | tested |
-| Bot API compatible file_id codec | `file_id.py` | 6 | tested against a separate encoder; not yet with an ID from Telegram |
+| Bot API compatible file_id codec | `file_id.py` | 6 | tested, also with a sticker's ID from Telegram: read, written again and accepted |
 | Decorators and handler groups, stop and continue propagation | `methods/decorators, dispatcher.py` | 5 | tested against scripted answers; routes are data |
 | Smart plugins | `client.py` | 5 | skip: Blood cannot load code at run time; parts are lists of routes with a handler each, as in `examples/src/parts.blood` |
 | Built-in filters | `filters.py` | 5 | tested |

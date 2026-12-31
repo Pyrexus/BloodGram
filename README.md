@@ -2,7 +2,7 @@
 
 A Telegram library for the [Blood](https://github.com/anomalyco/blood) language. Typed, with no hidden state, and tested against a mock Telegram.
 
-> **Status: in development, no release yet.** A bot has logged in to the real Telegram both ways, over the Bot API and over MTProto; no user account has yet. Everything else is tested against scripted answers. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
+> **Status: 0.1.0, the first release** ([changes](CHANGELOG.md)). With the real Telegram a bot was tried over the Bot API and over MTProto: login, file IDs, uploads, downloads. No user account has logged in yet. Everything else is tested against scripted answers. Blood itself is a pre-alpha language, and its cryptography is unaudited: do not trust BloodGram with anything important yet.
 
 | Part | State |
 |---|---|
