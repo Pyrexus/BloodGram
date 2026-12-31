@@ -1,0 +1,161 @@
+/// The account that is logged in, and the ways to name a user or chat.
+namespace bloodgram.client
+
+/// What the methods `Client.send_message` and the rest share: who is logged in and whom they know.
+pub shareable service Client {
+    /// The account's own user ID.
+    fn me() -> i64;
+    fn is_bot() -> bool;
+    fn known(id: i64) -> Option<KnownPeer>;
+    fn known_username(name: str) -> Option<KnownPeer>;
+    fn known_phone(phone: str) -> Option<KnownPeer>;
+    /// Remembers the users and chats that came with an answer.
+    fn learn(users: Vec<bloodgram.tl.User>, chats: Vec<bloodgram.tl.Chat>);
+    /// Hears of updates that came as the answer to a query.
+    fn answered(updates: bloodgram.tl.Updates);
+    /// Everyone met so far, to be stored in the session.
+    fn everyone() -> Vec<KnownPeer>;
+}
+
+priv fn shared_book(peers: Vec<KnownPeer>) -> std.sync.Shared<std.sync.Mutex<PeerBook>> { std.sync.Shared.new_mutex<PeerBook>(PeerBook.from(peers)) }
+
+/// Keeps the peers in memory, beginning with `peers`.
+pub layer Client.Local(me: i64, bot: bool, move peers: Vec<KnownPeer>): Client {
+    let book: std.sync.Shared<std.sync.Mutex<PeerBook>> = shared_book(peers)
+
+    fn me() -> i64 { me }
+
+    fn is_bot() -> bool { bot }
+
+    fn known(id: i64) -> Option<KnownPeer> { std.sync.Shared.with_mutex(book, { b => b.get(id) }) }
+
+    fn known_username(name: str) -> Option<KnownPeer> { std.sync.Shared.with_mutex(book, { b => b.by_username(name) }) }
+
+    fn known_phone(phone: str) -> Option<KnownPeer> { std.sync.Shared.with_mutex(book, { b => b.by_phone(phone) }) }
+
+    fn learn(users: Vec<bloodgram.tl.User>, chats: Vec<bloodgram.tl.Chat>) {
+        std.sync.Shared.with_mutex(book, { mut b =>
+            let _ = b.learn_users(users)
+            let _ = b.learn_chats(chats)
+        })
+    }
+
+    fn answered(updates: bloodgram.tl.Updates) {
+        std.sync.Shared.with_mutex(book, { mut b =>
+            match updates {
+                .Updates { users, chats, .. } | .Combined { users, chats, .. } => {
+                    let _ = b.learn_users(users)
+                    let _ = b.learn_chats(chats)
+                },
+                _ => {},
+            }
+        })
+    }
+
+    fn everyone() -> Vec<KnownPeer> { std.sync.Shared.with_mutex(book, { b => b.all_peers() }) }
+}
+
+/// A user or a chat.
+pub enum Who {
+    /// The account itself; as a chat, "Saved Messages".
+    Me,
+    /// An ID as in the Bot API: groups are negative, channels and supergroups start with `-100`.
+    Id(i64),
+    /// `name`, `@name` or a `t.me` link.
+    Username(str),
+    /// The number of someone in the contacts.
+    Phone(str),
+    /// Already in Telegram's own form.
+    Peer(bloodgram.tl.InputPeer),
+}
+
+@derive(std.Eq, std.Show)
+pub enum PeerError {
+    /// The account has not met this ID yet, so Telegram would refuse it. Use the username, or
+    /// first fetch the chats (`Client.get_dialogs`) or a message in which the user appears.
+    Unknown { id: i64 },
+    NotAUser,
+    NotAChannel,
+    /// The method exists for groups, supergroups and channels only.
+    NotAGroup,
+}
+
+/// The form in which queries name a user or chat. Asks Telegram for names it has not seen before.
+pub fn Client.input_peer(who: Who) -> bloodgram.tl.InputPeer needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match who {
+        .Me => .Me,
+        .Peer(p) => p.clone(),
+        .Id(id) => find_id(id)?.input_peer(),
+        .Username(name) => {
+            if Client.known_username(name) is .Some(p) { return p.input_peer() }
+            find_answer(bloodgram.tl.Api.contacts_resolve_username(bloodgram.tl.ContactsResolveUsername { username: clean_username(name) })?)?
+        },
+        .Phone(phone) => {
+            if Client.known_phone(phone) is .Some(p) { return p.input_peer() }
+            find_answer(bloodgram.tl.Api.contacts_resolve_phone(bloodgram.tl.ContactsResolvePhone { phone: phone_digits(phone) })?)?
+        },
+    }
+}
+
+priv fn find_answer(found: bloodgram.tl.ContactsResolvedPeer) -> bloodgram.tl.InputPeer needs { Client } fails { PeerError } {
+    Client.learn(found.users, found.chats)
+    let id = peer_id(found.peer)
+    let p = Client.known(id) ?? fail PeerError.Unknown { id }
+    p.input_peer()
+}
+
+priv fn find_id(id: i64) -> KnownPeer needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    if Client.known(id) is .Some(p) { return p }
+    let blank = KnownPeer { id }
+    if !blank.is_user() && !blank.is_channel() { return blank }
+    // Bots may ask for whomever they can see without an access hash; people may not.
+    if Client.is_bot() {
+        if blank.is_user() {
+            Client.learn(bloodgram.tl.Api.users_get_users(bloodgram.tl.UsersGetUsers { id: [.InputUser { user_id: id, access_hash: 0 }] })?, [])
+        } else if blank.input_channel() is .Some(c) {
+            Client.learn([], chats_of(bloodgram.tl.Api.channels_get_channels(bloodgram.tl.ChannelsGetChannels { id: [c] })?))
+        }
+    }
+    Client.known(id) ?? fail PeerError.Unknown { id }
+}
+
+priv fn chats_of(c: bloodgram.tl.MessagesChats) -> Vec<bloodgram.tl.Chat> {
+    match c { .Chats { chats } => chats.clone(), .Slice { chats, .. } => chats.clone() }
+}
+
+/// Like `input_peer`, for queries that take a user.
+pub fn Client.input_user(who: Who) -> bloodgram.tl.InputUser needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match Client.input_peer(who)? {
+        .Me => .Me,
+        .User { user_id, access_hash } => .InputUser { user_id, access_hash },
+        .UserFromMessage { peer, msg_id, user_id } => .FromMessage { peer: peer.clone(), msg_id, user_id },
+        _ => fail PeerError.NotAUser,
+    }
+}
+
+/// Like `input_peer`, for queries that take a supergroup or channel.
+pub fn Client.input_channel(who: Who) -> bloodgram.tl.InputChannel needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match Client.input_peer(who)? {
+        .Channel { channel_id, access_hash } => .InputChannel { channel_id, access_hash },
+        .ChannelFromMessage { peer, msg_id, channel_id } => .FromMessage { peer: peer.clone(), msg_id, channel_id },
+        _ => fail PeerError.NotAChannel,
+    }
+}
+
+priv fn input_peers(who: Vec<Who>) -> Vec<bloodgram.tl.InputPeer> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let out: Vec<bloodgram.tl.InputPeer> = []
+    for w in who { out.push(Client.input_peer(w)?) }
+    out
+}
+
+priv fn input_users(who: Vec<Who>) -> Vec<bloodgram.tl.InputUser> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let out: Vec<bloodgram.tl.InputUser> = []
+    for w in who { out.push(Client.input_user(w)?) }
+    out
+}
+
+/// A random number that lets Telegram notice a query sent twice.
+priv fn random_id() -> i64 needs { std.sys.Random } fails { bloodgram.tl.ApiError } {
+    let bytes = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => fail bloodgram.tl.ApiError.Network { detail: "the system gives no random numbers" } }
+    std.bytes.load_u64_le(bytes, 0).cast_signed()
+}

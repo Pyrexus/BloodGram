@@ -54,6 +54,12 @@ pub struct PeerBook { peers: Map<i64, KnownPeer>, names: Map<str, i64>, phones: 
 
 pub fn PeerBook.new() -> PeerBook { PeerBook { peers: Map.new(), names: Map.new(), phones: Map.new() } }
 
+pub fn PeerBook.from(peers: Vec<KnownPeer>) -> PeerBook {
+    let b = PeerBook.new()
+    for p in peers { b.add(p) }
+    b
+}
+
 pub fn PeerBook.add(mut b: PeerBook, p: KnownPeer) {
     if b.peers.lookup(p.id) is .Some(old) {
         for n in old.usernames { if b.names.lookup(n) == .Some(p.id) { let _ = b.names.remove(n) } }
