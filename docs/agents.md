@@ -25,11 +25,11 @@ A single agent may hold several roles. Sub-agents are started only if the owner 
 |---|---|
 | Lead | `docs/`, `package.blood`, `workspace.blood`, `.github/`, merges, `timeline.md` |
 | Generator | `tools/gen/`, `schema/`, all generated files |
-| Bot | `src/bot/`, `src/types/` helpers |
-| Framework | `src/app/`, `src/fsm/`, `src/text/`, `src/utils/`, `ext/storage_*` |
-| MTProto | `src/tl/` runtime, `src/crypto/`, `src/mtproto/`, `ext/crypto_awslc/` |
-| Client | `src/client/` |
-| Test and review | `src/testing/`, `examples/`, reviews of every branch |
+| Bot | `bot/src/bot/`, `bot/src/types/` helpers |
+| Framework | `bot/src/app/`, `bot/src/fsm/`, `bot/src/text/`, `bot/src/utils/`, `storage/` |
+| MTProto | `tl/`, `mtproto/` |
+| Client | `client/` |
+| Test and review | `examples/`, reviews of every branch |
 
 Changing another role's file needs the lead's agreement.
 

@@ -1,7 +1,7 @@
 """Generates the Bot API types and methods from schema/bot_api.json.
 
 Usage: python tools/gen/bot_api.py
-Writes src/types/gen_*.blood and src/bot/gen_*.blood. Never edit those files by hand.
+Writes bot/src/types/gen_*.blood and bot/src/bot/gen_*.blood. Never edit those files by hand.
 """
 import json, pathlib, re
 
@@ -539,15 +539,15 @@ def main():
             continue
         kindof = "unions" if "one_of" in t else "types"
         sections.setdefault(kindof, []).extend(union(t["name"]) if "one_of" in t else struct(t))
-    write("src/types/gen_types.blood", sections["types"] + content())
-    write("src/types/gen_unions.blood", sections["unions"])
-    write("src/types/gen_update.blood", update())
-    write("src/types/gen_consts.blood", consts())
-    write("src/types/gen_attach.blood", [x for t in S["types"] if t["name"] in HOLD and t["name"] != "InputFile" for x in attach_type(t)])
-    write("src/bot/gen_methods.blood", [x for m in S["methods"] for x in method(m)] + table())
-    write("src/bot/gen_shortcuts.blood", shortcuts())
-    write("src/types/gen_types_tests.blood", type_tests())
-    write("src/bot/gen_methods_tests.blood", method_tests())
+    write("bot/src/types/gen_types.blood", sections["types"] + content())
+    write("bot/src/types/gen_unions.blood", sections["unions"])
+    write("bot/src/types/gen_update.blood", update())
+    write("bot/src/types/gen_consts.blood", consts())
+    write("bot/src/types/gen_attach.blood", [x for t in S["types"] if t["name"] in HOLD and t["name"] != "InputFile" for x in attach_type(t)])
+    write("bot/src/bot/gen_methods.blood", [x for m in S["methods"] for x in method(m)] + table())
+    write("bot/src/bot/gen_shortcuts.blood", shortcuts())
+    write("bot/src/types/gen_types_tests.blood", type_tests())
+    write("bot/src/bot/gen_methods_tests.blood", method_tests())
     groups = {}
     for k, (root, rec) in SCC.items():
         if rec:

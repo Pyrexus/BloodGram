@@ -2,7 +2,7 @@
 
 ## Overview
 
-One repository, one main package (`bloodgram`) and small optional packages, so a bot does not pull in databases or native code it does not use.
+One repository with several packages, so a bot does not pull in databases or native code it does not use.
 
 ```
 user code (App layer)
@@ -20,7 +20,7 @@ api.telegram.org         Telegram data centres
 
 | Package, namespace | What it holds | Depends on |
 |---|---|---|
-| repo root, `bloodgram` | Bot API: `Bot`, `App`, routes, filters, `Storage`, texts, keyboards, mocks | `http`, `regex`; programs add `tls.awslc` |
+| `bot/`, `bloodgram` | Bot API: `Bot`, `App`, routes, filters, `Storage`, texts, keyboards, mocks | `http`, `regex`; programs add `tls.awslc` |
 | `tl/`, `bloodgram.tl` | generated TL types and functions, reader and writer, `Api` | none |
 | `mtproto/`, `bloodgram.mtproto` | crypto, transports, auth keys, encrypted session, connections: `Network` | none |
 | `client/`, `bloodgram.client` | logins, sessions, peers, updates, files, high-level methods: `Client`, `ClientApp` | all of the above |
@@ -50,8 +50,8 @@ A bot needs only the first one.
 | D9 | Unknown union tags decode to an `Unknown` variant that keeps the raw JSON | a new Telegram type must not crash old bots; plain derive fails on them |
 | D10 | Session and FSM storage are services: memory and file in core; SQLite, Redis and PostgreSQL as optional packages | keeps capabilities and compile time small |
 | D11 | Tokens, keys and hashes are held in `std.Redacted` | they cannot reach logs by accident |
-| D12 | The repo root holds both `package.blood` and `workspace.blood` | users can add `github:Pyrexus/BloodGram@vX.Y.Z` without a path |
-| D13 | Separate packages: `bloodgram` (Bot API and framework, repo root), `bloodgram.tl` (`tl/`), `bloodgram.mtproto` (`mtproto/`), later `bloodgram.client` (`client/`) | bots do not have to compile 3 MB of TL code; replaces the single `src/` tree below |
+| D12 | Every package has a folder of its own; the root holds only `workspace.blood` | Blood installs a package from Git together with its siblings only if these lie in subfolders. With `bloodgram` at the root, `bloodgram.client` and the storages could not be installed |
+| D13 | Separate packages: `bloodgram` (Bot API and framework, `bot/`), `bloodgram.tl` (`tl/`), `bloodgram.mtproto` (`mtproto/`), later `bloodgram.client` (`client/`) | bots do not have to compile 3 MB of TL code; replaces the single `src/` tree below |
 | D14 | `bloodgram.mtproto` knows only the types of the MTProto layer and carries API objects as bytes | the connection does not change when the API layer does |
 | D15 | A TL type with one constructor is a struct, any other an enum; constructors with more than 6 fields keep them in a `..Data` struct | short to write and match, without name clashes |
 | D16 | `start_network`, a plain function, starts the threads and `Network.Tcp` takes them over | Blood 0.0.28 refuses any program in which a layer with state can reach `Thread.spawn` |
@@ -61,8 +61,8 @@ A bot needs only the first one.
 
 ```
 BloodGram/
-  package.blood, workspace.blood
-  src/
+  workspace.blood
+  bot/src/
     bot/          Bot service, HTTP, uploads, errors, mock, layers around a bot
     types/        generated Bot API types
     app/          App service, routes, filters, hooks, dispatcher, polling, webhooks, Actor
