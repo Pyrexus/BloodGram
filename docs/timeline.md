@@ -3,10 +3,10 @@
 ## CURRENT STATE
 
 - **Phase:** 3, bot framework, in progress; phase 4 crypto and transports in parallel
-- **Work in progress:** TL types and codec, package `bloodgram.tl` (lead); fixes, handshake, session and network (Neon, branch `phase4/crypto-transport`)
+- **Work in progress:** client package (lead); fixes, handshake, session and network (Neon, branch `phase4/crypto-transport`)
 - **Active sub-agents:** agy (Antigravity CLI, Gemini 4 Neon XHigh), at the owner's request; the lead reviews its work before merging
 - **Blockers:** none. A test bot token and an `api_id` are needed later for live tests
-- **Exact next step:** finish tools/gen/tl.py and its tests; review Neon's fixes and merge
+- **Exact next step:** client package: session storage, peers and update gaps; review Neon's fixes and merge
 
 ## LOG
 
@@ -50,6 +50,8 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T033 | 2026-12-31 21:05 | lead | edit | .github/workflows/ci.yml | CI ran one after the other and looked for tests in src only | four parallel jobs; every *_tests.blood file in the repo is dealt out | d1dd9fe |
 | T034 | 2026-12-31 21:10 | lead | review | branch phase4/crypto-transport | Neon finished crypto and transports | native CI run is green; review found defects (padded intermediate loses padded packets and errors, fixed Miller-Rabin bases, incomplete fake TLS, missing RSA keys); not merged until fixed | not merged |
 | T035 | 2026-12-31 21:10 | lead | delegate | branch phase4/crypto-transport | Next part for Neon | PLANNED: the fixes, then MTProto wire types, auth key handshake, session and network link | |
+| T036 | 2026-12-31 21:20 | lead | create | tl, tools/gen/tl.py, schema/telegram_api.tl | Phase 4: the types and functions of the Telegram API | done; all 1,793 constructors and 911 functions agree with a second encoder in Python; 160 of 160 tests pass in CI | this commit and the six before it |
+| T037 | 2026-12-31 21:20 | lead | create | README.md | The repo had none | done | see git log |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

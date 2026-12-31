@@ -647,41 +647,41 @@ Sources and licences are in [research.md](research.md). Names only are listed; n
 
 ## TL groups (layer 238)
 
-All constructors and functions are generated, so status is tracked per group.
+All constructors and functions are generated, so status is tracked per group. `tested` means that each one is encoded and decoded against data from a second encoder.
 
 | Group | Constructors | Functions | Status |
 |---|---|---|---|
-| `(root)` | 1432 | 15 | todo |
-| `account` | 41 | 129 | todo |
-| `aicompose` | 2 | 8 | todo |
-| `auth` | 29 | 30 | todo |
-| `bots` | 6 | 45 | todo |
-| `channels` | 8 | 59 | todo |
-| `chatlists` | 5 | 11 | todo |
-| `communities` | 2 | 9 | todo |
-| `contacts` | 13 | 30 | todo |
-| `ephemeral` | 2 | 8 | todo |
-| `feed` | 8 | 15 | todo |
-| `folders` | 0 | 1 | todo |
-| `fragment` | 1 | 1 | todo |
-| `help` | 32 | 25 | todo |
-| `langpack` | 0 | 5 | todo |
-| `messages` | 99 | 274 | todo |
-| `payments` | 44 | 85 | todo |
-| `phone` | 8 | 43 | todo |
-| `photos` | 3 | 5 | todo |
-| `premium` | 3 | 5 | todo |
-| `smsjobs` | 2 | 7 | todo |
-| `stats` | 6 | 8 | todo |
-| `stickers` | 1 | 11 | todo |
-| `storage` | 10 | 0 | todo |
-| `stories` | 11 | 33 | todo |
-| `test` | 0 | 2 | todo |
-| `toncenter` | 2 | 2 | todo |
-| `updates` | 8 | 3 | todo |
-| `upload` | 5 | 8 | todo |
-| `users` | 5 | 7 | todo |
-| `wallet` | 15 | 29 | todo |
+| `(root)` | 1432 | 15 | tested |
+| `account` | 41 | 129 | tested |
+| `aicompose` | 2 | 8 | tested |
+| `auth` | 29 | 30 | tested |
+| `bots` | 6 | 45 | tested |
+| `channels` | 8 | 59 | tested |
+| `chatlists` | 5 | 11 | tested |
+| `communities` | 2 | 9 | tested |
+| `contacts` | 13 | 30 | tested |
+| `ephemeral` | 2 | 8 | tested |
+| `feed` | 8 | 15 | tested |
+| `folders` | 0 | 1 | tested |
+| `fragment` | 1 | 1 | tested |
+| `help` | 32 | 25 | tested |
+| `langpack` | 0 | 5 | tested |
+| `messages` | 99 | 274 | tested |
+| `payments` | 44 | 85 | tested |
+| `phone` | 8 | 43 | tested |
+| `photos` | 3 | 5 | tested |
+| `premium` | 3 | 5 | tested |
+| `smsjobs` | 2 | 7 | tested |
+| `stats` | 6 | 8 | tested |
+| `stickers` | 1 | 11 | tested |
+| `storage` | 10 | 0 | tested |
+| `stories` | 11 | 33 | tested |
+| `test` | 0 | 2 | tested |
+| `toncenter` | 2 | 2 | tested |
+| `updates` | 8 | 3 | tested |
+| `upload` | 5 | 8 | tested |
+| `users` | 5 | 7 | tested |
+| `wallet` | 15 | 29 | tested |
 
 ## aiogram 3.34.0 features
 

@@ -53,6 +53,9 @@ api.telegram.org         Telegram data centres
 | D10 | Session and FSM storage are services: memory and file in core; SQLite, Redis and PostgreSQL as optional packages | keeps capabilities and compile time small |
 | D11 | Tokens, keys and hashes are held in `std.Redacted` | they cannot reach logs by accident |
 | D12 | The repo root holds both `package.blood` and `workspace.blood` | users can add `github:Pyrexus/BloodGram@vX.Y.Z` without a path |
+| D13 | Separate packages: `bloodgram` (Bot API and framework, repo root), `bloodgram.tl` (`tl/`), `bloodgram.mtproto` (`mtproto/`), later `bloodgram.client` (`client/`) | bots do not have to compile 3 MB of TL code; replaces the single `src/` tree below |
+| D14 | `bloodgram.mtproto` knows only the types of the MTProto layer and carries API objects as bytes | the connection does not change when the API layer does |
+| D15 | A TL type with one constructor is a struct, any other an enum; constructors with more than 6 fields keep them in a `..Data` struct | short to write and match, without name clashes |
 
 ## File tree (provisional)
 
