@@ -1,0 +1,200 @@
+/// Query and answer tests for stories.
+namespace bloodgram.client
+
+priv fn story_item_photo(id: i32, caption: Option<str> = .None) -> bloodgram.tl.StoryItem {
+    let photo = bloodgram.tl.Photo.Photo(bloodgram.tl.PhotoData {
+        id: 501, access_hash: 601, file_reference: bloodgram.tl.Blob { data: [7] },
+        date: 100, sizes: [], dc_id: 2,
+    })
+    .StoryItem(bloodgram.tl.StoryItemData {
+        id, date: 100, expire_date: 200, caption: caption.clone(),
+        media: .Photo { photo: .Some(photo) },
+    })
+}
+
+priv fn story_update_answer(id: i32) -> Vec<u8> {
+    bloodgram.tl.encode(bloodgram.tl.Updates.Updates {
+        updates: [.Story { peer: .User { user_id: 5 }, story: story_item_photo(id) }],
+        users: [], chats: [], date: 100, seq: 1,
+    })
+}
+
+test "queries: can_post_stories, send_story, forward_story, copy_story, edit_story_*" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let p_in = bloodgram.tl.InputPhoto.InputPhoto { id: 501, access_hash: 601, file_reference: bloodgram.tl.Blob { data: [7] } }
+    let d_in = bloodgram.tl.InputDocument.InputDocument { id: 701, access_hash: 801, file_reference: bloodgram.tl.Blob { data: [8] } }
+    let opts = StoryOptions { markup: .Html, privacy: [.AllowContacts], period: .Some(43200), pinned: true, protect: true }
+    let get_one = bloodgram.tl.encode(bloodgram.tl.StoriesStories {
+        count: 1,
+        stories: [story_item_photo(30, .Some("orig"))],
+        chats: [], users: [],
+    })
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(bloodgram.tl.StoriesCanSendStoryCount { count_remains: 3 }),
+        story_update_answer(11),
+        story_update_answer(12),
+        get_one,
+        story_update_answer(13),
+        story_update_answer(14),
+        story_update_answer(15),
+        story_update_answer(16),
+        story_update_answer(17),
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder(answers) } {
+        assert(Client.can_post_stories(ch.clone())? == 3)
+        assert only_asked(bloodgram.tl.StoriesCanSendStory { peer: channel() })
+
+        let s1 = Client.send_story(u5.clone(), .Photo(p_in.clone()), false, "<b>hi</b>", opts.clone())?
+        assert(s1 is .StoryItem(d) && d.id == 11)
+        let got1 = Asked.queries()
+        Asked.forget()
+        let q1 = bloodgram.tl.decode<bloodgram.tl.StoriesSendStory>(got1[0].clone())?
+        q1.random_id = 0
+        assert(bloodgram.tl.encode(q1) == bloodgram.tl.encode(bloodgram.tl.StoriesSendStory {
+            pinned: true, noforwards: true, peer: ada(), media: .Photo { id: p_in.clone() },
+            caption: .Some("hi"), entities: .Some([.Bold { offset: 0, length: 2 }]),
+            privacy_rules: [.AllowContacts], random_id: 0, period: .Some(43200),
+        }))
+
+        let s2 = Client.forward_story(ch.clone(), u5.clone(), 20, opts.clone())?
+        assert(s2 is .StoryItem(d) && d.id == 12)
+        let got2 = Asked.queries()
+        Asked.forget()
+        let q2 = bloodgram.tl.decode<bloodgram.tl.StoriesSendStory>(got2[0].clone())?
+        q2.random_id = 0
+        assert(bloodgram.tl.encode(q2) == bloodgram.tl.encode(bloodgram.tl.StoriesSendStory {
+            pinned: true, noforwards: true, peer: channel(), media: .Story { peer: ada(), id: 20 },
+            privacy_rules: [.AllowContacts], random_id: 0, period: .Some(43200),
+            fwd_from_id: .Some(ada()), fwd_from_story: .Some(20),
+        }))
+
+        let s3 = Client.copy_story(ch.clone(), u5.clone(), 30, opts)?
+        assert(s3 is .StoryItem(d) && d.id == 13)
+        let got3 = Asked.queries()
+        Asked.forget()
+        assert(got3.len() == 2)
+        assert(got3[0] == bloodgram.tl.encode(bloodgram.tl.StoriesGetStoriesByID { peer: ada(), id: [30] }))
+        let q3 = bloodgram.tl.decode<bloodgram.tl.StoriesSendStory>(got3[1].clone())?
+        q3.random_id = 0
+        assert(bloodgram.tl.encode(q3) == bloodgram.tl.encode(bloodgram.tl.StoriesSendStory {
+            pinned: true, noforwards: true, peer: channel(), media: .Photo { id: p_in },
+            caption: .Some("orig"), privacy_rules: [.AllowContacts], random_id: 0, period: .Some(43200),
+        }))
+
+        // Plain caption: Telegram's stories.editStory shares flags.1 between caption and entities,
+        // so entities must be .Some([]) for caption to be serialized on the wire.
+        let _ = Client.edit_story_caption(u5.clone(), 14, "plain caption", .Plain)?
+        assert only_asked(bloodgram.tl.StoriesEditStory {
+            peer: ada(), id: 14, caption: .Some("plain caption"), entities: .Some([]),
+        })
+
+        let _ = Client.edit_story_caption(u5.clone(), 15, "<b>bold</b>", .Html)?
+        assert only_asked(bloodgram.tl.StoriesEditStory {
+            peer: ada(), id: 15, caption: .Some("bold"), entities: .Some([.Bold { offset: 0, length: 4 }]),
+        })
+
+        let _ = Client.edit_story_privacy(u5.clone(), 16, [.AllowCloseFriends])?
+        assert only_asked(bloodgram.tl.StoriesEditStory {
+            peer: ada(), id: 16, privacy_rules: .Some([.AllowCloseFriends]),
+        })
+
+        let _ = Client.edit_story_media(u5.clone(), 17, .Document(d_in.clone()), true)?
+        assert only_asked(bloodgram.tl.StoriesEditStory {
+            peer: ada(), id: 17, media: .Some(.Document { id: d_in }),
+        })
+    }
+}
+
+test "queries: delete_stories, stealth, get_all/get/chat/archived/pinned/views, hide/show, pin/unpin, read/view" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let u91 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 91, access_hash: .Some(910) })
+    let u92 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 92, access_hash: .Some(920) })
+    let u93 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 93, access_hash: .Some(930) })
+    let del_ids: Vec<i32> = [1, 2]
+    let read_ids: Vec<i32> = [3, 4]
+    let pin_ids: Vec<i32> = [5, 6]
+    let all_ans = bloodgram.tl.encode(bloodgram.tl.StoriesAllStories.AllStories(bloodgram.tl.StoriesAllStoriesData {
+        count: 1, state: "st2", peer_stories: [], chats: [], users: [u91],
+        stealth_mode: bloodgram.tl.StoriesStealthMode {},
+    }))
+    let list_ans = bloodgram.tl.encode(bloodgram.tl.StoriesStories {
+        count: 1, stories: [story_item_photo(10)], chats: [], users: [u92],
+    })
+    let peer_ans = bloodgram.tl.encode(bloodgram.tl.StoriesPeerStories {
+        stories: bloodgram.tl.PeerStories { peer: .User { user_id: 5 }, stories: [story_item_photo(11)] },
+        chats: [], users: [u93],
+    })
+    let views_ans = bloodgram.tl.encode(bloodgram.tl.StoriesStoryViewsList {
+        count: 2, views_count: 2, forwards_count: 0, reactions_count: 1,
+        views: [], chats: [], users: [],
+    })
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(del_ids),
+        nothing(),
+        all_ans.clone(),
+        all_ans,
+        list_ans.clone(),
+        peer_ans,
+        list_ans.clone(),
+        list_ans,
+        views_ans,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(pin_ids.clone()),
+        bloodgram.tl.encode(pin_ids),
+        bloodgram.tl.encode(read_ids),
+        bloodgram.tl.encode(true),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        assert(Client.delete_stories(u5.clone(), [1, 2])? == [1, 2])
+        assert only_asked(bloodgram.tl.StoriesDeleteStories { peer: ada(), id: [1, 2] })
+
+        Client.enable_stealth_mode(true, false)?
+        assert only_asked(bloodgram.tl.StoriesActivateStealthMode { past: true, future: false })
+
+        let a1 = Client.get_all_stories(.None, false)?
+        assert(a1 is .AllStories(_) && Client.known(91) is .Some(_))
+        assert only_asked(bloodgram.tl.StoriesGetAllStories { next: false, hidden: false, state: .None })
+
+        let _ = Client.get_all_stories(.Some("st1"), true)?
+        assert only_asked(bloodgram.tl.StoriesGetAllStories { next: true, hidden: true, state: .Some("st1") })
+
+        let gs = Client.get_stories(u5.clone(), [10])?
+        assert(gs.len() == 1 && Client.known(92) is .Some(_))
+        assert only_asked(bloodgram.tl.StoriesGetStoriesByID { peer: ada(), id: [10] })
+
+        let cs = Client.get_chat_stories(u5.clone())?
+        assert(cs.len() == 1 && Client.known(93) is .Some(_))
+        assert only_asked(bloodgram.tl.StoriesGetPeerStories { peer: ada() })
+
+        assert(Client.get_archived_stories(ch.clone(), 50, 20)?.len() == 1)
+        assert only_asked(bloodgram.tl.StoriesGetStoriesArchive { peer: channel(), offset_id: 50, limit: 20 })
+
+        assert(Client.get_pinned_stories(ch.clone(), 60, 15)?.len() == 1)
+        assert only_asked(bloodgram.tl.StoriesGetPinnedStories { peer: channel(), offset_id: 60, limit: 15 })
+
+        let vl = Client.get_story_views(10, u5.clone(), "off", 30)?
+        assert(vl.views_count == 2)
+        assert only_asked(bloodgram.tl.StoriesGetStoryViewsList { peer: ada(), id: 10, offset: "off", limit: 30 })
+
+        Client.hide_chat_stories(u5.clone())?
+        assert only_asked(bloodgram.tl.StoriesTogglePeerStoriesHidden { peer: ada(), hidden: true })
+
+        Client.show_chat_stories(u5.clone())?
+        assert only_asked(bloodgram.tl.StoriesTogglePeerStoriesHidden { peer: ada(), hidden: false })
+
+        Client.pin_chat_stories(ch.clone(), [5, 6])?
+        assert only_asked(bloodgram.tl.StoriesTogglePinned { peer: channel(), id: [5, 6], pinned: true })
+
+        Client.unpin_chat_stories(ch.clone(), [5, 6])?
+        assert only_asked(bloodgram.tl.StoriesTogglePinned { peer: channel(), id: [5, 6], pinned: false })
+
+        assert(Client.read_chat_stories(u5.clone(), 4)? == [3, 4])
+        assert only_asked(bloodgram.tl.StoriesReadStories { peer: ada(), max_id: 4 })
+
+        Client.view_stories(u5.clone(), [10, 11])?
+        assert only_asked(bloodgram.tl.StoriesIncrementStoryViews { peer: ada(), id: [10, 11] })
+    }
+}
