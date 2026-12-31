@@ -43,6 +43,30 @@ test "a file that was sent in parts comes back the same" {
     } }
 }
 
+/// Lets a transfer go on until `limit` bytes have passed.
+priv layer UpTo(limit: u64): Progress {
+    let seen: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn step(done: u64, total: u64) { std.sync.Shared.with_mutex(seen, { mut s => s = done }) }
+    fn stopped() -> bool { std.sync.Shared.with_mutex(seen, { s => s >= limit }) }
+}
+
+test "a transfer can be stopped on the way" {
+    let data = sample_file(PART_SIZE * 9)
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, FileServer } {
+        provide { UpTo(1) } {
+            let up = try { let _ = upload_bytes("a.bin", data)?; false } catch { TransferError.Stopped => true, _ => false }
+            assert up
+        }
+        provide { Progress.Quiet } { let _ = upload_bytes("a.bin", data)? }
+        let got: u64 = 0
+        provide { UpTo(PART_SIZE * 2) } {
+            let down = try { remote(data.len()).stream(0, { d => got += d.len(); true })?; false } catch { TransferError.Stopped => true, _ => false }
+            assert down
+        }
+        assert got == PART_SIZE * 4 // the parts that were on their way
+    } }
+}
+
 test "large files go in big parts without a checksum" {
     let data = sample_file(PART_SIZE * 20 + 1)
     provide { std.sys.Host } { provide { std.tasks.PoolTasks, Progress.Quiet, FileServer, std.sys.MemFs() } {

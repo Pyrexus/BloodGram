@@ -15,6 +15,8 @@ priv const WINDOW: u64 = 4
 pub shareable service Progress default Progress.Quiet {
     /// `total` is 0 while the size is unknown.
     fn step(done: u64, total: u64);
+    /// `true` ends the transfer, which then fails with `TransferError.Stopped`.
+    fn stopped() -> bool { false }
 }
 
 pub layer Progress.Quiet: Progress {
@@ -32,6 +34,8 @@ pub enum TransferError {
     Refused { part: u64 },
     /// The file ended before the size Telegram gave for it.
     Short { got: u64, size: u64 },
+    /// `Progress.stopped` said so.
+    Stopped,
 }
 
 priv struct Part { index: u64, data: Vec<u8> }
@@ -43,6 +47,7 @@ pub fn upload_bytes(name: str, data: Vec<u8>) -> bloodgram.tl.InputFile needs { 
     let id = new_file_id()?
     let done: u64 = 0
     while done < size {
+        if Progress.stopped() { fail TransferError.Stopped }
         let parts: Vec<Part> = []
         for i in 0..WINDOW {
             let from = done + i * PART_SIZE
@@ -71,6 +76,7 @@ pub fn upload_file(path: str) -> bloodgram.tl.InputFile needs { bloodgram.tl.Api
     defer std.sys.close_quiet(move file)
     let done: u64 = 0
     while done < size {
+        if Progress.stopped() { fail TransferError.Stopped }
         let parts: Vec<Part> = []
         for i in 0..WINDOW {
             let from = done + i * PART_SIZE
@@ -172,6 +178,7 @@ pub fn RemoteFile.part(f: RemoteFile, offset: u64) -> Vec<u8> needs { bloodgram.
 pub fn RemoteFile.stream(f: RemoteFile, from: u64, take: |Vec<u8>| -> bool) needs { bloodgram.tl.Api, Progress, std.tasks.Tasks } fails { TransferError } {
     let done = from
     loop {
+        if Progress.stopped() { fail TransferError.Stopped }
         let starts: Vec<u64> = [done]
         // Without the size, asking ahead could go past the end.
         for i in 1..WINDOW { if done + i * PART_SIZE < f.size { starts.push(done + i * PART_SIZE) } }

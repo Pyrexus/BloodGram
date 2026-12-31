@@ -41,6 +41,7 @@ pub fn ClientDispatcher.feed(d: ClientDispatcher, move update: bloodgram.tl.Upda
             TransferError.Empty => { ClientHooks.failed(ctx, "file transfer: the file is empty"); false },
             TransferError.Refused { part } => { ClientHooks.failed(ctx, "file transfer: part $part was refused"); false },
             TransferError.Short { got, size } => { ClientHooks.failed(ctx, "file transfer: $got of $size bytes arrived"); false },
+            TransferError.Stopped => { ClientHooks.failed(ctx, "file transfer: it was stopped"); false },
             e => { ClientHooks.failed(ctx, "$e"); false },
         }
         if !skipped {

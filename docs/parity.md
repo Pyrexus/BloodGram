@@ -1312,7 +1312,7 @@ Differences from aiogram, on purpose:
 | `run` | tested: `serve_client`, over a scripted network |
 | `start` | todo |
 | `stop` | tested: `ClientSwitch.stop` |
-| `stop_transmission` | todo |
+| `stop_transmission` | tested: `Progress.stopped` |
 
 #### wallet (9)
 
