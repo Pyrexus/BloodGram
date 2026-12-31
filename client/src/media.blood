@@ -1,0 +1,332 @@
+/// Sending photos, files, places, polls and other media.
+namespace bloodgram.client
+
+/// Where a file to be sent comes from.
+pub enum Source {
+    /// A file on this computer.
+    Path(str),
+    Bytes { name: str, data: Vec<u8> },
+    /// Telegram fetches it from there.
+    Url(str),
+    /// Already on Telegram's servers.
+    Document(bloodgram.tl.InputDocument),
+    Photo(bloodgram.tl.InputPhoto),
+    /// Already sent with `upload_file` or `upload_bytes`.
+    Uploaded { name: str, file: bloodgram.tl.InputFile },
+}
+
+/// What Telegram and the other apps are told about a file. All of it is optional.
+pub struct FileInfo {
+    /// Hides the picture until it is tapped.
+    pub spoiler: bool = false
+    /// Found by the file's name if left out.
+    pub mime: Option<str> = .None
+    pub thumbnail: Option<Source> = .None
+    pub width: i32 = 0
+    pub height: i32 = 0
+    /// In seconds.
+    pub duration: i32 = 0
+    pub title: Option<str> = .None
+    pub performer: Option<str> = .None
+    /// Deletes the media so many seconds after it was seen; private chats only.
+    pub ttl: Option<i32> = .None
+}
+
+/// How Telegram is to show a file.
+@derive(std.Eq, Copy)
+priv enum Look { Photo, File, Video, Round, Animation, Audio, Voice, Sticker }
+
+priv fn upload_source(s: Source) -> Option<(str, bloodgram.tl.InputFile)> needs { bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { TransferError } {
+    match s {
+        .Path(p) => .Some((std.path.file_name(p) ?? "file", upload_file(p)?)),
+        .Bytes { name, data } => .Some((name.clone(), upload_bytes(name, data)?)),
+        .Uploaded { name, file } => .Some((name.clone(), file.clone())),
+        _ => .None,
+    }
+}
+
+priv fn build_media(s: Source, look: Look, i: FileInfo) -> bloodgram.tl.InputMedia needs { bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { TransferError } {
+    match s {
+        .Url(url) => return if look == .Photo { .PhotoExternal { spoiler: i.spoiler, url: url.clone(), ttl_seconds: i.ttl } } else { .DocumentExternal { spoiler: i.spoiler, url: url.clone(), ttl_seconds: i.ttl } },
+        .Document(id) => return .Document { spoiler: i.spoiler, id: id.clone(), ttl_seconds: i.ttl },
+        .Photo(id) => return .Photo { spoiler: i.spoiler, id: id.clone(), ttl_seconds: i.ttl },
+        _ => {},
+    }
+    let .Some((name, file)) = upload_source(s)? else { fail TransferError.Empty }
+    if look == .Photo { return .UploadedPhoto { spoiler: i.spoiler, file, ttl_seconds: i.ttl } }
+    let thumb: Option<bloodgram.tl.InputFile> = if i.thumbnail is .Some(t) { if upload_source(t)? is .Some((_, f)) { .Some(f) } else { .None } } else { .None }
+    let about: Vec<bloodgram.tl.DocumentAttribute> = [.Filename { file_name: name.clone() }]
+    match look {
+        .Video | .Round => about.push(.Video(bloodgram.tl.DocumentAttributeVideoData { round_message: look == .Round, supports_streaming: true, duration: i.duration.to_f64(), w: i.width, h: i.height })),
+        .Animation => {
+            about.push(.Video(bloodgram.tl.DocumentAttributeVideoData { supports_streaming: true, nosound: true, duration: i.duration.to_f64(), w: i.width, h: i.height }))
+            about.push(.Animated)
+        },
+        .Audio | .Voice => about.push(.Audio { voice: look == .Voice, duration: i.duration, title: i.title.clone(), performer: i.performer.clone() }),
+        .Sticker => about.push(.Sticker { alt: "", stickerset: .Empty }),
+        _ => {},
+    }
+    let mime = if i.mime is .Some(m) { m.clone() } else { mime_of(name, look) }
+    .UploadedDocument(bloodgram.tl.InputMediaUploadedDocumentData { force_file: look == .File, spoiler: i.spoiler, file, thumb, mime_type: mime, attributes: about, ttl_seconds: i.ttl })
+}
+
+/// The media type by the end of the file's name.
+priv fn mime_of(name: str, look: Look) -> str {
+    let low = std.text.ascii_lower_str(name)
+    let known: Vec<(str, str)> = [
+        (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".png", "image/png"), (".gif", "image/gif"), (".webp", "image/webp"), (".mp4", "video/mp4"), (".mov", "video/quicktime"),
+        (".webm", "video/webm"), (".mkv", "video/x-matroska"), (".mp3", "audio/mpeg"), (".m4a", "audio/mp4"), (".flac", "audio/flac"), (".wav", "audio/x-wav"), (".ogg", "audio/ogg"),
+        (".oga", "audio/ogg"), (".opus", "audio/ogg"), (".pdf", "application/pdf"), (".zip", "application/zip"), (".txt", "text/plain"), (".html", "text/html"), (".json", "application/json"),
+        (".csv", "text/csv"), (".tgs", "application/x-tgsticker"), (".apk", "application/vnd.android.package-archive"),
+    ]
+    for k in known { if low.ends_with(k.0) { return k.1.clone() } }
+    match look {
+        .Video | .Round | .Animation => "video/mp4",
+        .Audio => "audio/mpeg",
+        .Voice => "audio/ogg",
+        .Sticker => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Sends any media that Telegram's schema knows.
+pub fn Client.send_media(chat: Who, media: bloodgram.tl.InputMedia, caption: str = "", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let peer = Client.input_peer(chat)?
+    let t = read_text(caption, o.markup)?
+    let id = random_id()?
+    let answer = bloodgram.tl.Api.messages_send_media(bloodgram.tl.MessagesSendMedia {
+        silent: o.silent, noforwards: o.protect, invert_media: o.text_first, peer: peer.clone(), reply_to: reply_of(o), media: media.clone(), message: t.text.clone(), random_id: id,
+        reply_markup: o.keyboard.clone(), entities: t.entities.clone(), schedule_date: o.at, send_as: sender_of(o)?, effect: o.effect, allow_paid_stars: o.pay_stars,
+    })?
+    first_message(answer, peer, t)?
+}
+
+/// Sends a photo. Telegram makes it smaller; `send_document` keeps it as it is.
+pub fn Client.send_photo(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Photo, info)?, caption, o)?
+}
+
+/// Sends a file as it is.
+pub fn Client.send_document(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .File, info)?, caption, o)?
+}
+
+/// Sends a video. Give its size and duration in `info`, or apps show a wrong frame.
+pub fn Client.send_video(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Video, info)?, caption, o)?
+}
+
+/// Sends a round video, whose width and height are equal.
+pub fn Client.send_video_note(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Round, info)?, caption, o)?
+}
+
+/// Sends a video without sound that repeats, like a GIF.
+pub fn Client.send_animation(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Animation, info)?, caption, o)?
+}
+
+/// Sends music, with `title` and `performer` from `info`.
+pub fn Client.send_audio(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Audio, info)?, caption, o)?
+}
+
+/// Sends a voice message: OGG with Opus.
+pub fn Client.send_voice(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Voice, info)?, caption, o)?
+}
+
+/// Sends a sticker.
+pub fn Client.send_sticker(chat: Who, file: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    Client.send_media(chat, build_media(file, .Sticker, info)?, caption, o)?
+}
+
+/// Up to 10 photos and videos, or files, or pieces of music, as one album.
+pub fn Client.send_media_group(chat: Who, items: Vec<AlbumItem>, o: Send = Send {}) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    let peer = Client.input_peer(chat)?
+    let list: Vec<bloodgram.tl.InputSingleMedia> = []
+    for item in items {
+        let media = match item.kind {
+            .Photo => build_media(item.file, .Photo, item.info)?,
+            .Video => build_media(item.file, .Video, item.info)?,
+            .Audio => build_media(item.file, .Audio, item.info)?,
+            .File => build_media(item.file, .File, item.info)?,
+        }
+        // An album takes only media that Telegram has already stored.
+        let ready: bloodgram.tl.InputMedia = match media {
+            .Photo { .. } | .Document { .. } => media,
+            _ => stored_media(bloodgram.tl.Api.messages_upload_media(bloodgram.tl.MessagesUploadMedia { peer: peer.clone(), media: media.clone() })?, item.info)?,
+        }
+        let t = read_text(item.caption, o.markup)?
+        list.push(bloodgram.tl.InputSingleMedia { media: ready, random_id: random_id()?, message: t.text.clone(), entities: t.entities.clone() })
+    }
+    sent_messages(bloodgram.tl.Api.messages_send_multi_media(bloodgram.tl.MessagesSendMultiMedia {
+        silent: o.silent, noforwards: o.protect, invert_media: o.text_first, peer, reply_to: reply_of(o), multi_media: list, schedule_date: o.at, send_as: sender_of(o)?, effect: o.effect, allow_paid_stars: o.pay_stars,
+    })?)
+}
+
+@derive(Copy)
+pub enum AlbumKind { Photo, Video, Audio, File }
+
+pub struct AlbumItem {
+    pub kind: AlbumKind
+    pub file: Source
+    pub caption: str = ""
+    pub info: FileInfo = FileInfo {}
+}
+
+priv fn stored_media(m: bloodgram.tl.MessageMedia, i: FileInfo) -> bloodgram.tl.InputMedia fails { bloodgram.tl.ApiError } {
+    if again(m, i) is .Some(x) { x } else { fail bloodgram.tl.ApiError.Network { detail: "Telegram did not store the media" } }
+}
+
+/// The media of a received message, ready to be sent again. `.None` if there is nothing to send.
+pub fn resend_media(m: bloodgram.tl.MessageMedia) -> Option<bloodgram.tl.InputMedia> { again(m, FileInfo {}) }
+
+priv fn again(m: bloodgram.tl.MessageMedia, i: FileInfo) -> Option<bloodgram.tl.InputMedia> {
+    match m {
+        .Photo { photo, ttl_seconds, .. } => {
+            let .Some(.Photo(p)) = photo else { return .None }
+            .Some(.Photo { spoiler: i.spoiler, id: .InputPhoto { id: p.id, access_hash: p.access_hash, file_reference: p.file_reference.clone() }, ttl_seconds })
+        },
+        .Document(d) => {
+            let .Some(.Document(x)) = d.document else { return .None }
+            .Some(.Document { spoiler: i.spoiler, id: .InputDocument { id: x.id, access_hash: x.access_hash, file_reference: x.file_reference.clone() }, ttl_seconds: d.ttl_seconds })
+        },
+        .Contact { phone_number, first_name, last_name, vcard, .. } => .Some(.Contact { phone_number: phone_number.clone(), first_name: first_name.clone(), last_name: last_name.clone(), vcard: vcard.clone() }),
+        .Dice { emoticon, .. } => .Some(.Dice { emoticon: emoticon.clone() }),
+        .Geo { geo: .GeoPoint { long, lat, .. } } => .Some(.GeoPoint { geo_point: .InputGeoPoint { lat, long } }),
+        _ => .None,
+    }
+}
+
+/// The file in a message; `.None` if it holds none.
+pub fn message_file(m: bloodgram.tl.Message) -> Option<RemoteFile> {
+    let .Message(d) = m else { return .None }
+    match d.media ?? bloodgram.tl.MessageMedia.Empty {
+        .Photo { photo: .Some(p), .. } => photo_file(p),
+        .Document(x) => if x.document is .Some(f) { document_file(f) } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn Client.send_location(chat: Who, latitude: f64, longitude: f64, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_media(chat, .GeoPoint { geo_point: .InputGeoPoint { lat: latitude, long: longitude } }, "", o)?
+}
+
+pub fn Client.send_venue(chat: Who, latitude: f64, longitude: f64, title: str, address: str, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_media(chat, .Venue { geo_point: .InputGeoPoint { lat: latitude, long: longitude }, title: title.clone(), address: address.clone(), provider: "", venue_id: "", venue_type: "" }, "", o)?
+}
+
+pub fn Client.send_contact(chat: Who, phone: str, first_name: str, last_name: str = "", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_media(chat, .Contact { phone_number: phone.clone(), first_name: first_name.clone(), last_name: last_name.clone(), vcard: "" }, "", o)?
+}
+
+/// Sends an animated emoji with a random value, such as a die or a dart.
+pub fn Client.send_dice(chat: Who, emoji: str = "🎲", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_media(chat, .Dice { emoticon: emoji.clone() }, "", o)?
+}
+
+/// Sends a text whose preview shows the page at `url`, which the text need not contain.
+pub fn Client.send_web_page(chat: Who, url: str, text: str = "", large: bool = false, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.send_media(chat, .WebPage { force_large_media: large, url: url.clone() }, text, o)?
+}
+
+priv fn styled(t: Text) -> bloodgram.tl.TextWithEntities { bloodgram.tl.TextWithEntities { text: t.text.clone(), entities: (t.entities ?? []).clone() } }
+
+/// A checklist. The points get the numbers 1, 2, 3 and so on.
+pub fn Client.send_checklist(chat: Who, title: str, points: Vec<str>, others_can_add: bool = false, others_can_check: bool = false, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let todo = bloodgram.tl.TodoList { others_can_append: others_can_add, others_can_complete: others_can_check, title: styled(read_text(title, o.markup)?), list: todo_items(points, 1, o.markup)? }
+    Client.send_media(chat, .Todo { todo }, "", o)?
+}
+
+priv fn todo_items(points: Vec<str>, first: i32, how: Markup) -> Vec<bloodgram.tl.TodoItem> needs { Client } fails { bloodgram.MarkupError } {
+    let list: Vec<bloodgram.tl.TodoItem> = []
+    for p in points { list.push(bloodgram.tl.TodoItem { id: first + list.len().to_i32(), title: styled(read_text(p, how)?) }) }
+    list
+}
+
+/// Adds points to a checklist; `first` is the number of the first new one.
+pub fn Client.add_checklist_tasks(chat: Who, id: i32, first: i32, points: Vec<str>, markup: Markup = .Plain) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    Client.answered(bloodgram.tl.Api.messages_append_todo_list(bloodgram.tl.MessagesAppendTodoList { peer: Client.input_peer(chat)?, msg_id: id, list: todo_items(points, first, markup)? })?)
+}
+
+/// Checks and unchecks points of a checklist by their numbers.
+pub fn Client.mark_checklist_tasks_as_done(chat: Who, id: i32, done: Vec<i32>, not_done: Vec<i32> = []) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_toggle_todo_completed(bloodgram.tl.MessagesToggleTodoCompleted { peer: Client.input_peer(chat)?, msg_id: id, completed: done.clone(), incompleted: not_done.clone() })?)
+}
+
+pub struct PollOptions {
+    pub public_voters: bool = false
+    pub several_answers: bool = false
+    /// The places of the right answers, from 0. Makes the poll a quiz.
+    pub correct: Vec<i32> = []
+    /// Shown after a wrong answer in a quiz.
+    pub explanation: Option<str> = .None
+    /// Closes the poll after so many seconds.
+    pub open_seconds: Option<i32> = .None
+}
+
+pub fn Client.send_poll(chat: Who, question: str, answers: Vec<str>, p: PollOptions = PollOptions {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let list: Vec<bloodgram.tl.PollAnswer> = []
+    for a in answers { list.push(.InputPollAnswer { text: styled(read_text(a, o.markup)?) }) }
+    let quiz = !p.correct.is_empty()
+    let why: Text = if p.explanation is .Some(e) { read_text(e, o.markup)? } else { Text { text: "", entities: .None } }
+    let poll = bloodgram.tl.Poll { id: 0, public_voters: p.public_voters, multiple_choice: p.several_answers, quiz, question: styled(read_text(question, o.markup)?), answers: list, close_period: p.open_seconds, hash: 0 }
+    Client.send_media(chat, .Poll {
+        poll, correct_answers: if quiz { .Some(p.correct.clone()) } else { .None },
+        solution: if p.explanation is .Some(_) { .Some(why.text.clone()) } else { .None }, solution_entities: if p.explanation is .Some(_) { .Some(why.entities ?? []) } else { .None },
+    }, "", o)?
+}
+
+/// The poll in a message.
+priv fn poll_in(chat: Who, id: i32) -> bloodgram.tl.Poll needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let found = Client.get_messages(chat, [id])?
+    if !found.is_empty() { if found[0] is .Message(d) { if d.media is .Some(.Poll { poll, .. }) { return poll.clone() } } }
+    fail bloodgram.tl.ApiError.Rpc { code: 400, message: "MESSAGE_POLL_CLOSED" }
+}
+
+/// Votes for the answers at the places `choices`, counted from 0. An empty list takes the vote back.
+pub fn Client.vote_poll(chat: Who, id: i32, choices: Vec<u64>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let options: Vec<bloodgram.tl.Blob> = []
+    if !choices.is_empty() {
+        let poll = poll_in(chat, id)?
+        for c in choices { if c < poll.answers.len() { if poll.answers[c] is .PollAnswer { option, .. } { options.push(option.clone()) } } }
+    }
+    Client.answered(bloodgram.tl.Api.messages_send_vote(bloodgram.tl.MessagesSendVote { peer: Client.input_peer(chat)?, msg_id: id, options })?)
+}
+
+pub fn Client.retract_vote(chat: Who, id: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.vote_poll(chat, id, [])? }
+
+/// Closes a poll for good.
+pub fn Client.stop_poll(chat: Who, id: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let poll = poll_in(chat, id)?
+    poll.closed = true
+    Client.answered(bloodgram.tl.Api.messages_edit_message(bloodgram.tl.MessagesEditMessage { peer: Client.input_peer(chat)?, id, media: .Some(.Poll { poll }) })?)
+}
+
+/// Puts another file or other media in place of the one in the message.
+pub fn Client.edit_message_media(chat: Who, id: i32, media: bloodgram.tl.InputMedia, caption: str = "", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let peer = Client.input_peer(chat)?
+    let t = read_text(caption, o.markup)?
+    let answer = bloodgram.tl.Api.messages_edit_message(bloodgram.tl.MessagesEditMessage { invert_media: o.text_first, peer: peer.clone(), id, message: .Some(t.text.clone()), media: .Some(media.clone()), reply_markup: o.keyboard.clone(), entities: t.entities.clone() })?
+    first_message(answer, peer, t)?
+}
+
+/// Sends the whole album that message `id` belongs to, without a word about where it came from.
+pub fn Client.copy_media_group(to: Who, from: Who, id: i32, o: Send = Send {}) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let ids: Vec<i32> = []
+    for m in Client.get_media_group(from, id)? { if m is .Message(d) { ids.push(d.id) } }
+    Client.forward_messages(to, from, ids, true, false, o)?
+}
+
+/// The messages of the album that message `id` belongs to, or that message alone.
+pub fn Client.get_media_group(chat: Who, id: i32) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let near: Vec<i32> = []
+    for i in 0..19 { if id - 9 + i.to_i32() > 0 { near.push(id - 9 + i.to_i32()) } }
+    let found = Client.get_messages(chat, near)?
+    let album: Option<i64> = .None
+    for m in found { if m is .Message(d) { if d.id == id { album = d.grouped_id } } }
+    let out: Vec<bloodgram.tl.Message> = []
+    for m in found { if m is .Message(d) { if d.id == id || (album is .Some(_) && d.grouped_id == album) { out.push(m.clone()) } } }
+    out
+}
