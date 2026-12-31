@@ -1,0 +1,97 @@
+namespace bloodgram.mtproto
+
+fn srp_hx(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "srp small-prime reference vector (PH1, PH2, v, g_a, M1)" {
+    let p = srp_hx("80000087")?
+    let g = 3u32
+    let pw = std.bytes.of_str("correct horse battery staple")
+    let s1 = std.bytes.of_str("salt1_example")
+    let s2 = std.bytes.of_str("salt2_example")
+    let a = srp_hx("12345678")?
+    let g_b = srp_hx("1e408060")?
+
+    let ph1 = srp_ph1(pw, s1, s2)
+    assert std.enc.hex_str(ph1) == "0f04a980a6af6f75f2359da28e58fe1981b012107876fa9bb80df244901067e7"
+
+    let ph2 = srp_ph2_with_iters(pw, s1, s2, 10u32)?
+    assert std.enc.hex_str(ph2) == "53cc4103e3294aaf59d672fe29fc7bc2cedcbe11c8cdeec2097fd0cc73fbe8f0"
+
+    let v = srp_new_password_hash_with_iters(pw, s1, s2, g, p, 10u32)?
+    assert std.enc.hex_str(v) == "48944cfc"
+
+    let res = srp_check_core(pw, s1, s2, g, p, g_b, a, 10u32)?
+    assert std.enc.hex_str(res.a_pub) == "1aec7b6f"
+    assert std.enc.hex_str(res.m1) == "fd33d466fe9635e94377203580959ef34031a5e49266eeaafd64ef6f63d08d9a"
+}
+
+test "srp rejects bad DH params, bad g_b, and zero client secret" {
+    let pw = std.bytes.of_str("pw")
+    let s1 = std.bytes.of_str("s1")
+    let s2 = std.bytes.of_str("s2")
+    let a = srp_hx("12345678")?
+    let p_small = srp_hx("80000087")?
+
+    // Full srp_check rejects non-2048-bit prime
+    let r_p = try {
+        let _ = srp_check(pw, s1, s2, 3u32, p_small, srp_hx("1e408060")?, a, [])?
+        false
+    } catch { SrpError.InvalidDhParams(DhError.InvalidPrimeBits { .. }) => true, _ => false }
+    assert r_p
+
+    // srp_new_password_hash rejects invalid generator for known 2048-bit prime
+    let p2048 = srp_hx(KNOWN_DH_PRIME_HEX)?
+    let r_g = try {
+        let _ = srp_new_password_hash(pw, s1, s2, 2u32, p2048, [])?
+        false
+    } catch { SrpError.InvalidDhParams(DhError.InvalidGenerator { g }) => g == 2u32, _ => false }
+    assert r_g
+
+    // Zero g_b rejected
+    let r_gb0 = try {
+        let _ = srp_check_core(pw, s1, s2, 3u32, p_small, [0u8, 0u8, 0u8, 0u8], a, 1u32)?
+        false
+    } catch { SrpError.InvalidServerPublic => true, _ => false }
+    assert r_gb0
+
+    // g_b >= p rejected
+    let r_gbp = try {
+        let _ = srp_check_core(pw, s1, s2, 3u32, p_small, p_small, a, 1u32)?
+        false
+    } catch { SrpError.InvalidServerPublic => true, _ => false }
+    assert r_gbp
+
+    // Zero client secret a rejected
+    let r_a0 = try {
+        let _ = srp_check_core(pw, s1, s2, 3u32, p_small, srp_hx("1e408060")?, [0u8, 0u8], 1u32)?
+        false
+    } catch { SrpError.InvalidClientSecret => true, _ => false }
+    assert r_a0
+}
+
+@tag("slow")
+test "srp full 2048-bit and 100000-round PBKDF2 end-to-end" {
+    let p = srp_hx(KNOWN_DH_PRIME_HEX)?
+    let g = 3u32
+    let pw = std.bytes.of_str("telegram_2fa_password")
+    let s1 = std.bytes.of_str("server_salt1_bytes")
+    let s2 = std.bytes.of_str("server_salt2_bytes")
+    let v = srp_new_password_hash(pw, s1, s2, g, p, [])?
+    assert v.len() == 256
+
+    let a: Vec<u8> = Vec.filled(256, 0x33u8)
+    let b: Vec<u8> = Vec.filled(256, 0x55u8)
+    let g_pad: Vec<u8> = Vec.filled(256, 0u8)
+    g_pad[255] = 3u8
+    let hk = std.crypto.Sha256.new()
+    hk.update(p)
+    hk.update(g_pad)
+    let k = hk.finish()
+    let k_v = mul_mod_be(k, v, p)?
+    let g_b_pow = modexp(g_pad, b, p)?
+    let g_b = add_mod_be(k_v, g_b_pow, p)?
+
+    let res = srp_check(pw, s1, s2, g, p, g_b, a, [])?
+    assert res.a_pub.len() == 256
+    assert !is_zero_be(res.m1)
+}

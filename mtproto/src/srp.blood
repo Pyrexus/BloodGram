@@ -1,0 +1,220 @@
+namespace bloodgram.mtproto
+
+/// Standard Telegram SRP-6a PBKDF2-HMAC-SHA512 iteration count (`api_srp.html`).
+pub const SRP_PBKDF2_ITERATIONS: u32 = 100000u32
+
+/// Output of Telegram 2FA SRP password check (`InputCheckPasswordSRP` fields `A` and `M1`).
+@derive(Eq, Show)
+pub struct SrpCheckResult {
+    /// Client public value `g_a = g^a mod p` (big-endian, padded to `p.len()` bytes = 256 for 2048-bit).
+    pub a_pub: Vec<u8>
+    /// 32-byte client proof `M1`.
+    pub m1: [u8; 32]
+}
+
+/// Errors returned by Telegram 2FA SRP operations.
+@derive(Copy, Eq, Show)
+pub enum SrpError {
+    /// Diffie-Hellman prime `p` or generator `g` failed validation.
+    InvalidDhParams(DhError),
+    /// Server public value `g_b` (`srp_B`) is `0`, `>= p`, or yields `t = (g_b - k*v) mod p == 0`.
+    InvalidServerPublic,
+    /// Client secret exponent `a` is empty or zero.
+    InvalidClientSecret,
+    /// Scrambling parameter `u = H(g_a | g_b)` evaluated to zero.
+    ZeroScramblingParam,
+    /// Underlying PBKDF2 error.
+    Pbkdf2(std.crypto.Pbkdf2Error),
+    /// Underlying bignum error.
+    Bignum(BignumError),
+}
+
+/// Salted hash `SH(data, salt) = SHA256(salt || data || salt)`.
+pub fn srp_sh(data: [u8], salt: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update(salt)
+    h.update(data)
+    h.update(salt)
+    h.finish()
+}
+
+/// Primary password hash `PH1(password, salt1, salt2) = SH(SH(password, salt1), salt2)`.
+pub fn srp_ph1(password: [u8], salt1: [u8], salt2: [u8]) -> [u8; 32] {
+    let inner = srp_sh(password, salt1)
+    srp_sh(inner, salt2)
+}
+
+/// Secondary password hash `PH2` with a configurable PBKDF2 iteration count:
+/// `SH(PBKDF2-HMAC-SHA512(PH1(password, salt1, salt2), salt1, iterations, 64), salt2)`.
+pub fn srp_ph2_with_iters(
+    password: [u8],
+    salt1: [u8],
+    salt2: [u8],
+    iterations: u32,
+) -> [u8; 32] fails { SrpError } {
+    let ph1 = srp_ph1(password, salt1, salt2)
+    let dk: [u8; 64] = [0u8; 64]
+    try {
+        std.crypto.pbkdf2_hmac_sha512_into(ph1, salt1, iterations, mut dk)?
+    } catch { e => fail SrpError.Pbkdf2(e) }
+    srp_sh(dk, salt2)
+}
+
+/// Secondary password hash `PH2(password, salt1, salt2)` using Telegram's 100,000 PBKDF2 rounds.
+pub fn srp_ph2(password: [u8], salt1: [u8], salt2: [u8]) -> [u8; 32] fails { SrpError } {
+    srp_ph2_with_iters(password, salt1, salt2, SRP_PBKDF2_ITERATIONS)?
+}
+
+priv fn pad_be_exact(b: [u8], len: u64) -> Vec<u8> fails { SrpError } {
+    let start: u64 = 0
+    while start < b.len() && b[start] == 0u8 { start += 1 }
+    let trimmed = b[start..b.len()]
+    if trimmed.len() > len { fail SrpError.InvalidServerPublic }
+    let out: Vec<u8> = Vec.filled(len, 0u8)
+    let off = len - trimmed.len()
+    for i in 0..trimmed.len() {
+        out[off + i] = trimmed[i]
+    }
+    out
+}
+
+priv fn u32_to_be_padded(v: u32, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(len, 0u8)
+    if len >= 4 {
+        std.bytes.store_u32_be_slice(mut out, len - 4, v)
+    } else if len > 0 {
+        let tmp: [u8; 4] = [0u8; 4]
+        std.bytes.store_u32_be_slice(mut tmp, 0, v)
+        for i in 0..len {
+            out[i] = tmp[4 - len + i]
+        }
+    }
+    out
+}
+
+/// Core SRP-6a password check parameterized by `iterations` and operating at `p.len()` byte width
+/// (without enforcing 2048-bit prime size; callers in production must use [[srp_check]]).
+pub fn srp_check_core(
+    password: [u8],
+    salt1: [u8],
+    salt2: [u8],
+    g: u32,
+    p: [u8],
+    g_b: [u8],
+    a: [u8],
+    iterations: u32,
+) -> SrpCheckResult fails { SrpError } {
+    if is_zero_be(a) { fail SrpError.InvalidClientSecret }
+    if is_zero_be(g_b) || cmp_be(g_b, p) != std.Ordering.Less {
+        fail SrpError.InvalidServerPublic
+    }
+    let width = p.len()
+    let p_pad = pad_be_exact(p, width)?
+    let g_pad = u32_to_be_padded(g, width)
+    let g_b_pad = pad_be_exact(g_b, width)?
+
+    // k = H(p | g)
+    let hk = std.crypto.Sha256.new()
+    hk.update(p_pad)
+    hk.update(g_pad)
+    let k = hk.finish()
+
+    // x = PH2(password, salt1, salt2)
+    let x = srp_ph2_with_iters(password, salt1, salt2, iterations)?
+
+    // v = g^x mod p
+    let v = try { modexp(g_pad, x, p_pad)? } catch { e => fail SrpError.Bignum(e) }
+
+    // k_v = (k * v) mod p
+    let k_v = try { mul_mod_be(k, v, p_pad)? } catch { e => fail SrpError.Bignum(e) }
+
+    // g_a = g^a mod p
+    let g_a = try { modexp(g_pad, a, p_pad)? } catch { e => fail SrpError.Bignum(e) }
+
+    // u = H(g_a | g_b)
+    let hu = std.crypto.Sha256.new()
+    hu.update(g_a)
+    hu.update(g_b_pad)
+    let u = hu.finish()
+    if is_zero_be(u) { fail SrpError.ZeroScramblingParam }
+
+    // t = (g_b - k_v) mod p
+    let t = try { sub_mod_be(g_b_pad, k_v, p_pad)? } catch { e => fail SrpError.Bignum(e) }
+    if is_zero_be(t) { fail SrpError.InvalidServerPublic }
+
+    // exp = a + u * x
+    let ux = mul_be(u, x)
+    let exp = add_be(a, ux)
+
+    // s_a = t^(a + u * x) mod p
+    let s_a = try { modexp(t, exp, p_pad)? } catch { e => fail SrpError.Bignum(e) }
+
+    // k_a = H(s_a)
+    let k_a = std.crypto.sha256(s_a)
+
+    // M1 = H((H(p) xor H(g)) | H(salt1) | H(salt2) | g_a | g_b | k_a)
+    let hp = std.crypto.sha256(p_pad)
+    let hg = std.crypto.sha256(g_pad)
+    let h_pg: [u8; 32] = [0u8; 32]
+    for i in 0..32 { h_pg[i] = hp[i] ^ hg[i] }
+    let h_s1 = std.crypto.sha256(salt1)
+    let h_s2 = std.crypto.sha256(salt2)
+
+    let hm = std.crypto.Sha256.new()
+    hm.update(h_pg)
+    hm.update(h_s1)
+    hm.update(h_s2)
+    hm.update(g_a)
+    hm.update(g_b_pad)
+    hm.update(k_a)
+    let m1 = hm.finish()
+
+    SrpCheckResult { a_pub: g_a, m1 }
+}
+
+/// Computes Telegram 2FA SRP password check `(A, M1)` per `api_srp.html`.
+/// Validates that `p` is a 2048-bit safe prime (using `dh_random` if not the known prime),
+/// `g` is valid for `p`, `0 < g_b < p`, and `a > 0`.
+/// Pure: caller supplies the 256-byte random client exponent `a` and Miller-Rabin `dh_random`.
+pub fn srp_check(
+    password: [u8],
+    salt1: [u8],
+    salt2: [u8],
+    g: u32,
+    p: [u8],
+    g_b: [u8],
+    a: [u8],
+    dh_random: [u8],
+) -> SrpCheckResult fails { SrpError } {
+    try { validate_dh_params(p, g, dh_random)? } catch { e => fail SrpError.InvalidDhParams(e) }
+    srp_check_core(password, salt1, salt2, g, p, g_b, a, SRP_PBKDF2_ITERATIONS)?
+}
+
+/// Computes the new 2FA password hash `v = g^PH2(password, salt1, salt2) mod p` (256-byte big-endian)
+/// per `api_srp.html`. Caller should append 32 random bytes to `salt1` before calling.
+pub fn srp_new_password_hash_with_iters(
+    password: [u8],
+    salt1: [u8],
+    salt2: [u8],
+    g: u32,
+    p: [u8],
+    iterations: u32,
+) -> Vec<u8> fails { SrpError } {
+    let x = srp_ph2_with_iters(password, salt1, salt2, iterations)?
+    let g_pad = u32_to_be_padded(g, p.len())
+    try { modexp(g_pad, x, p)? } catch { e => fail SrpError.Bignum(e) }
+}
+
+/// Computes Telegram's 2FA `new_password_hash` (`v = g^x mod p`, 256 bytes big-endian)
+/// with 100,000 PBKDF2 rounds after validating `(p, g)` (using `dh_random` if `p` is not the known prime).
+pub fn srp_new_password_hash(
+    password: [u8],
+    salt1: [u8],
+    salt2: [u8],
+    g: u32,
+    p: [u8],
+    dh_random: [u8],
+) -> Vec<u8> fails { SrpError } {
+    try { validate_dh_params(p, g, dh_random)? } catch { e => fail SrpError.InvalidDhParams(e) }
+    srp_new_password_hash_with_iters(password, salt1, salt2, g, p, SRP_PBKDF2_ITERATIONS)?
+}
