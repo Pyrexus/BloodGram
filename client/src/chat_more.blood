@@ -1,0 +1,186 @@
+/// The rarer settings of chats, direct messages to channels, and business accounts.
+namespace bloodgram.client
+
+/// What Telegram suggests to do about a chat, such as reporting it.
+pub fn Client.get_chat_settings(chat: Who) -> bloodgram.tl.PeerSettings needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_peer_settings(bloodgram.tl.MessagesGetPeerSettings { peer: Client.input_peer(chat)? })?
+    Client.learn(r.users, r.chats)
+    r.settings
+}
+
+/// The people and chats the account writes with most.
+pub fn Client.get_top_chats(limit: i32 = 30) -> bloodgram.tl.ContactsTopPeers needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.contacts_get_top_peers(bloodgram.tl.ContactsGetTopPeers { correspondents: true, groups: true, channels: true, offset: 0, limit, hash: 0 })?
+    if r is .TopPeers { users, chats, .. } { Client.learn(users, chats) }
+    r
+}
+
+/// The supergroups that can become a channel's discussion group.
+pub fn Client.get_suitable_discussion_chats() -> Vec<bloodgram.tl.Chat> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { learned(bloodgram.tl.Api.channels_get_groups_for_discussion(bloodgram.tl.ChannelsGetGroupsForDiscussion {})?) }
+
+/// The channels that can be shown in the account's profile.
+pub fn Client.get_personal_channels() -> Vec<bloodgram.tl.Chat> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { learned(bloodgram.tl.Api.channels_get_admined_public_channels(bloodgram.tl.ChannelsGetAdminedPublicChannels { for_personal: true })?) }
+
+priv fn learned(c: bloodgram.tl.MessagesChats) -> Vec<bloodgram.tl.Chat> needs { Client } {
+    let chats = chats_of(c)
+    Client.learn([], chats)
+    chats
+}
+
+/// The order of the usernames of the account, or of a channel. Those left out are switched off.
+pub fn Client.reorder_active_usernames(names: Vec<str>, channel: Option<Who> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = if channel is .Some(c) { bloodgram.tl.Api.channels_reorder_usernames(bloodgram.tl.ChannelsReorderUsernames { channel: Client.input_channel(c)?, order: names.clone() })? } else { bloodgram.tl.Api.account_reorder_usernames(bloodgram.tl.AccountReorderUsernames { order: names.clone() })? }
+}
+
+/// The colour of a channel's name and quotes; `.None` goes back to the usual one.
+pub fn Client.set_chat_accent_color(chat: Who, color: Option<i32>, emoji: Option<i64> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_update_color(bloodgram.tl.ChannelsUpdateColor { channel: Client.input_channel(chat)?, color, background_emoji_id: emoji })?) }
+
+pub fn Client.set_chat_profile_accent_color(chat: Who, color: Option<i32>, emoji: Option<i64> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_update_color(bloodgram.tl.ChannelsUpdateColor { for_profile: true, channel: Client.input_channel(chat)?, color, background_emoji_id: emoji })?) }
+
+/// Whether people may write to a channel directly, and for how many Stars.
+pub fn Client.set_chat_direct_messages_group(channel: Who, on: bool, stars: i64 = 0) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_update_paid_messages_price(bloodgram.tl.ChannelsUpdatePaidMessagesPrice { broadcast_messages_allowed: on, channel: Client.input_channel(channel)?, send_paid_messages_stars: stars })?) }
+
+/// The tag shown next to a member's name; `""` removes it.
+pub fn Client.set_chat_member_tag(chat: Who, user: Who, tag: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_edit_chat_participant_rank(bloodgram.tl.MessagesEditChatParticipantRank { peer: Client.input_peer(chat)?, participant: Client.input_peer(user)?, rank: tag.clone() })?) }
+
+/// The part of a profile that opens first: the account's own, or a channel's.
+pub fn Client.set_main_profile_tab(tab: bloodgram.tl.ProfileTab, channel: Option<Who> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = if channel is .Some(c) { bloodgram.tl.Api.channels_set_main_profile_tab(bloodgram.tl.ChannelsSetMainProfileTab { channel: Client.input_channel(c)?, tab: tab.clone() })? } else { bloodgram.tl.Api.account_set_main_profile_tab(bloodgram.tl.AccountSetMainProfileTab { tab: tab.clone() })? }
+}
+
+/// Answers the other side's wish to allow forwarding in a private chat again; `request` is the ID of their message.
+pub fn Client.process_chat_has_protected_content_disable_request(chat: Who, request: i32, accept: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_toggle_no_forwards(bloodgram.tl.MessagesToggleNoForwards { peer: Client.input_peer(chat)?, enabled: !accept, request_msg_id: .Some(request) })?) }
+
+/// Takes a member's reaction off a message.
+pub fn Client.delete_message_reaction(chat: Who, id: i32, user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_delete_participant_reaction(bloodgram.tl.MessagesDeleteParticipantReaction { peer: Client.input_peer(chat)?, msg_id: id, participant: Client.input_peer(user)? })?) }
+
+/// Takes all of a member's reactions off all messages of a chat.
+pub fn Client.delete_all_message_reactions(chat: Who, user: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.messages_delete_participant_reactions(bloodgram.tl.MessagesDeleteParticipantReactions { peer: Client.input_peer(chat)?, participant: Client.input_peer(user)? })? }
+
+/// Adds an answer to a poll that lets people do so.
+pub fn Client.add_poll_option(chat: Who, id: i32, text: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_add_poll_answer(bloodgram.tl.MessagesAddPollAnswer { peer: Client.input_peer(chat)?, msg_id: id, answer: .InputPollAnswer { text: bloodgram.tl.TextWithEntities { text: text.clone(), entities: [] } } })?) }
+
+/// Removes the answer at the place `choice`, counted from 0.
+pub fn Client.delete_poll_option(chat: Who, id: i32, choice: u64) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let poll = poll_in(chat, id)?
+    if choice < poll.answers.len() {
+        if poll.answers[choice] is .PollAnswer { option, .. } {
+            Client.answered(bloodgram.tl.Api.messages_delete_poll_answer(bloodgram.tl.MessagesDeletePollAnswer { peer: Client.input_peer(chat)?, msg_id: id, option: option.clone() })?)
+            return
+        }
+    }
+    fail bloodgram.tl.ApiError.Rpc { code: 400, message: "OPTION_INVALID" }
+}
+
+/// Changes a checklist as a whole. Points keep their numbers from 1 on.
+pub fn Client.edit_message_checklist(chat: Who, id: i32, title: str, points: Vec<str>, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let todo = bloodgram.tl.TodoList { title: styled(read_text(title, o.markup)?), list: todo_items(points, 1, o.markup)? }
+    Client.edit_message_media(chat, id, .Todo { todo }, "", o)?
+}
+
+/// Rewrites a text: in another language, in the given tone, or with emoji.
+pub fn Client.compose_text_with_ai(text: str, translate_to: Option<str> = .None, tone: Option<bloodgram.tl.InputAiComposeTone> = .None, emoji: bool = false) -> bloodgram.tl.MessagesComposedMessageWithAI needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    bloodgram.tl.Api.messages_compose_message_with_ai(bloodgram.tl.MessagesComposeMessageWithAI { emojify: emoji, text: bloodgram.tl.TextWithEntities { text: text.clone(), entities: [] }, translate_to_lang: translate_to.clone(), tone: tone.clone() })?
+}
+
+/// Corrects the spelling and grammar of a text.
+pub fn Client.fix_text_with_ai(text: str) -> bloodgram.tl.MessagesComposedMessageWithAI needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_compose_message_with_ai(bloodgram.tl.MessagesComposeMessageWithAI { proofread: true, text: bloodgram.tl.TextWithEntities { text: text.clone(), entities: [] } })? }
+
+/// The people who wrote to a channel directly. `chat` is the channel's group for direct messages.
+pub fn Client.get_direct_messages_topics(chat: Who, limit: i32 = 100) -> bloodgram.tl.MessagesSavedDialogs needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_saved_dialogs(bloodgram.tl.MessagesGetSavedDialogs { parent_peer: .Some(Client.input_peer(chat)?), offset_date: 0, offset_id: 0, offset_peer: .Empty, limit, hash: 0 })?
+    match r {
+        .SavedDialogs { users, chats, .. } => Client.learn(users, chats),
+        .Slice { users, chats, .. } => Client.learn(users, chats),
+        .NotModified { .. } => {},
+    }
+    r
+}
+
+/// What one person and the channel wrote each other.
+pub fn Client.get_direct_messages_chat_topic_history(chat: Who, person: Who, before: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    read_messages(bloodgram.tl.Api.messages_get_saved_history(bloodgram.tl.MessagesGetSavedHistory { parent_peer: .Some(Client.input_peer(chat)?), peer: Client.input_peer(person)?, offset_id: before, offset_date: 0, add_offset: 0, limit, max_id: 0, min_id: 0, hash: 0 })?)
+}
+
+pub fn Client.delete_direct_messages_chat_topic_history(chat: Who, person: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.MessagesDeleteSavedHistory { parent_peer: .Some(Client.input_peer(chat)?), peer: Client.input_peer(person)?, max_id: 0 }
+    loop { if bloodgram.tl.Api.messages_delete_saved_history(q.clone())?.offset == 0 { return } }
+}
+
+pub fn Client.set_direct_messages_chat_topic_is_marked_as_unread(chat: Who, person: Who, unread: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.messages_mark_dialog_unread(bloodgram.tl.MessagesMarkDialogUnread { unread, parent_peer: .Some(Client.input_peer(chat)?), peer: .InputDialogPeer { peer: Client.input_peer(person)? } })?
+}
+
+/// Forwards the whole album that message `id` belongs to.
+pub fn Client.forward_media_group(to: Who, from: Who, id: i32, o: Send = Send {}) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let ids: Vec<i32> = []
+    for m in Client.get_media_group(from, id)? { if m is .Message(d) { ids.push(d.id) } }
+    Client.forward_messages(to, from, ids, false, false, o)?
+}
+
+/// Sends a file that is already on Telegram's servers, such as one from a received message.
+pub fn Client.send_cached_media(chat: Who, media: bloodgram.tl.MessageMedia, caption: str = "", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let again = resend_media(media) ?? fail bloodgram.tl.ApiError.Rpc { code: 400, message: "MEDIA_EMPTY" }
+    Client.send_media(chat, again, caption, o)?
+}
+
+/// Sends photos and videos that can be seen for `stars`.
+pub fn Client.send_paid_media(chat: Who, stars: i64, items: Vec<AlbumItem>, caption: str = "", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    let list: Vec<bloodgram.tl.InputMedia> = []
+    for i in items { list.push(build_media(i.file, if i.kind is .Video { .Video } else { .Photo }, i.info)?) }
+    Client.send_media(chat, .PaidMedia { stars_amount: stars, extended_media: list }, caption, o)?
+}
+
+/// Sends a long text with headings, tables and pictures, written as HTML.
+pub fn Client.send_rich_message(chat: Who, html: str, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    let peer = Client.input_peer(chat)?
+    let answer = bloodgram.tl.Api.messages_send_message(bloodgram.tl.MessagesSendMessage {
+        silent: o.silent, noforwards: o.protect, peer: peer.clone(), reply_to: reply_of(o), message: "", random_id: random_id()?, reply_markup: o.keyboard.clone(), schedule_date: o.at, send_as: sender_of(o)?, effect: o.effect, allow_paid_stars: o.pay_stars,
+        rich_message: .Some(.HTML { html: html.clone() }),
+    })?
+    first_message(answer, peer, Text { text: "", entities: .None })?
+}
+
+/// Stores an unfinished long text, written as HTML.
+pub fn Client.send_rich_message_draft(chat: Who, html: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.messages_save_draft(bloodgram.tl.MessagesSaveDraft { peer: Client.input_peer(chat)?, message: "", rich_message: .Some(.HTML { html: html.clone() }) })? }
+
+/// How a business account and the bot are connected.
+pub fn Client.get_business_connection(id: str) -> Option<bloodgram.tl.BotBusinessConnection> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let u = bloodgram.tl.Api.account_get_bot_business_connection(bloodgram.tl.AccountGetBotBusinessConnection { connection_id: id.clone() })?
+    Client.answered(u)
+    if u is .Updates { updates, .. } { for x in updates { if x is .BotBusinessConnect { connection, .. } { return .Some(connection.clone()) } } }
+    .None
+}
+
+/// Goes around another `Api` and sends everything in the name of the business account behind
+/// `connection`: `provide { Business(id) } { Client.delete_messages(..)? }`.
+pub layer Business(move connection: str): bloodgram.tl.Api needs { bloodgram.tl.Api } {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.invoke(bloodgram.tl.encode(bloodgram.tl.InvokeWithBusinessConnection { connection_id: connection.clone(), query: bloodgram.tl.Query { data: query.clone() } }))? }
+}
+
+pub fn Client.delete_business_messages(connection: str, ids: Vec<i32>) -> i32 needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    provide { Business(connection.clone()) } { bloodgram.tl.Api.messages_delete_messages(bloodgram.tl.MessagesDeleteMessages { revoke: true, id: ids.clone() })?.pts_count }
+}
+
+pub fn Client.get_business_account_star_balance(connection: str) -> bloodgram.tl.StarsAmount needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    provide { Business(connection.clone()) } { bloodgram.tl.Api.payments_get_stars_status(bloodgram.tl.PaymentsGetStarsStatus { peer: .Me })?.balance }
+}
+
+pub fn Client.get_business_account_gifts(connection: str, offset: str = "", limit: i32 = 100) -> bloodgram.tl.PaymentsSavedStarGifts needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    provide { Business(connection.clone()) } { bloodgram.tl.Api.payments_get_saved_star_gifts(bloodgram.tl.PaymentsGetSavedStarGifts { peer: .Me, offset: offset.clone(), limit })? }
+}
+
+/// Moves Stars from the business account to the bot.
+pub fn Client.transfer_business_account_stars(connection: str, stars: i64) -> bloodgram.tl.PaymentsPaymentResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    provide { Business(connection.clone()) } { Client.pay_with_stars(.BusinessBotTransferStars { bot: .Me, stars })? }
+}
+
+/// Who takes part in a group call or video chat.
+pub fn Client.get_call_members(call: bloodgram.tl.InputGroupCall, offset: str = "", limit: i32 = 100) -> bloodgram.tl.PhoneGroupParticipants needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let r = bloodgram.tl.Api.phone_get_group_participants(bloodgram.tl.PhoneGetGroupParticipants { call: call.clone(), ids: [], sources: [], offset: offset.clone(), limit })?
+    Client.learn(r.users, r.chats)
+    r
+}
+
+/// Agrees to Telegram's terms, which `SignUpNeeded` or `help.getTermsOfServiceUpdate` brought.
+pub fn Client.accept_terms_of_service(terms: bloodgram.tl.HelpTermsOfService) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.help_accept_terms_of_service(bloodgram.tl.HelpAcceptTermsOfService { id: terms.id.clone() })? }
