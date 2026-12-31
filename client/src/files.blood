@@ -1,0 +1,226 @@
+/// Sending and fetching files.
+/// See [Uploading and Downloading Files](https://core.telegram.org/api/files).
+namespace bloodgram.client
+
+/// The size of the parts files travel in. Telegram recommends the largest one it allows.
+pub const PART_SIZE: u64 = 524288
+
+/// Files above this size are sent as "big" files, which have no checksum.
+priv const BIG_FILE: u64 = 10485760
+
+/// Parts on their way at the same time.
+priv const WINDOW: u64 = 4
+
+/// Hears how far a transfer is. Provide a layer of your own to show it; by default nobody listens.
+pub shareable service Progress default Progress.Quiet {
+    /// `total` is 0 while the size is unknown.
+    fn step(done: u64, total: u64);
+}
+
+pub layer Progress.Quiet: Progress {
+    fn step(_done: u64, _total: u64) {}
+}
+
+@derive(std.Eq, std.Show)
+pub enum TransferError {
+    Api(bloodgram.tl.ApiError),
+    /// A local file could not be read or written.
+    Io { detail: str },
+    /// The file is empty; Telegram accepts no empty files.
+    Empty,
+    /// Telegram did not store a part.
+    Refused { part: u64 },
+    /// The file ended before the size Telegram gave for it.
+    Short { got: u64, size: u64 },
+}
+
+priv struct Part { index: u64, data: Vec<u8> }
+
+/// Sends `data` and returns what a request such as `messages.sendMedia` needs to use it.
+pub fn upload_bytes(name: str, data: Vec<u8>) -> bloodgram.tl.InputFile needs { bloodgram.tl.Api, Progress, std.sys.Random, std.tasks.Tasks } fails { TransferError } {
+    let size = data.len()
+    if size == 0 { fail TransferError.Empty }
+    let id = new_file_id()?
+    let done: u64 = 0
+    while done < size {
+        let parts: Vec<Part> = []
+        for i in 0..WINDOW {
+            let from = done + i * PART_SIZE
+            if from >= size { break }
+            parts.push(Part { index: from / PART_SIZE, data: data[from..std.num.min(from + PART_SIZE, size)].to_vec() })
+        }
+        send_parts(id, size, parts)?
+        done = std.num.min(done + WINDOW * PART_SIZE, size)
+        Progress.step(done, size)
+    }
+    let sum = if size > BIG_FILE { "" } else { std.enc.hex_str(std.crypto.md5(data)) }
+    uploaded(id, size, name, sum)
+}
+
+/// Sends the file at `path`. Large files are read piece by piece.
+pub fn upload_file(path: str) -> bloodgram.tl.InputFile needs { bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { TransferError } {
+    let name = std.path.file_name(path) ?? "file"
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail TransferError.Io { detail: "cannot read $path" } }
+    let size = info.len
+    if size <= BIG_FILE {
+        let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail TransferError.Io { detail: "cannot read $path" } }
+        return upload_bytes(name, data)?
+    }
+    let id = new_file_id()?
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => fail TransferError.Io { detail: "cannot read $path" } }
+    defer std.sys.close_quiet(move file)
+    let done: u64 = 0
+    while done < size {
+        let parts: Vec<Part> = []
+        for i in 0..WINDOW {
+            let from = done + i * PART_SIZE
+            if from >= size { break }
+            let data = std.sys.Fs.read_exact_at(file, from, std.num.min(PART_SIZE, size - from)) catch { std.sys.IoError { .. } => fail TransferError.Io { detail: "cannot read $path" } }
+            parts.push(Part { index: from / PART_SIZE, data })
+        }
+        send_parts(id, size, parts)?
+        done = std.num.min(done + WINDOW * PART_SIZE, size)
+        Progress.step(done, size)
+    }
+    uploaded(id, size, name, "")
+}
+
+priv fn new_file_id() -> i64 needs { std.sys.Random } fails { TransferError } {
+    let bytes = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => fail TransferError.Io { detail: "the system gives no random numbers" } }
+    std.bytes.load_u64_le(bytes, 0).cast_signed()
+}
+
+priv fn part_count(size: u64) -> i32 { ((size + PART_SIZE - 1) / PART_SIZE).to_i32() }
+
+priv fn uploaded(id: i64, size: u64, name: str, sum: str) -> bloodgram.tl.InputFile {
+    if size > BIG_FILE { .Big { id, parts: part_count(size), name: name.clone() } } else { .InputFile { id, parts: part_count(size), name: name.clone(), md5_checksum: sum.clone() } }
+}
+
+/// Sends `parts` side by side and waits for all of them.
+priv fn send_parts(id: i64, size: u64, parts: Vec<Part>) needs { bloodgram.tl.Api, std.tasks.Tasks } fails { TransferError } {
+    let answers = std.tasks.par_map(parts, { p =>
+        let bytes = bloodgram.tl.Blob { data: p.data.clone() }
+        let r: Result<bool, bloodgram.tl.ApiError> = try {
+            if size > BIG_FILE {
+                bloodgram.tl.Api.upload_save_big_file_part(bloodgram.tl.UploadSaveBigFilePart { file_id: id, file_part: p.index.to_i32(), file_total_parts: part_count(size), bytes })?
+            } else {
+                bloodgram.tl.Api.upload_save_file_part(bloodgram.tl.UploadSaveFilePart { file_id: id, file_part: p.index.to_i32(), bytes })?
+            }
+        }
+        r
+    })
+    for i in 0..answers.len() {
+        match answers[i] {
+            .Ok(stored) => if !stored { fail TransferError.Refused { part: parts[i].index } },
+            .Err(e) => fail TransferError.Api(e.clone()),
+        }
+    }
+}
+
+/// A file on Telegram's servers. The reference inside `location` runs out after some time:
+/// on `FILE_REFERENCE_EXPIRED`, fetch the message again and take the file from there.
+pub struct RemoteFile {
+    pub location: bloodgram.tl.InputFileLocation
+    /// In bytes, or 0 if unknown.
+    pub size: u64 = 0
+    pub dc: i32 = 0
+}
+
+/// The document itself; `.None` if Telegram no longer has it.
+pub fn document_file(d: bloodgram.tl.Document) -> Option<RemoteFile> {
+    let .Document(x) = d else { return .None }
+    .Some(RemoteFile { location: .Document { id: x.id, access_hash: x.access_hash, file_reference: x.file_reference.clone(), thumb_size: "" }, size: x.size.to_u64(), dc: x.dc_id })
+}
+
+/// The photo in its largest size; `.None` if Telegram no longer has it.
+pub fn photo_file(p: bloodgram.tl.Photo) -> Option<RemoteFile> {
+    let .Photo(x) = p else { return .None }
+    let best: u64 = 0
+    let name = ""
+    for s in x.sizes {
+        let (kind, size): (str, u64) = match s {
+            .PhotoSize { type, size, .. } => (type.clone(), size.to_u64()),
+            .Progressive { type, sizes, .. } => (type.clone(), largest(sizes)),
+            _ => ("", 0),
+        }
+        if size > best {
+            best = size
+            name = kind
+        }
+    }
+    if best == 0 { return .None }
+    .Some(RemoteFile { location: .Photo { id: x.id, access_hash: x.access_hash, file_reference: x.file_reference.clone(), thumb_size: name }, size: best, dc: x.dc_id })
+}
+
+priv fn largest(sizes: Vec<i32>) -> u64 {
+    let best: i32 = 0
+    for s in sizes { best = std.num.max(best, s) }
+    best.to_u64()
+}
+
+/// Fetches one part. `offset` must be a multiple of `PART_SIZE`; an empty answer is the file's end.
+pub fn RemoteFile.part(f: RemoteFile, offset: u64) -> Vec<u8> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    match bloodgram.tl.Api.upload_get_file(bloodgram.tl.UploadGetFile { location: f.location.clone(), offset: offset.to_i64(), limit: PART_SIZE.to_i32() })? {
+        .File { bytes, .. } => bytes.data.clone(),
+        // Telegram sends this only to those who set `cdn_supported`.
+        .CdnRedirect { .. } => fail bloodgram.tl.ApiError.Network { detail: "unexpected redirect to a content server" },
+    }
+}
+
+/// Fetches the file piece by piece, in order, and gives each piece to `take`. `take` answers
+/// `false` to stop. Begins at `from`, a multiple of `PART_SIZE`, to go on after a broken transfer.
+pub fn RemoteFile.stream(f: RemoteFile, from: u64, take: |Vec<u8>| -> bool) needs { bloodgram.tl.Api, Progress, std.tasks.Tasks } fails { TransferError } {
+    let done = from
+    loop {
+        let starts: Vec<u64> = [done]
+        // Without the size, asking ahead could go past the end.
+        for i in 1..WINDOW { if done + i * PART_SIZE < f.size { starts.push(done + i * PART_SIZE) } }
+        let answers = std.tasks.par_map(starts, { at =>
+            let r: Result<Vec<u8>, bloodgram.tl.ApiError> = try f.part(at)
+            r
+        })
+        for i in 0..answers.len() {
+            let data: Vec<u8> = match answers[i] {
+                .Ok(d) => d.clone(),
+                .Err(e) => fail TransferError.Api(e.clone()),
+            }
+            let n = data.len()
+            done += n
+            if n > 0 {
+                Progress.step(done, f.size)
+                if !take(data) { return }
+            }
+            if n < PART_SIZE {
+                if done < f.size { fail TransferError.Short { got: done, size: f.size } }
+                return
+            }
+        }
+        if f.size > 0 && done >= f.size { return }
+    }
+}
+
+/// The whole file in memory.
+pub fn RemoteFile.bytes(f: RemoteFile) -> Vec<u8> needs { bloodgram.tl.Api, Progress, std.tasks.Tasks } fails { TransferError } {
+    let out: Vec<u8> = []
+    f.stream(0, { d => out.append_copy(d); true })?
+    out
+}
+
+/// Stores the file at `path`, which appears only when everything has arrived.
+pub fn RemoteFile.save(f: RemoteFile, path: str) needs { bloodgram.tl.Api, Progress, std.sys.Fs, std.tasks.Tasks } fails { TransferError } {
+    let file = std.sys.AtomicFile.create(path, 0o644) catch { std.sys.IoError { .. } => fail TransferError.Io { detail: "cannot write $path" } }
+    let written = true
+    let end: Result<(), TransferError> = try f.stream(0, { d =>
+        written = try { std.sys.AtomicFile.write_all(file, d)?; true } catch { std.sys.IoError { .. } => false }
+        written
+    })
+    if end is .Err(e) {
+        std.sys.AtomicFile.abort(move file)
+        fail e
+    }
+    if !written {
+        std.sys.AtomicFile.abort(move file)
+        fail TransferError.Io { detail: "cannot write $path" }
+    }
+    std.sys.AtomicFile.commit(move file) catch { std.sys.IoError { .. } => fail TransferError.Io { detail: "cannot write $path" } }
+}
