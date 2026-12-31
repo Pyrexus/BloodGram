@@ -1,0 +1,120 @@
+/// For the owners of bots: creating and running them. For bots: guests, join requests, inline
+/// messages, hidden messages and widgets.
+namespace bloodgram.client
+
+/// Whether a bot could have this username.
+pub fn Client.check_bot_username(username: str) -> bool needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.bots_check_username(bloodgram.tl.BotsCheckUsername { username: clean_username(username) })? }
+
+/// Creates a bot that `manager`, itself a bot, will run.
+pub fn Client.create_bot(name: str, username: str, manager: Who) -> bloodgram.tl.User needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let bot = bloodgram.tl.Api.bots_create_bot(bloodgram.tl.BotsCreateBot { name: name.clone(), username: clean_username(username), manager_id: Client.input_user(manager)? })?
+    Client.learn([bot.clone()], [])
+    bot
+}
+
+/// The bots that belong to the account.
+pub fn Client.get_owned_bots() -> Vec<bloodgram.tl.User> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let bots = bloodgram.tl.Api.bots_get_admined_bots(bloodgram.tl.BotsGetAdminedBots {})?
+    Client.learn(bots, [])
+    bots
+}
+
+/// The token of a bot the account runs. Keep it secret: it gives full control.
+pub fn Client.get_managed_bot_token(bot: Who) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_export_bot_token(bloodgram.tl.BotsExportBotToken { bot: Client.input_user(bot)?, revoke: false })?.token }
+
+/// Makes a new token. The old one stops working.
+pub fn Client.replace_managed_bot_token(bot: Who) -> str needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_export_bot_token(bloodgram.tl.BotsExportBotToken { bot: Client.input_user(bot)?, revoke: true })?.token }
+
+/// Who may use a managed bot.
+pub fn Client.get_managed_bot_access_settings(bot: Who) -> bloodgram.tl.BotsAccessSettings needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.bots_get_access_settings(bloodgram.tl.BotsGetAccessSettings { bot: Client.input_user(bot)? })?
+    Client.learn(r.add_users ?? [], [])
+    r
+}
+
+/// With `restricted`, only the owner and `users` may use the bot.
+pub fn Client.set_managed_bot_access_settings(bot: Who, restricted: bool, users: Vec<Who> = []) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let list: Option<Vec<bloodgram.tl.InputUser>> = if users.is_empty() { .None } else { .Some(input_users(users)?) }
+    let _ = bloodgram.tl.Api.bots_edit_access_settings(bloodgram.tl.BotsEditAccessSettings { restricted, bot: Client.input_user(bot)?, add_users: list })?
+}
+
+/// The rights the bot asks for when someone adds it to a group, or with `channels` to a channel.
+pub fn Client.set_bot_default_privileges(rights: bloodgram.tl.ChatAdminRights, channels: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if channels { let _ = bloodgram.tl.Api.bots_set_bot_broadcast_default_admin_rights(bloodgram.tl.BotsSetBotBroadcastDefaultAdminRights { admin_rights: rights.clone() })? } else { let _ = bloodgram.tl.Api.bots_set_bot_group_default_admin_rights(bloodgram.tl.BotsSetBotGroupDefaultAdminRights { admin_rights: rights.clone() })? }
+}
+
+/// The rights the bot itself asks for; `.None` if none were set.
+pub fn Client.get_bot_default_privileges(channels: bool = false) -> Option<bloodgram.tl.ChatAdminRights> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let info = Client.get_user(.Me)?.full_user
+    if channels { info.bot_broadcast_admin_rights.clone() } else { info.bot_group_admin_rights.clone() }
+}
+
+/// Answers a message in a chat the bot is only a guest in.
+pub fn Client.answer_guest_query(query_id: i64, result: bloodgram.tl.InputBotInlineResult) -> bloodgram.tl.InputBotInlineMessageID needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.messages_set_bot_guest_chat_result(bloodgram.tl.MessagesSetBotGuestChatResult { query_id, result: result.clone() })? }
+
+/// Decides on a request to join that was handed to the bot.
+pub fn Client.answer_chat_join_request_query(query_id: i64, result: bloodgram.tl.JoinChatBotResult) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.bots_set_join_chat_results(bloodgram.tl.BotsSetJoinChatResults { query_id, result: result.clone() })? }
+
+/// Shows a Mini App to someone who asked to join.
+pub fn Client.send_chat_join_request_web_app(query_id: i64, url: str) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.answer_chat_join_request_query(query_id, .WebView { url: url.clone() })? }
+
+/// Ends or restores a user's subscription to the bot.
+pub fn Client.edit_user_star_subscription(user: Who, charge_id: str, canceled: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.payments_bot_cancel_stars_subscription(bloodgram.tl.PaymentsBotCancelStarsSubscription { restore: !canceled, user_id: Client.input_user(user)?, charge_id: charge_id.clone() })? }
+
+/// Changes the text of a message sent through the bot's inline mode.
+pub fn Client.edit_inline_text(id: bloodgram.tl.InputBotInlineMessageID, text: str, o: Send = Send {}) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, bloodgram.MarkupError } {
+    let t = read_text(text, o.markup)?
+    let _ = bloodgram.tl.Api.messages_edit_inline_bot_message(bloodgram.tl.MessagesEditInlineBotMessage { no_webpage: o.no_preview, invert_media: o.text_first, id: id.clone(), message: .Some(t.text.clone()), reply_markup: o.keyboard.clone(), entities: t.entities.clone() })?
+}
+
+pub fn Client.edit_inline_caption(id: bloodgram.tl.InputBotInlineMessageID, caption: str, o: Send = Send {}) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, bloodgram.MarkupError } { Client.edit_inline_text(id, caption, o)? }
+
+pub fn Client.edit_inline_media(id: bloodgram.tl.InputBotInlineMessageID, media: bloodgram.tl.InputMedia, caption: str = "", o: Send = Send {}) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, bloodgram.MarkupError } {
+    let t = read_text(caption, o.markup)?
+    let _ = bloodgram.tl.Api.messages_edit_inline_bot_message(bloodgram.tl.MessagesEditInlineBotMessage { invert_media: o.text_first, id: id.clone(), message: .Some(t.text.clone()), media: .Some(media.clone()), reply_markup: o.keyboard.clone(), entities: t.entities.clone() })?
+}
+
+pub fn Client.edit_inline_reply_markup(id: bloodgram.tl.InputBotInlineMessageID, keyboard: Option<bloodgram.tl.ReplyMarkup>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_edit_inline_bot_message(bloodgram.tl.MessagesEditInlineBotMessage { id: id.clone(), reply_markup: keyboard.clone() })? }
+
+/// Sends a message to a group that only `user` can see.
+pub fn Client.send_ephemeral_message(chat: Who, user: Who, text: str, o: Send = Send {}) needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let t = read_text(text, o.markup)?
+    Client.answered(bloodgram.tl.Api.ephemeral_send_message(bloodgram.tl.EphemeralSendMessage { invert_media: o.text_first, noforwards: o.protect, peer: .Some(Client.input_peer(chat)?), receiver_id: Client.input_user(user)?, message: t.text.clone(), entities: t.entities.clone(), reply_markup: o.keyboard.clone(), random_id: random_id()?, reply_to: reply_of(o) })?)
+}
+
+pub fn Client.edit_ephemeral_message_text(chat: Who, user: Who, id: i32, text: str, o: Send = Send {}) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let t = read_text(text, o.markup)?
+    Client.answered(bloodgram.tl.Api.ephemeral_edit_message(bloodgram.tl.EphemeralEditMessage { invert_media: o.text_first, peer: .Some(Client.input_peer(chat)?), receiver_id: Client.input_user(user)?, id, message: .Some(t.text.clone()), entities: t.entities.clone(), reply_markup: o.keyboard.clone() })?)
+}
+
+pub fn Client.edit_ephemeral_message_caption(chat: Who, user: Who, id: i32, caption: str, o: Send = Send {}) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } { Client.edit_ephemeral_message_text(chat, user, id, caption, o)? }
+
+pub fn Client.edit_ephemeral_message_media(chat: Who, user: Who, id: i32, media: bloodgram.tl.InputMedia) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.ephemeral_edit_message(bloodgram.tl.EphemeralEditMessage { peer: .Some(Client.input_peer(chat)?), receiver_id: Client.input_user(user)?, id, media: .Some(media.clone()) })?) }
+
+pub fn Client.edit_ephemeral_message_reply_markup(chat: Who, user: Who, id: i32, keyboard: Option<bloodgram.tl.ReplyMarkup>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.ephemeral_edit_message(bloodgram.tl.EphemeralEditMessage { peer: .Some(Client.input_peer(chat)?), receiver_id: Client.input_user(user)?, id, reply_markup: keyboard.clone() })?) }
+
+pub fn Client.delete_ephemeral_message(chat: Who, user: Who, id: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.ephemeral_delete_message(bloodgram.tl.EphemeralDeleteMessage { peer: .Some(Client.input_peer(chat)?), receiver_id: Client.input_user(user)?, id })? }
+
+/// Sends a widget, a small page inside a message.
+pub fn Client.send_widget(chat: Who, widget: bloodgram.tl.InputMediaWidgetData, caption: str = "", o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } { Client.send_media(chat, .Widget(widget.clone()), caption, o)? }
+
+/// Sends a widget that several messages share, by its ID.
+pub fn Client.send_shared_widget(chat: Who, widget_id: i64, chat_data: Option<str> = .None, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } { Client.send_media(chat, .WidgetId { widget_id, chat_data: chat_data.clone() }, "", o)? }
+
+/// Answers what a widget asked. `.None` says that there is no answer.
+pub fn Client.answer_widget_query(query_id: i64, result: Option<str>) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_set_bot_widget_query_answer(bloodgram.tl.MessagesSetBotWidgetQueryAnswer { query_id, result: result.clone() })? }
+
+pub fn Client.edit_message_widget_data(chat: Who, id: i32, public_data: Option<str> = .None, chat_data: Option<str> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_edit_message_widget_data(bloodgram.tl.MessagesEditMessageWidgetData { peer: Client.input_peer(chat)?, id, public_data: public_data.clone(), chat_data: chat_data.clone() })?) }
+
+pub fn Client.edit_shared_widget_data(widget_id: i64, public_data: str, cache_seconds: Option<i32> = .None) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_edit_widget_data(bloodgram.tl.MessagesEditWidgetData { widget_id, public_data: public_data.clone(), cache_time: cache_seconds })? }
+
+/// Changes what the widget on the bot's profile shows to everyone.
+pub fn Client.edit_bot_profile_widget_data(public_data: str, cache_seconds: Option<i32> = .None) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.bots_edit_profile_widget_data(bloodgram.tl.BotsEditProfileWidgetData { cache_time: cache_seconds, public_data: public_data.clone() })? }
+
+/// Changes what the widget on the bot's profile shows to one user.
+pub fn Client.edit_bot_profile_widget_chat_data(user: Who, chat_data: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { let _ = bloodgram.tl.Api.bots_edit_profile_widget_chat_data(bloodgram.tl.BotsEditProfileWidgetChatData { user_id: Client.input_user(user)?, chat_data: chat_data.clone() })? }
+
+pub fn Client.get_bot_profile_widget_public_data(bot: Who) -> bloodgram.tl.MessagesWidgetPublicData needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_get_profile_widget_public_data(bloodgram.tl.BotsGetProfileWidgetPublicData { bot: Client.input_user(bot)?, hash: 0 })? }
+
+/// Asks the widget on a bot's profile something, as its page would.
+pub fn Client.get_bot_profile_widget_query_answer(bot: Who, kind: bloodgram.tl.WidgetQueryType, data: Vec<u8>) -> bloodgram.tl.MessagesBotWidgetQueryAnswer needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_get_profile_widget_query_answer(bloodgram.tl.BotsGetProfileWidgetQueryAnswer { bot: Client.input_user(bot)?, query_type: kind.clone(), data: bloodgram.tl.Blob { data: data.clone() } })? }
