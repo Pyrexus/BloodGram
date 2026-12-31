@@ -91,3 +91,8 @@ pub fn Client.get_suggested_sticker_set_name(title: str) -> str needs { bloodgra
 
 /// Adds a video without sound to the saved GIFs, or takes it out.
 pub fn Client.add_to_gifs(file: bloodgram.tl.InputDocument, remove: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.messages_save_gif(bloodgram.tl.MessagesSaveGif { id: file.clone(), unsave: remove })? }
+
+/// Installs or archives a set, or with neither removes it.
+pub fn Client.change_sticker_set(set: str, install: bool = true, archive: bool = false) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if install || archive { let _ = bloodgram.tl.Api.messages_install_sticker_set(bloodgram.tl.MessagesInstallStickerSet { stickerset: set_named(set), archived: archive })? } else { let _ = bloodgram.tl.Api.messages_uninstall_sticker_set(bloodgram.tl.MessagesUninstallStickerSet { stickerset: set_named(set) })? }
+}

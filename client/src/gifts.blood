@@ -121,3 +121,6 @@ pub fn Client.get_boosts() -> Vec<bloodgram.tl.MyBoost> needs { Client, bloodgra
 }
 
 pub fn Client.get_boosts_status(chat: Who) -> bloodgram.tl.PremiumBoostsStatus needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.premium_get_boosts_status(bloodgram.tl.PremiumGetBoostsStatus { peer: Client.input_peer(chat)? })? }
+
+/// Deletes a gift for good, without getting Stars for it.
+pub fn Client.delete_gift(gift: bloodgram.tl.InputSavedStarGift) needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { let _ = bloodgram.tl.Api.payments_delete_star_gift(bloodgram.tl.PaymentsDeleteStarGift { stargift: gift.clone() })? }

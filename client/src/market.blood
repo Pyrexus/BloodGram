@@ -86,3 +86,6 @@ pub fn Client.get_ton_wallet_staking_info() -> bloodgram.tl.WalletStakingInfo ne
 pub fn Client.get_ton_wallet_stake_transaction(amount: i64, everything: bool = false) -> bloodgram.tl.WalletStakingPrepared needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_stake(bloodgram.tl.WalletStake { stake_all: everything, amount })? }
 
 pub fn Client.get_ton_wallet_unstake_transaction(amount: i64, everything: bool = false) -> bloodgram.tl.WalletStakingPrepared needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.wallet_unstake(bloodgram.tl.WalletUnstake { withdraw_all: everything, amount })? }
+
+/// Has Telegram create a TON wallet for someone who has none yet.
+pub fn Client.create_user_wallet(user: Who) -> bloodgram.tl.WalletUserAddresses needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.wallet_get_user_addresses(bloodgram.tl.WalletGetUserAddresses { force: true, id: [Client.input_user(user)?], addresses: [] })? }

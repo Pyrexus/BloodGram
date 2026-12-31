@@ -118,3 +118,6 @@ pub fn Client.get_bot_profile_widget_public_data(bot: Who) -> bloodgram.tl.Messa
 
 /// Asks the widget on a bot's profile something, as its page would.
 pub fn Client.get_bot_profile_widget_query_answer(bot: Who, kind: bloodgram.tl.WidgetQueryType, data: Vec<u8>) -> bloodgram.tl.MessagesBotWidgetQueryAnswer needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.bots_get_profile_widget_query_answer(bloodgram.tl.BotsGetProfileWidgetQueryAnswer { bot: Client.input_user(bot)?, query_type: kind.clone(), data: bloodgram.tl.Blob { data: data.clone() } })? }
+
+/// Changes the settings of a bot. Those that are `.None` stay as they are.
+pub fn Client.set_my_settings(settings: bloodgram.tl.BotsSetBotSettings) -> bloodgram.tl.User needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { bloodgram.tl.Api.bots_set_bot_settings(settings)? }
