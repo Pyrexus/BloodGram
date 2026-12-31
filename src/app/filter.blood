@@ -1,0 +1,292 @@
+/// Filters decide which updates a route takes. They are plain values, built with
+/// `Filter.command("start")` and the other constructors, and combined with `and`, `or`, `not`.
+namespace bloodgram
+
+pub enum Filter {
+    Any,
+    /// `/name`, `/name@this_bot` and their arguments, which `ctx.command` then holds.
+    Command { names: Vec<str>, prefixes: str, ignore_case: bool },
+    /// Text or caption of a message, data of a callback query, text of an inline query.
+    Text { how: TextMatch, value: str, ignore_case: bool },
+    /// Groups of the match go to `ctx.matches`, the whole match first.
+    Regex(regex.Matcher),
+    /// A pattern that `Filter.regex` could not compile; starting the bot reports it.
+    BadRegex(str),
+    /// Data that `pack_callback` made with this prefix; its parts go to `ctx.matches`.
+    Callback(str),
+    /// Any of these content types, as `Message.content_type` names them.
+    Content(Vec<str>),
+    ChatType(Vec<str>),
+    ChatId(Vec<i64>),
+    UserId(Vec<i64>),
+    /// Any of these conversation states. `""` stands for no state and `"*"` for any state.
+    State(Vec<str>),
+    /// A member's status changed from one of `from` to one of `to`; an empty list means any.
+    MemberChange { from: Vec<str>, to: Vec<str> },
+    /// Looks at one value in the event's JSON, such as `from.username`.
+    Field { path: str, ask: FieldTest },
+    /// A function of your own. It can only read the context.
+    Check(fn(Context) -> bool),
+    Not(Filter),
+    All(Vec<Filter>),
+    OneOf(Vec<Filter>),
+}
+
+@derive(std.Eq, Copy)
+pub enum TextMatch { Equals, Prefix, Suffix, Contains }
+
+/// What `Filter.Field` asks of the value at its path. A missing value passes only `Missing`.
+pub enum FieldTest {
+    Exists,
+    Missing,
+    Is(std.json.Value),
+    OneOf(Vec<std.json.Value>),
+    Above(f64),
+    Below(f64),
+    Contains(str),
+    StartsWith(str),
+    EndsWith(str),
+}
+
+/// A command as the user wrote it: `/ban@my_bot 10 spam` has the arguments `10 spam`.
+@derive(std.Eq, std.Show)
+pub struct Command { pub prefix: str, pub name: str, pub mention: Option<str>, pub args: str }
+
+pub fn Filter.command(name: str) -> Filter { Filter.commands([name.clone()]) }
+
+pub fn Filter.commands(names: Vec<str>) -> Filter { .Command { names: names.clone(), prefixes: "/", ignore_case: false } }
+
+/// `/start` with a deep-link payload, which is then `ctx.command`'s `args`.
+pub fn Filter.deep_link() -> Filter { Filter.command("start").and(.Check(has_args)) }
+
+priv fn has_args(ctx: Context) -> bool { if ctx.command is .Some(c) { !c.args.is_empty() } else { false } }
+
+pub fn Filter.text(value: str) -> Filter { .Text { how: .Equals, value: value.clone(), ignore_case: false } }
+
+pub fn Filter.prefix(value: str) -> Filter { .Text { how: .Prefix, value: value.clone(), ignore_case: false } }
+
+pub fn Filter.suffix(value: str) -> Filter { .Text { how: .Suffix, value: value.clone(), ignore_case: false } }
+
+pub fn Filter.contains(value: str) -> Filter { .Text { how: .Contains, value: value.clone(), ignore_case: false } }
+
+/// Matches anywhere in the text; anchor with `^` and `$`. Syntax: Blood's `regex` package.
+pub fn Filter.regex(pattern: str) -> Filter {
+    let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions {})
+    match move compiled {
+        .Ok(m) => .Regex(m),
+        .Err(_) => .BadRegex(pattern.clone()),
+    }
+}
+
+pub fn Filter.callback(prefix: str) -> Filter { .Callback(prefix.clone()) }
+
+pub fn Filter.content(kind: str) -> Filter { .Content([kind.clone()]) }
+
+pub fn Filter.chat_type(kind: str) -> Filter { .ChatType([kind.clone()]) }
+
+pub fn Filter.user(id: i64) -> Filter { .UserId([id]) }
+
+pub fn Filter.chat(id: i64) -> Filter { .ChatId([id]) }
+
+pub fn Filter.state(name: str) -> Filter { .State([name.clone()]) }
+
+/// The conversation has no state yet.
+pub fn Filter.no_state() -> Filter { .State([""]) }
+
+pub fn Filter.any_state() -> Filter { .State(["*"]) }
+
+/// Someone came in: a member or restricted member who was not in the chat before.
+pub fn Filter.joined() -> Filter { .MemberChange { from: ["left", "kicked"], to: ["member", "administrator", "creator", "restricted"] } }
+
+/// Someone left, was removed or was banned.
+pub fn Filter.left() -> Filter { .MemberChange { from: ["member", "administrator", "creator", "restricted"], to: ["left", "kicked"] } }
+
+pub fn Filter.promoted() -> Filter { .MemberChange { from: ["left", "kicked", "member", "restricted"], to: ["administrator"] } }
+
+/// Tests the value at `path` in the event's JSON: `Filter.field("chat.title", .Exists)`,
+/// `Filter.field("photo.0.width", .Above(1000.0))`.
+pub fn Filter.field(path: str, ask: FieldTest) -> Filter { .Field { path: path.clone(), ask: ask.clone() } }
+
+pub fn Filter.and(move a: Filter, move b: Filter) -> Filter { .All([a, b]) }
+
+pub fn Filter.or(move a: Filter, move b: Filter) -> Filter { .OneOf([a, b]) }
+
+pub fn Filter.not(move f: Filter) -> Filter { .Not(f) }
+
+/// Whether `f` takes the update in `ctx`. A command, a regex or callback data that matched is
+/// left in `ctx` for the handler.
+pub fn Filter.accepts(f: Filter, mut ctx: Context) -> bool {
+    match f {
+        .Any => true,
+        .Command { names, prefixes, ignore_case } => {
+            let .Some(c) = parse_command(ctx.text(), prefixes) else { return false }
+            if c.mention is .Some(m) {
+                if !ctx.bot_username.is_empty() && !same_text(m, ctx.bot_username, true) { return false }
+            }
+            for n in names {
+                if same_text(n, c.name, ignore_case) {
+                    ctx.command = .Some(c)
+                    return true
+                }
+            }
+            false
+        },
+        .Text { how, value, ignore_case } => {
+            let text = ctx.text()
+            let want = value.clone()
+            if ignore_case {
+                text = std.text.ascii_lower_str(text)
+                want = std.text.ascii_lower_str(want)
+            }
+            match how {
+                .Equals => text == want,
+                .Prefix => text.starts_with(want),
+                .Suffix => text.ends_with(want),
+                .Contains => text.contains(want),
+            }
+        },
+        .Regex(m) => {
+            let text = ctx.text()
+            let .Some(groups) = regex_groups(m, text) else { return false }
+            ctx.matches = groups
+            true
+        },
+        .BadRegex(_) => false,
+        .Callback(prefix) => {
+            let .CallbackQuery(q) = ctx.update.event else { return false }
+            let .Some(data) = q.data else { return false }
+            let .Some(parts) = unpack_callback(prefix, data) else { return false }
+            ctx.matches = parts
+            true
+        },
+        .Content(kinds) => if ctx.message() is .Some(m) { kinds.contains(m.content_type()) } else { false },
+        .ChatType(kinds) => if ctx.chat() is .Some(c) { kinds.contains(c.type) } else { false },
+        .ChatId(ids) => if ctx.chat() is .Some(c) { ids.contains(c.id) } else { false },
+        .UserId(ids) => if ctx.user() is .Some(u) { ids.contains(u.id) } else { false },
+        .State(states) => states.contains(ctx.state) || (states.contains("*") && !ctx.state.is_empty()),
+        .MemberChange { from, to } => {
+            let change = match ctx.update.event {
+                .ChatMember(c) | .MyChatMember(c) => (c.old_chat_member.status(), c.new_chat_member.status()),
+                _ => { return false },
+            }
+            (from.is_empty() || from.contains(change.0)) && (to.is_empty() || to.contains(change.1))
+        },
+        .Field { path, ask } => ask.passes(ctx.field(path)),
+        .Check(ask) => ask(ctx),
+        .Not(inner) => !inner.accepts(mut ctx),
+        .All(fs) => {
+            for x in fs { if !x.accepts(mut ctx) { return false } }
+            true
+        },
+        .OneOf(fs) => {
+            for x in fs { if x.accepts(mut ctx) { return true } }
+            false
+        },
+    }
+}
+
+/// Whether this filter, or one inside it, depends on the conversation's state.
+priv fn reads_state(f: Filter) -> bool {
+    match f {
+        .State(_) | .Check(_) => true,
+        .Not(x) => reads_state(x),
+        .All(xs) | .OneOf(xs) => {
+            for x in xs { if reads_state(x) { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// The first pattern in `f` that could not be compiled.
+pub fn Filter.bad_regex(f: Filter) -> Option<str> {
+    match f {
+        .BadRegex(p) => .Some(p.clone()),
+        .Not(x) => x.bad_regex(),
+        .All(xs) | .OneOf(xs) => {
+            for x in xs { if x.bad_regex() is .Some(p) { return .Some(p) } }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn FieldTest.passes(t: FieldTest, found: Option<std.json.Value>) -> bool {
+    let .Some(v) = found else { return t is .Missing }
+    match t {
+        .Exists => !v.is_null(),
+        .Missing => v.is_null(),
+        .Is(want) => v == want,
+        .OneOf(wants) => wants.contains(v),
+        .Above(n) => if v.as_f64() is .Some(x) { x > n } else { false },
+        .Below(n) => if v.as_f64() is .Some(x) { x < n } else { false },
+        .Contains(s) => if v.as_str() is .Some(x) { x.contains(s) } else { false },
+        .StartsWith(s) => if v.as_str() is .Some(x) { x.starts_with(s) } else { false },
+        .EndsWith(s) => if v.as_str() is .Some(x) { x.ends_with(s) } else { false },
+    }
+}
+
+priv fn same_text(a: str, b: str, ignore_case: bool) -> bool {
+    if ignore_case { std.text.eq_ignore_ascii_case(a, b) } else { a == b }
+}
+
+/// Reads a command at the start of `text`. `prefixes` lists the characters that may start one.
+pub fn parse_command(text: str, prefixes: str) -> Option<Command> {
+    if text.len() < 2 { return .None }
+    let first = text.floor_char_boundary(1)
+    if first != 1 || !prefixes.contains(text[0..1]) { return .None }
+    let end = text.len()
+    for i in 1..text.len() {
+        if text.byte(i) <= ' ' { end = i; break }
+    }
+    let word = text[1..end].clone()
+    if word.is_empty() { return .None }
+    let args = text[end..text.len()].trim()
+    let at = word.find("@") ?? word.len()
+    let mention: Option<str> = if at < word.len() { .Some(word[at + 1..word.len()].clone()) } else { .None }
+    .Some(Command { prefix: text[0..1].clone(), name: word[0..at].clone(), mention, args })
+}
+
+/// The status of a chat member: `creator`, `administrator`, `member`, `restricted`, `left` or `kicked`.
+pub fn ChatMember.status(m: ChatMember) -> str {
+    match m {
+        .Owner(_) => "creator",
+        .Administrator(_) => "administrator",
+        .Member(_) => "member",
+        .Restricted(x) => if x.is_member { "restricted" } else { "left" },
+        .Left(_) => "left",
+        .Banned(_) => "kicked",
+        .Unknown(_) => "",
+    }
+}
+
+/// Callback data was longer than Telegram's 64 bytes, or a part contained the separator `:`.
+@derive(std.Eq, std.Show)
+pub struct BadCallbackData { pub data: str }
+
+/// Joins `prefix` and `parts` with `:` into callback data that `Filter.callback(prefix)` reads.
+pub fn pack_callback(prefix: str, parts: Vec<str>) -> str fails { BadCallbackData } {
+    let out = prefix.clone()
+    let broken = prefix.contains(":")
+    for p in parts {
+        if p.contains(":") { broken = true }
+        out.push(":")
+        out.push(p)
+    }
+    if broken || out.len() > 64 { fail BadCallbackData { data: out } }
+    out
+}
+
+pub fn unpack_callback(prefix: str, data: str) -> Option<Vec<str>> {
+    let parts = data.split(":")
+    if parts[0] != prefix { return .None }
+    .Some(parts.slice(1, parts.len()))
+}
+
+/// The groups of the first match, the whole match first; a group that took no part is `""`.
+priv fn regex_groups(m: regex.Matcher, text: str) -> Option<Vec<str>> {
+    let .Some(found) = m.captures(text) else { return .None }
+    let out: Vec<str> = []
+    for i in 0..found.len() { out.push(found.text(text, i) ?? "") }
+    .Some(out)
+}

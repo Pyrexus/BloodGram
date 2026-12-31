@@ -1,0 +1,119 @@
+/// Receiving updates by long polling, and spreading them over worker tasks.
+namespace bloodgram
+
+@derive(Copy)
+pub struct PollingOptions {
+    /// Seconds that Telegram holds a request open while nothing happens.
+    pub timeout: i64 = 30
+    /// Updates per request, 1 to 100.
+    pub limit: i64 = 100
+    /// Throws away what arrived while the bot was off.
+    pub drop_pending: bool = false
+    /// Longest pause between attempts while Telegram cannot be reached, in milliseconds.
+    pub max_backoff_ms: u64 = 60_000
+    pub dispatch: DispatchOptions = DispatchOptions {}
+}
+
+/// Runs the bot until the surrounding task scope is cancelled: removes any webhook, asks for the
+/// update types that the routes need, and feeds each update to its route. A lost connection is
+/// retried; a rejected token ends the run. Handlers that already started are waited for.
+pub fn run_polling(options: PollingOptions = PollingOptions {}) needs { App, Bot, Storage, Hooks, std.tasks.Tasks } fails { BotError, AppError } {
+    let me = Bot.get_me(GetMe {})?
+    let username = me.username ?? ""
+    let dispatcher = Dispatcher.new(username, options.dispatch)?
+    let _ = Bot.delete_webhook(DeleteWebhook { drop_pending_updates: .Some(options.drop_pending) })?
+    let dispatch = options.dispatch
+    let lanes = lanes_new(dispatch)
+    let ended: Option<BotError> = scope {
+        let token = std.tasks.scope_token()
+        let workers = fork { run_workers(lanes, username, dispatch) }
+        let why = poll(options, dispatcher, lanes, token)
+        lanes_close(lanes)
+        workers.join_ok()
+        why
+    }
+    lanes_release(move lanes)
+    if ended is .Some(e) { fail e }
+}
+
+/// Asks for updates until the scope is cancelled or an error that waiting cannot cure.
+priv fn poll(options: PollingOptions, d: Dispatcher, lanes: Lanes, token: std.tasks.CancelToken) -> Option<BotError> needs { Bot, std.tasks.Tasks } {
+    let allowed = d.allowed_updates()
+    let next: i64 = 0
+    let failures: u64 = 0
+    while !token.is_cancelled() {
+        let request = GetUpdates { offset: .Some(next), limit: .Some(options.limit), timeout: .Some(options.timeout), allowed_updates: .Some(allowed.clone()) }
+        let got = try Bot.get_updates(request)
+        match move got {
+            .Ok(batch) => {
+                failures = 0
+                for u in move batch {
+                    next = u.update_id + 1
+                    if !lanes_push(lanes, u) { return .None }
+                }
+            },
+            .Err(e) => {
+                if token.is_cancelled() { return .None }
+                // A Conflict usually ends by itself: the other program is shutting down.
+                if !(e.is_temporary() || e is .Conflict { .. } | .Decode { .. }) { return .Some(e) }
+                failures += 1
+                let pause = backoff_ms(failures, options.max_backoff_ms)
+                if e is .RetryAfter { seconds, .. } { pause = seconds.to_u64() * 1000 }
+                std.tasks.sleep(std.time.millis(pause.to_i64())) catch { std.tasks.Cancelled { .. } => return .None }
+            },
+        }
+    }
+    // Tells Telegram that the last batch arrived, so that it is not sent again at the next start.
+    if next > 0 { let _ = try Bot.get_updates(GetUpdates { offset: .Some(next), limit: .Some(1), timeout: .Some(0) }) }
+    .None
+}
+
+/// 1 s, 2 s, 4 s and so on, up to `limit`.
+priv fn backoff_ms(failures: u64, limit: u64) -> u64 {
+    let step = std.num.min(failures - 1, 16)
+    std.num.min(1000u64 << step, limit)
+}
+
+/// One queue per worker. A conversation always uses the same queue, which keeps its order.
+priv struct Lanes { queues: Vec<std.sync.Channel<Update>> }
+
+priv fn lanes_new(o: DispatchOptions) -> Lanes {
+    let n = std.num.clamp(o.workers, 1, 64)
+    let queues = Vec.new_linear<std.sync.Channel<Update>>()
+    for _ in 0..n { queues.push_linear(std.sync.Channel.new<Update>(std.num.max(o.queue / n, 1))) }
+    Lanes { queues }
+}
+
+priv fn lanes_lane(l: Lanes, u: Update) -> u64 {
+    let key: i64 = if u.event.chat() is .Some(c) { c.id } else if u.event.user() is .Some(x) { x.id } else { u.update_id }
+    std.hash.xxh64(std.bytes.of_str("$key"), 0) % l.queues.len()
+}
+
+/// Waits for room in the update's queue. `false` means that the queues were closed.
+priv fn lanes_push(l: Lanes, move u: Update) -> bool { l.queues[lanes_lane(l, u)].send(move u).is_ok() }
+
+/// Like `push`, but answers `false` at once when the queue is full.
+priv fn lanes_offer(l: Lanes, move u: Update) -> bool { l.queues[lanes_lane(l, u)].try_send(move u).is_ok() }
+
+priv fn lanes_close(l: Lanes) { for q in l.queues { std.sync.Channel.close(q) } }
+
+priv fn lanes_release(move l: Lanes) {
+    let Lanes { queues } = move l
+    Vec.drain_with(move queues) { move q => std.sync.Channel.release(move q) }
+}
+
+/// Each worker reads the routes for itself: a compiled pattern cannot be shared between tasks.
+priv fn work(queue: std.sync.Channel<Update>, username: str, options: DispatchOptions) needs { App, Bot, Storage, Hooks } {
+    // The caller has checked the same routes already.
+    let d = Dispatcher.new(username, options) catch { AppError { .. } => return }
+    while true {
+        let u = queue.recv() catch { std.sync.ChannelClosed {} => break }
+        let _ = d.feed(move u)
+    }
+}
+
+/// Serves every lane at once, and returns when all of them are closed and empty.
+priv fn run_workers(lanes: Lanes, username: str, options: DispatchOptions) needs { App, Bot, Storage, Hooks, std.tasks.Tasks } {
+    let n = lanes.queues.len()
+    std.tasks.for_n_unordered(n, n) { i => work(lanes.queues[i], username, options) }
+}

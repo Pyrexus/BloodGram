@@ -5,7 +5,7 @@ namespace bloodgram
 @derive(std.Json)
 pub struct WebhookInfo {
     pub url: str
-    pub has_custom_certificate: bool
+    pub has_custom_certificate: bool = false
     pub pending_update_count: i64
     @std.Json(omit_empty: true) pub ip_address: Option<str> = .None
     @std.Json(omit_empty: true) pub last_error_date: Option<i64> = .None
@@ -19,30 +19,30 @@ pub struct WebhookInfo {
 @derive(std.Json)
 pub struct BotFullInfo {
     pub id: i64
-    pub is_bot: bool
+    pub is_bot: bool = false
     pub first_name: str
     @std.Json(omit_empty: true) pub username: Option<str> = .None
     @std.Json(omit_empty: true) pub active_usernames: Option<Vec<str>> = .None
-    pub can_join_groups: bool
-    pub can_read_all_group_messages: bool
-    pub supports_guest_queries: bool
-    pub supports_inline_queries: bool
+    pub can_join_groups: bool = false
+    pub can_read_all_group_messages: bool = false
+    pub supports_guest_queries: bool = false
+    pub supports_inline_queries: bool = false
     @std.Json(omit_empty: true) pub inline_query_placeholder: Option<str> = .None
-    pub needs_inline_query_location: bool
-    pub can_connect_to_business: bool
-    pub has_main_web_app: bool
-    pub has_topics_enabled: bool
-    pub allows_users_to_create_topics: bool
-    pub has_topic_sidebar: bool
-    pub can_manage_bots: bool
-    pub supports_join_request_queries: bool
+    pub needs_inline_query_location: bool = false
+    pub can_connect_to_business: bool = false
+    pub has_main_web_app: bool = false
+    pub has_topics_enabled: bool = false
+    pub allows_users_to_create_topics: bool = false
+    pub has_topic_sidebar: bool = false
+    pub can_manage_bots: bool = false
+    pub supports_join_request_queries: bool = false
 }
 
 /// See [User](https://core.telegram.org/bots/api#user).
 @derive(std.Json)
 pub struct User {
     pub id: i64
-    pub is_bot: bool
+    pub is_bot: bool = false
     pub first_name: str
     @std.Json(omit_empty: true) pub last_name: Option<str> = .None
     @std.Json(omit_empty: true) pub username: Option<str> = .None
@@ -625,12 +625,12 @@ pub struct Poll {
     @std.Json(omit_empty: true) pub question_entities: Option<Vec<MessageEntity>> = .None
     pub options: Vec<PollOption>
     pub total_voter_count: i64
-    pub is_closed: bool
-    pub is_anonymous: bool
+    pub is_closed: bool = false
+    pub is_anonymous: bool = false
     pub type: str
-    pub allows_multiple_answers: bool
-    pub allows_revoting: bool
-    pub members_only: bool
+    pub allows_multiple_answers: bool = false
+    pub allows_revoting: bool = false
+    pub members_only: bool = false
     @std.Json(omit_empty: true) pub country_codes: Option<Vec<str>> = .None
     @std.Json(omit_empty: true) pub correct_option_ids: Option<Vec<i64>> = .None
     @std.Json(omit_empty: true) pub explanation: Option<str> = .None
@@ -976,7 +976,7 @@ pub struct PaidMessagePriceChanged {
 /// See [DirectMessagePriceChanged](https://core.telegram.org/bots/api#directmessagepricechanged).
 @derive(std.Json)
 pub struct DirectMessagePriceChanged {
-    pub are_direct_messages_enabled: bool
+    pub are_direct_messages_enabled: bool = false
     @std.Json(omit_empty: true) pub direct_message_star_count: Option<i64> = .None
 }
 
@@ -1188,7 +1188,7 @@ pub struct KeyboardButtonRequestUsers {
 @derive(std.Json)
 pub struct KeyboardButtonRequestChat {
     pub request_id: i64
-    pub chat_is_channel: bool
+    pub chat_is_channel: bool = false
     @std.Json(omit_empty: true) pub chat_is_forum: Option<bool> = .None
     @std.Json(omit_empty: true) pub chat_has_username: Option<bool> = .None
     @std.Json(omit_empty: true) pub chat_is_created: Option<bool> = .None
@@ -1217,7 +1217,7 @@ pub struct KeyboardButtonPollType {
 /// See [ReplyKeyboardRemove](https://core.telegram.org/bots/api#replykeyboardremove).
 @derive(std.Json)
 pub struct ReplyKeyboardRemove {
-    pub remove_keyboard: bool
+    pub remove_keyboard: bool = false
     @std.Json(omit_empty: true) pub selective: Option<bool> = .None
 }
 
@@ -1348,7 +1348,7 @@ pub struct SharedWidgetQuery {
 /// See [ForceReply](https://core.telegram.org/bots/api#forcereply).
 @derive(std.Json)
 pub struct ForceReply {
-    pub force_reply: bool
+    pub force_reply: bool = false
     @std.Json(omit_empty: true) pub input_field_placeholder: Option<str> = .None
     @std.Json(omit_empty: true) pub selective: Option<bool> = .None
 }
@@ -1374,9 +1374,9 @@ pub struct ChatPhoto {
 pub struct ChatInviteLink {
     pub invite_link: str
     pub creator: User
-    pub creates_join_request: bool
-    pub is_primary: bool
-    pub is_revoked: bool
+    pub creates_join_request: bool = false
+    pub is_primary: bool = false
+    pub is_revoked: bool = false
     @std.Json(omit_empty: true) pub name: Option<str> = .None
     @std.Json(omit_empty: true) pub expire_date: Option<i64> = .None
     @std.Json(omit_empty: true) pub member_limit: Option<i64> = .None
@@ -1388,24 +1388,24 @@ pub struct ChatInviteLink {
 /// See [ChatAdministratorRights](https://core.telegram.org/bots/api#chatadministratorrights).
 @derive(std.Json)
 pub struct ChatAdministratorRights {
-    pub is_anonymous: bool
-    pub can_manage_chat: bool
-    pub can_delete_messages: bool
-    pub can_manage_video_chats: bool
-    pub can_restrict_members: bool
-    pub can_promote_members: bool
-    pub can_change_info: bool
-    pub can_invite_users: bool
-    pub can_post_stories: bool
-    pub can_edit_stories: bool
-    pub can_delete_stories: bool
+    pub is_anonymous: bool = false
+    pub can_manage_chat: bool = false
+    pub can_delete_messages: bool = false
+    pub can_manage_video_chats: bool = false
+    pub can_restrict_members: bool = false
+    pub can_promote_members: bool = false
+    pub can_change_info: bool = false
+    pub can_invite_users: bool = false
+    pub can_post_stories: bool = false
+    pub can_edit_stories: bool = false
+    pub can_delete_stories: bool = false
     @std.Json(omit_empty: true) pub can_post_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_edit_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_pin_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_manage_topics: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_manage_direct_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_manage_tags: Option<bool> = .None
-    pub can_send_welcome_messages: bool
+    pub can_send_welcome_messages: bool = false
 }
 
 /// See [ChatMemberUpdated](https://core.telegram.org/bots/api#chatmemberupdated).
@@ -1426,7 +1426,7 @@ pub struct ChatMemberUpdated {
 pub struct ChatMemberOwner {
     pub status: str = "creator"
     pub user: User
-    pub is_anonymous: bool
+    pub is_anonymous: bool = false
     @std.Json(omit_empty: true) pub custom_title: Option<str> = .None
 }
 
@@ -1435,25 +1435,25 @@ pub struct ChatMemberOwner {
 pub struct ChatMemberAdministrator {
     pub status: str = "administrator"
     pub user: User
-    pub can_be_edited: bool
-    pub is_anonymous: bool
-    pub can_manage_chat: bool
-    pub can_delete_messages: bool
-    pub can_manage_video_chats: bool
-    pub can_restrict_members: bool
-    pub can_promote_members: bool
-    pub can_change_info: bool
-    pub can_invite_users: bool
-    pub can_post_stories: bool
-    pub can_edit_stories: bool
-    pub can_delete_stories: bool
+    pub can_be_edited: bool = false
+    pub is_anonymous: bool = false
+    pub can_manage_chat: bool = false
+    pub can_delete_messages: bool = false
+    pub can_manage_video_chats: bool = false
+    pub can_restrict_members: bool = false
+    pub can_promote_members: bool = false
+    pub can_change_info: bool = false
+    pub can_invite_users: bool = false
+    pub can_post_stories: bool = false
+    pub can_edit_stories: bool = false
+    pub can_delete_stories: bool = false
     @std.Json(omit_empty: true) pub can_post_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_edit_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_pin_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_manage_topics: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_manage_direct_messages: Option<bool> = .None
     @std.Json(omit_empty: true) pub can_manage_tags: Option<bool> = .None
-    pub can_send_welcome_messages: bool
+    pub can_send_welcome_messages: bool = false
     @std.Json(omit_empty: true) pub custom_title: Option<str> = .None
 }
 
@@ -1472,23 +1472,23 @@ pub struct ChatMemberRestricted {
     pub status: str = "restricted"
     @std.Json(omit_empty: true) pub tag: Option<str> = .None
     pub user: User
-    pub is_member: bool
-    pub can_send_messages: bool
-    pub can_send_audios: bool
-    pub can_send_documents: bool
-    pub can_send_photos: bool
-    pub can_send_videos: bool
-    pub can_send_video_notes: bool
-    pub can_send_voice_notes: bool
-    pub can_send_polls: bool
-    pub can_send_other_messages: bool
-    pub can_add_web_page_previews: bool
-    pub can_react_to_messages: bool
-    pub can_edit_tag: bool
-    pub can_change_info: bool
-    pub can_invite_users: bool
-    pub can_pin_messages: bool
-    pub can_manage_topics: bool
+    pub is_member: bool = false
+    pub can_send_messages: bool = false
+    pub can_send_audios: bool = false
+    pub can_send_documents: bool = false
+    pub can_send_photos: bool = false
+    pub can_send_videos: bool = false
+    pub can_send_video_notes: bool = false
+    pub can_send_voice_notes: bool = false
+    pub can_send_polls: bool = false
+    pub can_send_other_messages: bool = false
+    pub can_add_web_page_previews: bool = false
+    pub can_react_to_messages: bool = false
+    pub can_edit_tag: bool = false
+    pub can_change_info: bool = false
+    pub can_invite_users: bool = false
+    pub can_pin_messages: bool = false
+    pub can_manage_topics: bool = false
     pub until_date: i64
 }
 
@@ -1966,18 +1966,18 @@ pub struct OwnedGifts {
 /// See [BotAccessSettings](https://core.telegram.org/bots/api#botaccesssettings).
 @derive(std.Json)
 pub struct BotAccessSettings {
-    pub is_access_restricted: bool
+    pub is_access_restricted: bool = false
     @std.Json(omit_empty: true) pub added_users: Option<Vec<User>> = .None
 }
 
 /// See [AcceptedGiftTypes](https://core.telegram.org/bots/api#acceptedgifttypes).
 @derive(std.Json)
 pub struct AcceptedGiftTypes {
-    pub unlimited_gifts: bool
-    pub limited_gifts: bool
-    pub unique_gifts: bool
-    pub premium_subscription: bool
-    pub gifts_from_channels: bool
+    pub unlimited_gifts: bool = false
+    pub limited_gifts: bool = false
+    pub unique_gifts: bool = false
+    pub premium_subscription: bool = false
+    pub gifts_from_channels: bool = false
 }
 
 /// See [StarAmount](https://core.telegram.org/bots/api#staramount).
@@ -2173,7 +2173,7 @@ pub struct BusinessConnection {
     pub user_chat_id: i64
     pub date: i64
     @std.Json(omit_empty: true) pub rights: Option<BusinessBotRights> = .None
-    pub is_enabled: bool
+    pub is_enabled: bool = false
 }
 
 /// See [BusinessMessagesDeleted](https://core.telegram.org/bots/api#businessmessagesdeleted).
@@ -2420,8 +2420,8 @@ pub struct Sticker {
     pub type: str
     pub width: i64
     pub height: i64
-    pub is_animated: bool
-    pub is_video: bool
+    pub is_animated: bool = false
+    pub is_video: bool = false
     @std.Json(omit_empty: true) pub thumbnail: Option<PhotoSize> = .None
     @std.Json(omit_empty: true) pub emoji: Option<str> = .None
     @std.Json(omit_empty: true) pub set_name: Option<str> = .None

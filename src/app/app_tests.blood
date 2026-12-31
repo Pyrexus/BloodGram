@@ -1,0 +1,202 @@
+namespace bloodgram
+
+priv layer TestApp: App needs { Bot, Storage } {
+    fn routes() -> Vec<Route> {
+        [
+            Route.message("start", Filter.command("start")),
+            Route.message("skipper", Filter.prefix("both")),
+            Route.message("second", Filter.contains("oth")),
+            Route.message("order", Filter.regex("^buy (\\d+) (\\w+)$")),
+            Route.callback("vote", Filter.callback("vote")),
+            Route.message("form", Filter.command("form")),
+            Route.on_enter("ask_name", "Form.name"),
+            Route.message("name", .Any).in_state("Form.name"),
+            Route.message("crash", Filter.text("crash")),
+            Route.chat_member("welcome", Filter.joined()),
+        ]
+    }
+
+    fn handle(mut ctx: Context) fails { BotError, StorageError, AppError, Skip } {
+        match ctx.route {
+            "start" => say("hello ${ctx.args()}")?,
+            "skipper" => fail Skip {},
+            "second" => say("second")?,
+            "order" => say("${ctx.matches[2]} x ${ctx.matches[1]}")?,
+            "vote" => say("vote ${ctx.matches[0]}")?,
+            "form" => ctx.enter("Form.name")?,
+            "ask_name" => say("your name?")?,
+            "name" => {
+                ctx.set_data(Person { name: ctx.text() })?
+                let who = ctx.data<Person>()?
+                say("hi ${who.name}")?
+                ctx.clear()?
+            },
+            "crash" => fail AppError { detail: "boom" },
+            "welcome" => say("welcome")?,
+            _ => {},
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Person { name: str = "" }
+
+priv fn say(text: str) needs { Bot } fails { BotError } {
+    MockSay.note(text)?
+}
+
+priv fn MockSay.note(text: str) needs { Bot } fails { BotError } {
+    let _ = Bot.send(Call { method: "say", params: text.clone(), form: Form.new() })?
+}
+
+priv struct MockSay {}
+
+priv fn text_update(text: str) -> Update fails { std.json.Bad } {
+    std.json.decode<Update>("{\"update_id\":1,\"message\":{\"message_id\":1,\"date\":1,\"chat\":{\"id\":5,\"type\":\"private\"},\"from\":{\"id\":5,\"is_bot\":false,\"first_name\":\"A\"},\"text\":${std.json.encode(text)}}}")?
+}
+
+/// What the handlers said about each text, in order.
+priv fn said(texts: Vec<str>) -> Vec<str> needs { App, Bot, MockBot, Storage, Hooks } fails { std.json.Bad, AppError } {
+    let d = Dispatcher.new("my_bot", DispatchOptions {})?
+    MockBot.clear()
+    for t in texts { let _ = d.feed(text_update(t)?) }
+    let out: Vec<str> = []
+    for c in MockBot.calls() { out.push(c.params.clone()) }
+    out
+}
+
+test "routes: commands, skip, regex and order" {
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, TestApp } {
+        std.test.assert_eq("start", std.text.join(said(["/start  deep link", "/start@wrong_bot", "/start@My_Bot"])?, "|"), "hello deep link|hello ")
+        assert said(["both", "zzz"])? == ["second"]
+        assert said(["buy 12 apples"])? == ["apples x 12"]
+    }
+}
+
+test "a conversation enters a state, collects data and ends" {
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, TestApp } {
+        assert said(["Ada", "/form", "Ada", "Ada"])? == ["your name?", "hi Ada"]
+        assert Storage.load("42::5:0:5")? == .None
+    }
+}
+
+test "a failing handler reaches the hooks and the bot goes on" {
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Capture, Hooks.None, TestApp } {
+        assert said(["crash", "/start"])? == ["hello "]
+    }
+}
+
+test "callback data and member changes" {
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, TestApp } {
+        let d = Dispatcher.new("", DispatchOptions {})?
+        assert d.allowed_updates() == ["message", "callback_query", "chat_member"]
+        let click = std.json.decode<Update>(r#"{"update_id":1,"callback_query":{"id":"1","from":{"id":5,"is_bot":false,"first_name":"A"},"chat_instance":"x","data":"vote:up"}}"#)?
+        assert d.feed(click)
+        let user = r#"{"id":9,"is_bot":false,"first_name":"N"}"#
+        let join = std.json.decode<Update>("{\"update_id\":2,\"chat_member\":{\"chat\":{\"id\":-1,\"type\":\"group\"},\"from\":$user,\"date\":1,\"old_chat_member\":{\"status\":\"left\",\"user\":$user},\"new_chat_member\":{\"status\":\"member\",\"user\":$user}}}")?
+        assert d.feed(join)
+        let calls = MockBot.calls()
+        assert calls[0].params == "vote up" && calls[1].params == "welcome"
+    }
+}
+
+test "field filters read any value in the event" {
+    let ctx = Context.new(text_update("hey there")?)
+    assert Filter.field("from.first_name", .Is(std.json.Value.Str("A"))).accepts(mut ctx)
+    assert Filter.field("chat.id", .Above(4.0)).accepts(mut ctx)
+    assert Filter.field("photo", .Missing).accepts(mut ctx)
+    assert !Filter.field("text", .StartsWith("there")).accepts(mut ctx)
+    assert Filter.not(Filter.chat_type("group")).and(Filter.user(5)).accepts(mut ctx)
+}
+
+test "a broken pattern is reported at the start" {
+    assert Filter.regex("(").bad_regex() == .Some("(")
+}
+
+test "callback data is packed and unpacked" {
+    assert pack_callback("vote", ["up", "7"])? == "vote:up:7"
+    assert unpack_callback("vote", "vote:up:7") == .Some(["up", "7"])
+    assert unpack_callback("vote", "voter:up") is .None
+    let refused = try { let _ = pack_callback("v", ["a:b"])?; false } catch { BadCallbackData { .. } => true }
+    assert refused
+}
+
+test "commands are parsed" {
+    assert parse_command("/ban@bot 10 spam", "/") == .Some(Command { prefix: "/", name: "ban", mention: .Some("bot"), args: "10 spam" })
+    assert parse_command("hello", "/") is .None
+    assert parse_command("é", "/") is .None
+    assert parse_command("/", "/") is .None
+}
+
+test "telegram addresses" {
+    assert is_telegram_ip("149.154.167.220") && is_telegram_ip("91.108.7.255")
+    assert !is_telegram_ip("149.154.176.1") && !is_telegram_ip("91.108.8.0") && !is_telegram_ip("1.2.3") && !is_telegram_ip("999.1.1.1")
+}
+
+test "polling feeds updates, keeps their offset and stops on a revoked token" {
+    provide { std.tasks.PoolTasks, Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, TestApp } {
+        MockBot.on("getMe", .Result(r#"{"id":42,"is_bot":true,"first_name":"B","username":"my_bot","can_join_groups":false,"can_read_all_group_messages":false,"supports_guest_queries":false,"supports_inline_queries":false,"needs_inline_query_location":false,"can_connect_to_business":false,"has_main_web_app":false,"has_topics_enabled":false,"allows_users_to_create_topics":false,"has_topic_sidebar":false,"can_manage_bots":false,"supports_join_request_queries":false}"#))
+        MockBot.on("getUpdates", .Result(r#"[{"update_id":10,"message":{"message_id":1,"date":1,"chat":{"id":5,"type":"private"},"text":"/start"}},{"update_id":11,"odd":1}]"#))
+        MockBot.on("getUpdates", .Fail(.Unauthorized { description: "Unauthorized" }))
+        let stopped = try { run_polling()?; false } catch { BotError.Unauthorized { .. } => true, _ => false }
+        assert stopped
+        let polls: Vec<str> = []
+        let greeted = false
+        for c in MockBot.calls() {
+            if c.method == "getUpdates" { polls.push(c.params.clone()) }
+            if c.params == "hello " { greeted = true }
+        }
+        assert greeted
+        assert polls.len() == 2 && polls[1].contains("\"offset\":12")
+    }
+}
+
+test "regex groups" {
+    assert regex_groups(regex.Matcher.compile("^buy (\\d+) (\\w+)$", regex.CompileOptions {})?, "buy 12 apples") == .Some(["buy 12 apples", "12", "apples"])
+}
+
+test "the webhook checks the secret and accepts updates" {
+    let options = WebhookOptions { path: "/hook", secret: std.Redacted.new("s3cret") }
+    provide { TestInbox, Webhook.Http(options) } {
+        let body = r#"{"update_id":10,"message":{"message_id":1,"date":1,"chat":{"id":5,"type":"private"},"text":"/start"}}"#
+        assert hook_status(.None, body) == 401
+        assert hook_status(.Some("wrong"), body) == 401
+        assert hook_status(.Some("s3cret"), "nonsense") == 400
+        assert hook_status(.Some("s3cret"), body) == 200
+        // The inbox below has room for updates up to number 10.
+        assert hook_status(.Some("s3cret"), body.replace("10", "11")) == 503
+    }
+}
+
+test "a lane refuses updates when it is full, and closing it ends its worker" {
+    let first = text_update("a")?
+    let second = text_update("b")?
+    let lanes = lanes_new(DispatchOptions { workers: 1, queue: 1 })
+    let taken = lanes_offer(lanes, first)
+    let refused = !lanes_offer(lanes, second)
+    lanes_close(lanes)
+    provide { Bot.Mock, Storage.Memory, std.sys.Stdio.Null, Hooks.None, TestApp } { work(lanes.queues[0], "", DispatchOptions {}) }
+    lanes_release(move lanes)
+    assert taken && refused
+}
+
+priv layer TestInbox: WebhookInbox {
+    fn put(update: Update) -> bool { update.update_id <= 10 }
+}
+
+priv fn hook_status(secret: Option<str>, body: str) -> u16 needs { http.App } {
+    let headers = if secret is .Some(s) { "X-Telegram-Bot-Api-Secret-Token: $s\r\n" } else { "" }
+    http.call(.Post, "/hook", headers, body).status
+}
+
+test "the webhook server starts, and ends when its scope is cancelled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Bot.Mock, Storage.Memory, Hooks.None, TestApp } {
+        MockBot.on("getMe", .Result(r#"{"id":42,"is_bot":true,"first_name":"B","username":"my_bot","can_join_groups":false,"can_read_all_group_messages":false,"supports_guest_queries":false,"supports_inline_queries":false,"needs_inline_query_location":false,"can_connect_to_business":false,"has_main_web_app":false,"has_topics_enabled":false,"allows_users_to_create_topics":false,"has_topic_sidebar":false,"can_manage_bots":false,"supports_join_request_queries":false}"#))
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let bad = try { run_webhook(listener, WebhookOptions { path: "hook", secret: std.Redacted.new("s") })?; false } catch { AppError { .. } => true, _ => false }
+        assert bad
+        let late = try { with_timeout(std.time.millis(200)) { run_webhook(listener, WebhookOptions { secret: std.Redacted.new("s") })? }; false } catch { std.tasks.Timeout { .. } => true, _ => false }
+        assert late
+    }
+}

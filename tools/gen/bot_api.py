@@ -123,6 +123,9 @@ def field(owner, f):
     if f["required"]:
         if "const" in f:
             return f'    pub {name}: str = "{f["const"]}"'
+        # A server that is older than this library leaves out newer flags; they are off then.
+        if t == "bool" and owner in T:
+            return f"    pub {name}: bool = false"
         return f"    pub {name}: {t}"
     return f"    @std.Json(omit_empty: true) pub {name}: Option<{t}> = .None"
 
@@ -214,6 +217,21 @@ def update():
           "priv fn event_to(e: Event, mut out: [u8], mut at: u64) {", "    match e {"]
     o += [f"        .{pascal(f['name'])}(v) => std.Json.to_json<{kind(f)[0]}>(v, mut out, mut at)," for f in fs]
     o += ["        .Unknown(v) => std.Json.to_json<std.json.Value>(v, mut out, mut at),", "    }", "}", ""]
+    # Accessors that work on any event.
+    msgs = [f["name"] for f in fs if kind(f)[0] == "Message"]
+    o += ["/// The message in this event, for every kind of new, edited, channel and business message.", "pub fn Event.message(e: Event) -> Option<view Message> {", "    match e {",
+          f"        {' | '.join('.' + pascal(m) + '(m)' for m in msgs)} => .Some(m),", "        _ => .None,", "    }", "}", ""]
+    for name, typ, keys, doc in (("chat", "Chat", ["chat"], "The chat this event happened in."), ("user", "User", ["from", "user"], "Who caused this event.")):
+        o += [f"/// {doc}", f"pub fn Event.{name}(e: Event) -> Option<{typ}> {{", "    match e {"]
+        for f in fs:
+            b = kind(f)[0]
+            hit = next((x for x in T[b]["fields"] if x["name"] in keys and kind(x) == (typ, 0)), None)
+            if hit:
+                v = f"v.{ident(hit['name'])}.clone()"
+                o.append(f"        .{pascal(f['name'])}(v) => {v if not hit['required'] else f'.Some({v})'},")
+            elif name == "chat" and b == "CallbackQuery":
+                o.append(f"        .{pascal(f['name'])}(v) => v.chat(),")
+        o += ["        _ => .None,", "    }", "}", ""]
     return o
 
 

@@ -1,0 +1,120 @@
+/// Conversations: the state a chat with a user is in, and the data collected so far.
+namespace bloodgram
+
+/// Keeps one text per conversation. `Storage.Memory` forgets on exit; `Storage.File` does not.
+pub shareable service Storage {
+    fn load(key: str) -> Option<str> fails { StorageError };
+    /// `.None` removes the record.
+    fn save(key: str, record: Option<str>) fails { StorageError };
+}
+
+@derive(std.Eq, std.Show)
+pub struct StorageError { pub detail: str }
+
+pub layer Storage.Memory: Storage {
+    let records: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = std.sync.Shared.new_mutex<Map<str, str>>(Map.new())
+
+    fn load(key: str) -> Option<str> fails { StorageError } { std.sync.Shared.with_mutex(records, { m => m.lookup(key) }) }
+
+    fn save(key: str, record: Option<str>) fails { StorageError } {
+        std.sync.Shared.with_mutex(records, { mut m =>
+            if record is .Some(r) { m.insert(key.clone(), r.clone()) } else { let _ = m.remove(key) }
+        })
+    }
+}
+
+/// One file per conversation in the folder `dir`, which must exist. Each file is replaced as a
+/// whole, so a crash leaves the old record or the new one.
+pub layer Storage.File(move dir: str): Storage needs { std.sys.Fs } {
+    fn load(key: str) -> Option<str> fails { StorageError } {
+        let path = storage_path(dir, key)
+        if !(std.sys.Fs.exists(path) ?? false) { return .None }
+        let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail StorageError { detail: "cannot read $path" } }
+        .Some(text)
+    }
+
+    fn save(key: str, record: Option<str>) fails { StorageError } {
+        let path = storage_path(dir, key)
+        if record is .Some(r) {
+            let fresh = "$path.new"
+            try {
+                std.sys.Fs.write(fresh, std.bytes.of_str(r))?
+                std.sys.Fs.rename(fresh, path)?
+            } catch { std.sys.IoError { .. } => fail StorageError { detail: "cannot write $path" } }
+        } else if std.sys.Fs.exists(path) ?? false {
+            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail StorageError { detail: "cannot remove $path" } }
+        }
+    }
+}
+
+/// Keys may hold any text, so the file name is the key's hexadecimal form.
+priv fn storage_path(dir: str, key: str) -> str { std.path.join(dir, "${std.enc.hex_str(key)}.json") }
+
+/// What is stored for one conversation. `past` holds the states to go back to.
+@derive(std.Json)
+priv struct Record {
+    @std.Json(omit_empty: true) state: str = ""
+    @std.Json(raw: true) data: str = "{}"
+    @std.Json(omit_empty: true) past: Vec<str> = []
+}
+
+priv fn read_record(key: str) -> Record needs { Storage } fails { StorageError } {
+    let .Some(text) = Storage.load(key)? else { return Record {} }
+    std.json.decode<Record>(text) catch { bad => fail StorageError { detail: "damaged record $key: ${bad.format()}" } }
+}
+
+priv fn write_record(key: str, r: Record) needs { Storage } fails { StorageError } {
+    if r.state.is_empty() && r.data == "{}" && r.past.is_empty() { Storage.save(key, .None)? } else { Storage.save(key, .Some(std.json.encode(r)))? }
+}
+
+/// Moves the conversation to `state`; `""` ends it but keeps its data.
+pub fn Context.set_state(mut ctx: Context, state: str) needs { Storage } fails { StorageError } {
+    let r = read_record(ctx.key)?
+    r.state = state.clone()
+    write_record(ctx.key, r)?
+    ctx.state = state.clone()
+}
+
+/// Forgets the state, the data and the states to go back to.
+pub fn Context.clear(mut ctx: Context) needs { Storage } fails { StorageError } {
+    Storage.save(ctx.key, .None)?
+    ctx.state = ""
+}
+
+/// Moves on to `state`, remembers the present one for `ctx.back`, and runs the route that
+/// `Route.on_enter(name, state)` defines, if there is one.
+pub fn Context.enter(mut ctx: Context, state: str) needs { Storage } fails { StorageError } {
+    let r = read_record(ctx.key)?
+    if !r.state.is_empty() { r.past.push(r.state.clone()) }
+    r.state = state.clone()
+    write_record(ctx.key, r)?
+    ctx.state = state.clone()
+    ctx.entered = .Some(state.clone())
+}
+
+/// Returns to the state before the last `ctx.enter`. Answers `false`, and ends the
+/// conversation, if there was none.
+pub fn Context.back(mut ctx: Context) -> bool needs { Storage } fails { StorageError } {
+    let r = read_record(ctx.key)?
+    let last = r.past.pop() ?? ""
+    r.state = last.clone()
+    write_record(ctx.key, r)?
+    ctx.state = last.clone()
+    if last.is_empty() { return false }
+    ctx.entered = .Some(last)
+    true
+}
+
+/// The conversation's data as a `T`. Before any data is stored, `T` is read from `{}`, so give
+/// its fields defaults.
+pub fn Context.data<T: std.Json>(ctx: Context) -> T needs { Storage } fails { StorageError } {
+    let r = read_record(ctx.key)?
+    std.json.decode<T>(r.data) catch { bad => fail StorageError { detail: "data of ${ctx.key}: ${bad.format()}" } }
+}
+
+/// Replaces the conversation's data. `value` must encode to a JSON object.
+pub fn Context.set_data<T: std.Json>(ctx: Context, value: T) needs { Storage } fails { StorageError } {
+    let r = read_record(ctx.key)?
+    r.data = std.json.encode(value)
+    write_record(ctx.key, r)?
+}

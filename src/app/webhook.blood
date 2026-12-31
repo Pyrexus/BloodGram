@@ -1,0 +1,73 @@
+/// Receiving updates over HTTP. Telegram only calls HTTPS addresses, so put a reverse proxy with
+/// a certificate in front, or tell Telegram about your own certificate in `Bot.set_webhook`.
+namespace bloodgram
+
+pub struct WebhookOptions {
+    pub path: str = "/webhook"
+    /// The `secret_token` given to `Bot.set_webhook`. Requests without it are refused.
+    pub secret: std.Redacted<str>
+    pub dispatch: DispatchOptions = DispatchOptions {}
+}
+
+/// The networks that Telegram's requests come from, for a firewall or a reverse proxy.
+pub const TELEGRAM_NETWORKS: [str; 2] = ["149.154.160.0/20", "91.108.4.0/22"]
+
+/// Whether the IPv4 address `ip` is one of Telegram's.
+pub fn is_telegram_ip(ip: str) -> bool {
+    let parts = ip.split(".")
+    if parts.len() != 4 { return false }
+    let n: u64 = 0
+    for p in parts {
+        let b = std.num.parse_u64(p) ?? 256
+        if b > 255 { return false }
+        n = n * 256 + b
+    }
+    n >> 12 == 0x959a_a000 >> 12 || n >> 10 == 0x5b6c_0400 >> 10
+}
+
+/// Where `Webhook.Http` puts what it receives.
+pub service WebhookInbox {
+    /// `false` when the bot is stopping or its queue is full; Telegram then tries again later.
+    fn put(update: Update) -> bool;
+}
+
+/// An `http.App` with one route, which checks the secret and hands the update on at once.
+/// Telegram counts an update as delivered when it gets the 200, before the handler runs.
+pub layer Webhook.Http(options: view WebhookOptions): http.App needs { WebhookInbox } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, options.path, 1)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let given = req.header("X-Telegram-Bot-Api-Secret-Token") ?? ""
+        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(options.secret.expose())) { return http.Response.text(401, "") }
+        let update = std.json.decode_bytes<Update>(req.body_bytes()) catch { std.json.Bad { .. } => return http.Response.text(400, "") }
+        if WebhookInbox.put(update) { http.Response.text(200, "") } else { http.Response.text(503, "") }
+    }
+}
+
+priv layer Webhook.Queue(lanes: view Lanes): WebhookInbox {
+    fn put(update: Update) -> bool { lanes_offer(lanes, update.clone()) }
+}
+
+/// Serves the webhook on `listener` until the surrounding task scope is cancelled, then finishes
+/// the updates it has accepted. Call `Bot.set_webhook` yourself, once the address is reachable.
+pub fn run_webhook(listener: std.os.Fd, options: WebhookOptions, serve: http.ServeOptions = http.ServeOptions {}) needs { App, Bot, Storage, Hooks, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BotError, AppError, std.sys.IoError } {
+    if !options.path.starts_with("/") || options.path.contains("{") || options.path.contains("..") { fail AppError { detail: "webhook path '${options.path}' must be a plain path that starts with /" } }
+    let me = Bot.get_me(GetMe {})?
+    let username = me.username ?? ""
+    let _ = Dispatcher.new(username, options.dispatch)?
+    let dispatch = options.dispatch
+    let lanes = lanes_new(dispatch)
+    let ended: Option<std.sys.IoError> = scope {
+        let workers = fork { run_workers(lanes, username, dispatch) }
+        let why: Option<std.sys.IoError> = provide { Webhook.Queue(lanes), Webhook.Http(options) } {
+            // The path was checked above, so building the one route cannot fail.
+            try { http.serve_on(listener, serve, { _ => .Continue })?; .None } catch { std.sys.IoError { path, kind } => .Some(std.sys.IoError { path, kind }), _ => .None }
+        }
+        lanes_close(lanes)
+        workers.join_ok()
+        why
+    }
+    lanes_release(move lanes)
+    if ended is .Some(e) { fail e }
+}

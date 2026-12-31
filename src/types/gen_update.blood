@@ -149,3 +149,66 @@ priv fn event_to(e: Event, mut out: [u8], mut at: u64) {
         .Unknown(v) => std.Json.to_json<std.json.Value>(v, mut out, mut at),
     }
 }
+
+/// The message in this event, for every kind of new, edited, channel and business message.
+pub fn Event.message(e: Event) -> Option<view Message> {
+    match e {
+        .Message(m) | .EditedMessage(m) | .ChannelPost(m) | .EditedChannelPost(m) | .BusinessMessage(m) | .EditedBusinessMessage(m) | .GuestMessage(m) => .Some(m),
+        _ => .None,
+    }
+}
+
+/// The chat this event happened in.
+pub fn Event.chat(e: Event) -> Option<Chat> {
+    match e {
+        .Message(v) => .Some(v.chat.clone()),
+        .EditedMessage(v) => .Some(v.chat.clone()),
+        .ChannelPost(v) => .Some(v.chat.clone()),
+        .EditedChannelPost(v) => .Some(v.chat.clone()),
+        .BusinessMessage(v) => .Some(v.chat.clone()),
+        .EditedBusinessMessage(v) => .Some(v.chat.clone()),
+        .DeletedBusinessMessages(v) => .Some(v.chat.clone()),
+        .GuestMessage(v) => .Some(v.chat.clone()),
+        .MessageReaction(v) => .Some(v.chat.clone()),
+        .MessageReactionCount(v) => .Some(v.chat.clone()),
+        .CallbackQuery(v) => v.chat(),
+        .WidgetQuery(v) => v.chat.clone(),
+        .MyChatMember(v) => .Some(v.chat.clone()),
+        .ChatMember(v) => .Some(v.chat.clone()),
+        .ChatJoinRequest(v) => .Some(v.chat.clone()),
+        .ChatBoost(v) => .Some(v.chat.clone()),
+        .RemovedChatBoost(v) => .Some(v.chat.clone()),
+        .StoppedMessageGeneration(v) => .Some(v.chat.clone()),
+        _ => .None,
+    }
+}
+
+/// Who caused this event.
+pub fn Event.user(e: Event) -> Option<User> {
+    match e {
+        .Message(v) => v.from.clone(),
+        .EditedMessage(v) => v.from.clone(),
+        .ChannelPost(v) => v.from.clone(),
+        .EditedChannelPost(v) => v.from.clone(),
+        .BusinessConnection(v) => .Some(v.user.clone()),
+        .BusinessMessage(v) => v.from.clone(),
+        .EditedBusinessMessage(v) => v.from.clone(),
+        .GuestMessage(v) => v.from.clone(),
+        .MessageReaction(v) => v.user.clone(),
+        .InlineQuery(v) => .Some(v.from.clone()),
+        .ChosenInlineResult(v) => .Some(v.from.clone()),
+        .CallbackQuery(v) => .Some(v.from.clone()),
+        .WidgetQuery(v) => .Some(v.from.clone()),
+        .SharedWidgetQuery(v) => .Some(v.from.clone()),
+        .ShippingQuery(v) => .Some(v.from.clone()),
+        .PreCheckoutQuery(v) => .Some(v.from.clone()),
+        .PurchasedPaidMedia(v) => .Some(v.from.clone()),
+        .PollAnswer(v) => v.user.clone(),
+        .MyChatMember(v) => .Some(v.from.clone()),
+        .ChatMember(v) => .Some(v.from.clone()),
+        .ChatJoinRequest(v) => .Some(v.from.clone()),
+        .ManagedBot(v) => .Some(v.user.clone()),
+        .Subscription(v) => .Some(v.user.clone()),
+        _ => .None,
+    }
+}

@@ -1,0 +1,193 @@
+/// Your program, as BloodGram sees it, and how an update finds its handler.
+namespace bloodgram
+
+/// What you write: a layer of `App` lists its routes and handles the updates they take.
+///
+/// `layer MyBot: bloodgram.App needs { bloodgram.Bot } { fn routes() .. fn handle(mut ctx) .. }`.
+/// To act before or after every handler, write a layer that wraps another:
+/// `layer App.Timed: bloodgram.App needs { bloodgram.App }`.
+pub shareable service App {
+    /// Called once, at the start. The first route that accepts an update takes it.
+    fn routes() -> Vec<Route>;
+    /// Handles the update in `ctx`; `ctx.route` names the route that took it.
+    fn handle(mut ctx: Context) fails { BotError, StorageError, AppError, Skip };
+}
+
+/// Moments around the handlers. The default, `Hooks.None`, only prints errors to stderr.
+pub shareable service Hooks default Hooks.None {
+    /// Sees every update before any filter does. `false` drops the update.
+    fn before(mut ctx: Context) -> bool;
+    /// Sees every update after its handler, and whether some route took it.
+    fn after(ctx: Context, handled: bool);
+    /// A handler failed.
+    fn failed(ctx: Context, why: Failure);
+}
+
+pub layer Hooks.None: Hooks needs { std.sys.Stdio } {
+    fn before(mut ctx: Context) -> bool { true }
+    fn after(ctx: Context, handled: bool) {}
+    fn failed(ctx: Context, why: Failure) { std.sys.Stdio.eprintln("bloodgram: route '${ctx.route}' failed on update ${ctx.update.update_id}: ${why.describe()}") }
+}
+
+/// An error of your own. `fail AppError { detail: ".." }` hands it to `Hooks.failed`.
+@derive(std.Eq, std.Show)
+pub struct AppError { pub detail: str }
+
+/// `fail Skip {}` in a handler leaves the update to the next route that accepts it.
+@derive(std.Eq, std.Show, Copy)
+pub struct Skip {}
+
+/// Why a handler failed.
+@derive(std.Eq, std.Show)
+pub enum Failure { Bot(BotError), Storage(StorageError), App(AppError) }
+
+pub fn Failure.describe(f: Failure) -> str {
+    match f {
+        .Bot(e) => e.description(),
+        .Storage(e) => "storage: ${e.detail}",
+        .App(e) => e.detail.clone(),
+    }
+}
+
+/// Sends the updates of some kinds that pass a filter to the handler, under a name.
+pub struct Route {
+    pub name: str
+    /// Update types as Telegram names them; empty for all of them.
+    pub events: Vec<str>
+    pub filter: Filter
+    pub flags: Vec<(str, str)> = []
+}
+
+pub fn Route.on(event: str, name: str, move filter: Filter) -> Route { Route { name: name.clone(), events: [event.clone()], filter } }
+
+pub fn Route.message(name: str, move filter: Filter) -> Route { Route.on("message", name, move filter) }
+
+pub fn Route.edited_message(name: str, move filter: Filter) -> Route { Route.on("edited_message", name, move filter) }
+
+pub fn Route.channel_post(name: str, move filter: Filter) -> Route { Route.on("channel_post", name, move filter) }
+
+pub fn Route.callback(name: str, move filter: Filter) -> Route { Route.on("callback_query", name, move filter) }
+
+pub fn Route.inline_query(name: str, move filter: Filter) -> Route { Route.on("inline_query", name, move filter) }
+
+/// Changes to other members, which Telegram sends only when asked: polling asks by itself.
+pub fn Route.chat_member(name: str, move filter: Filter) -> Route { Route.on("chat_member", name, move filter) }
+
+/// Any update at all.
+pub fn Route.any(name: str, move filter: Filter) -> Route { Route { name: name.clone(), events: [], filter } }
+
+/// Runs when `ctx.enter(state)` or `ctx.back()` moves a conversation into `state`.
+pub fn Route.on_enter(name: str, state: str) -> Route { Route { name: name.clone(), events: ["enter"], filter: Filter.state(state) } }
+
+/// Only takes updates of conversations in `state`.
+pub fn Route.in_state(move r: Route, state: str) -> Route {
+    let Route { name, events, filter, flags } = move r
+    Route { name, events, filter: Filter.state(state).and(move filter), flags }
+}
+
+/// Attaches a note that hooks and wrapping layers can read with `ctx.flag(name)`.
+pub fn Route.with_flag(move r: Route, name: str, value: str) -> Route {
+    r.flags.push((name.clone(), value.clone()))
+    r
+}
+
+/// Puts the routes of one part of a program behind a shared filter.
+pub fn guard(shared: Filter, move routes: Vec<Route>) -> Vec<Route> {
+    let out: Vec<Route> = []
+    for r in move routes {
+        let Route { name, events, filter, flags } = move r
+        out.push(Route { name, events, filter: shared.clone().and(move filter), flags })
+    }
+    out
+}
+
+/// Settings for how updates are told apart and spread over tasks.
+@derive(Copy)
+pub struct DispatchOptions {
+    pub conversation: Conversation = .UserInChat
+    /// How many updates run at once. Updates of one conversation always run in order.
+    pub workers: u64 = 8
+    /// How many updates may wait in memory; reading pauses while the queue is full.
+    pub queue: u64 = 256
+}
+
+/// The routes of an `App`, checked and ready.
+pub struct Dispatcher {
+    pub routes: Vec<Route>
+    options: DispatchOptions
+    username: str
+    uses_state: bool
+}
+
+/// Reads the routes once. Fails on a pattern that does not compile, on an update type that
+/// Telegram does not have, and on two routes with one name.
+pub fn Dispatcher.new(username: str, options: DispatchOptions) -> Dispatcher needs { App } fails { AppError } {
+    let routes = App.routes()
+    let names: Set<str> = Set.new()
+    let uses_state = false
+    for r in routes {
+        if !names.insert(r.name.clone()) { fail AppError { detail: "two routes are named '${r.name}'" } }
+        for e in r.events { if e != "enter" && !is_update_type(e) { fail AppError { detail: "route '${r.name}' waits for '$e', which is not an update type" } } }
+        if r.filter.bad_regex() is .Some(p) { fail AppError { detail: "route '${r.name}' has an invalid pattern: $p" } }
+        if reads_state(r.filter) { uses_state = true }
+    }
+    Dispatcher { routes, options, username: username.clone(), uses_state }
+}
+
+/// The update types that the routes wait for, for Telegram's `allowed_updates`.
+pub fn Dispatcher.allowed_updates(d: Dispatcher) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in d.routes {
+        if r.events.is_empty() {
+            out.clear()
+            for t in UPDATE_TYPES { out.push(t.clone()) }
+            return out
+        }
+        for e in r.events { if e != "enter" && !out.contains(e) { out.push(e.clone()) } }
+    }
+    out
+}
+
+/// Runs one update through the hooks, the filters and the handler. Answers whether a route
+/// took it. Errors go to `Hooks.failed` and never leave this function.
+pub fn Dispatcher.feed(d: Dispatcher, move update: Update) -> bool needs { App, Bot, Storage, Hooks } {
+    let ctx = Context.new(move update)
+    ctx.bot_username = d.username.clone()
+    ctx.key = ctx.conversation(Bot.id(), d.options.conversation)
+    if !Hooks.before(mut ctx) { return false }
+    if d.uses_state && !ctx.key.is_empty() {
+        ctx.state = try { read_record(ctx.key)?.state.clone() } catch { StorageError { detail } => { Hooks.failed(ctx, .Storage(StorageError { detail })); return false } }
+    }
+    let handled = d.run(mut ctx, ctx.update.event.name())
+    // Entering a state may lead to entering another. The limit stops states that enter each other.
+    for _ in 0..16 {
+        let .Some(state) = ctx.entered.clone() else { break }
+        ctx.entered = .None
+        ctx.state = state
+        let _ = d.run(mut ctx, "enter")
+    }
+    Hooks.after(ctx, handled)
+    handled
+}
+
+priv fn Dispatcher.run(d: Dispatcher, mut ctx: Context, event: str) -> bool needs { App, Hooks } {
+    for r in d.routes {
+        if !(r.events.contains(event) || (r.events.is_empty() && event != "enter")) { continue }
+        ctx.command = .None
+        ctx.matches = []
+        if !r.filter.accepts(mut ctx) { continue }
+        ctx.route = r.name.clone()
+        ctx.flags = r.flags.clone()
+        let skipped = try {
+            App.handle(mut ctx)?
+            false
+        } catch {
+            Skip {} => true,
+            StorageError { detail } => { Hooks.failed(ctx, .Storage(StorageError { detail })); false },
+            AppError { detail } => { Hooks.failed(ctx, .App(AppError { detail })); false },
+            e => { Hooks.failed(ctx, .Bot(e)); false },
+        }
+        if !skipped { return true }
+    }
+    false
+}

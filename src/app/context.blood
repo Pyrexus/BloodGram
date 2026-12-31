@@ -1,0 +1,117 @@
+/// What a handler works with: the update, what the filter found in it, and the conversation.
+namespace bloodgram
+
+pub struct Context {
+    pub update: Update
+    /// The name of the route that took this update.
+    pub route: str = ""
+    /// The command that `Filter.command` matched.
+    pub command: Option<Command> = .None
+    /// Groups of `Filter.regex`, or parts of `Filter.callback`.
+    pub matches: Vec<str> = []
+    /// The conversation's state, or `""`. Change it with `ctx.set_state`.
+    pub state: str = ""
+    /// The key of this conversation in `Storage`; empty when the update belongs to no one.
+    pub key: str = ""
+    /// Values that hooks pass on to handlers.
+    pub values: Map<str, str>
+    /// Notes from the route's definition, such as `("rate", "slow")`.
+    pub flags: Vec<(str, str)> = []
+    pub bot_username: str = ""
+    /// A state that was entered during this update and whose `Route.on_enter` has yet to run.
+    entered: Option<str> = .None
+}
+
+pub fn Context.new(move update: Update) -> Context { Context { update, values: Map.new() } }
+
+pub fn Context.message(ctx: Context) -> Option<view Message> { ctx.update.event.message() }
+
+pub fn Context.callback(ctx: Context) -> Option<view CallbackQuery> {
+    match ctx.update.event {
+        .CallbackQuery(q) => .Some(q),
+        _ => .None,
+    }
+}
+
+pub fn Context.inline_query(ctx: Context) -> Option<view InlineQuery> {
+    match ctx.update.event {
+        .InlineQuery(q) => .Some(q),
+        _ => .None,
+    }
+}
+
+pub fn Context.chat(ctx: Context) -> Option<Chat> { ctx.update.event.chat() }
+
+pub fn Context.user(ctx: Context) -> Option<User> { ctx.update.event.user() }
+
+/// Text or caption of the message, data of the callback query, or text of the inline query.
+pub fn Context.text(ctx: Context) -> str {
+    match ctx.update.event {
+        .CallbackQuery(q) => if q.data is .Some(d) { d.clone() } else { "" },
+        .InlineQuery(q) => q.query.clone(),
+        .ChosenInlineResult(q) => q.query.clone(),
+        _ => if ctx.message() is .Some(m) { m.any_text() } else { "" },
+    }
+}
+
+/// The text after the command, or `""`.
+pub fn Context.args(ctx: Context) -> str { if ctx.command is .Some(c) { c.args.clone() } else { "" } }
+
+pub fn Context.flag(ctx: Context, name: str) -> Option<str> {
+    for f in ctx.flags { if f.0 == name { return .Some(f.1.clone()) } }
+    .None
+}
+
+/// The value at `path` in the event's JSON, such as `chat.title` or `photo.0.file_id`.
+pub fn Context.field(ctx: Context, path: str) -> Option<std.json.Value> {
+    let whole = std.json.decode<std.json.Value>(std.json.encode(ctx.update)) ?? return .None
+    let name = ctx.update.event.name()
+    let at = whole.get(name) ?? return .None
+    for part in path.split(".") {
+        let next = if at.is_array() { at.at(std.num.parse_u64(part) ?? return .None) ?? return .None } else { at.get(part) ?? return .None }
+        at = next
+    }
+    .Some(at)
+}
+
+/// The text of a message, or the caption of its media, or `""`.
+pub fn Message.any_text(m: Message) -> str {
+    if m.text is .Some(t) { return t.clone() }
+    if m.caption is .Some(t) { t.clone() } else { "" }
+}
+
+/// The chat of the message under the pressed button; `.None` for inline messages.
+pub fn CallbackQuery.chat(q: CallbackQuery) -> Option<Chat> {
+    match q.message {
+        .Some(.Message(m)) => .Some(m.get().chat.clone()),
+        .Some(.InaccessibleMessage(m)) => .Some(m.chat.clone()),
+        _ => .None,
+    }
+}
+
+/// Which updates share one conversation, and so one state and one set of data.
+@derive(std.Eq, std.Show, Copy)
+pub enum Conversation { UserInChat, UserInTopic, Chat, Topic, User }
+
+/// The storage key of the conversation that `ctx` belongs to, or `""` if it has none.
+pub fn Context.conversation(ctx: Context, bot: i64, how: Conversation) -> str {
+    let chat: i64 = if ctx.chat() is .Some(c) { c.id } else { 0 }
+    let user: i64 = if ctx.user() is .Some(u) { u.id } else { 0 }
+    if chat == 0 && user == 0 { return "" }
+    // A private event without a chat, such as an inline query, belongs to the user's own chat.
+    if chat == 0 { chat = user }
+    let topic: i64 = 0
+    let business = ""
+    if ctx.message() is .Some(m) {
+        if m.is_topic_message == .Some(true) { topic = m.message_thread_id ?? 0 }
+        if m.business_connection_id is .Some(b) { business = b.clone() }
+    }
+    let who = match how {
+        .UserInChat => "$chat:0:$user",
+        .UserInTopic => "$chat:$topic:$user",
+        .Chat => "$chat:0:0",
+        .Topic => "$chat:$topic:0",
+        .User => "$user:0:$user",
+    }
+    "$bot:$business:$who"
+}

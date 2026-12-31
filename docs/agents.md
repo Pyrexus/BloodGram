@@ -37,7 +37,7 @@ Changing another role's file needs the lead's agreement.
 
 - `main` stays green. Work on `phaseN/topic` branches; the lead merges.
 - Commit format: `area: what changed`, one topic per commit.
-- Commit with the repo-local GitHub noreply address.
+- Commit with the repo-local GitHub noreply address, as the owner alone. Never add a `Co-Authored-By` line, a "Generated with" line or any other mention of an AI tool to commits, pull requests or releases.
 - No force pushes to `main`.
 - `experiments/phase0` is an isolated record and is never merged.
 
