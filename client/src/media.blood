@@ -330,3 +330,16 @@ pub fn Client.get_media_group(chat: Who, id: i32) -> Vec<bloodgram.tl.Message> n
     for m in found { if m is .Message(d) { if d.id == id || (album is .Some(_) && d.grouped_id == album) { out.push(m.clone()) } } }
     out
 }
+
+/// Sends a photo that plays a short video when it is held.
+pub fn Client.send_live_photo(chat: Who, video: Source, photo: Source, caption: str = "", info: FileInfo = FileInfo {}, o: Send = Send {}) -> bloodgram.tl.Message needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError, TransferError } {
+    let moving = build_media(video, .Video, info)?
+    let stored = bloodgram.tl.Api.messages_upload_media(bloodgram.tl.MessagesUploadMedia { peer: Client.input_peer(chat)?, media: moving })?
+    let clip: bloodgram.tl.InputDocument = if resend_media(stored) is .Some(.Document { id, .. }) { id.clone() } else { fail bloodgram.tl.ApiError.Network { detail: "Telegram did not store the video" } }
+    let media: bloodgram.tl.InputMedia = match build_media(photo, .Photo, info)? {
+        .UploadedPhoto { file, .. } => .UploadedPhoto { spoiler: info.spoiler, live_photo: true, file: file.clone(), ttl_seconds: info.ttl, video: .Some(clip) },
+        .Photo { id, .. } => .Photo { spoiler: info.spoiler, live_photo: true, id: id.clone(), ttl_seconds: info.ttl, video: .Some(clip) },
+        _ => fail TransferError.Empty,
+    }
+    Client.send_media(chat, media, caption, o)?
+}
