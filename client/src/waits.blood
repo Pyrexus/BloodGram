@@ -1,0 +1,17 @@
+/// Obeys Telegram's requests to wait.
+namespace bloodgram.client
+
+/// Goes around another `Api`: `provide { .., WaitFloods(60) }`. When Telegram asks for a pause of at
+/// most `max_seconds`, it waits and sends the query again. Longer pauses fail as before.
+pub layer WaitFloods(max_seconds: i64): bloodgram.tl.Api needs { bloodgram.tl.Api, std.tasks.Tasks } {
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let tries: u64 = 0
+        loop {
+            let why = match move (try bloodgram.tl.Api.invoke(query)) { .Ok(answer) => return answer, .Err(e) => e }
+            tries += 1
+            let .Some(seconds) = why.wait_seconds() else { fail why }
+            if seconds > max_seconds || tries > 5 { fail why }
+            std.tasks.sleep(std.time.seconds(std.num.max(seconds, 1))) catch { std.tasks.Cancelled { .. } => fail why }
+        }
+    }
+}

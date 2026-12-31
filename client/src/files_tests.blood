@@ -1,0 +1,81 @@
+namespace bloodgram.client
+
+/// Plays the file servers: keeps the parts it is sent and gives them out as one file.
+priv layer FileServer: bloodgram.tl.Api {
+    let kept: std.sync.Shared<std.sync.Mutex<Map<i32, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<i32, Vec<u8>>>(Map.new())
+
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        if (try bloodgram.tl.decode<bloodgram.tl.UploadSaveFilePart>(query.clone())) is .Ok(q) {
+            std.sync.Shared.with_mutex(kept, { mut k => k.insert(q.file_part, q.bytes.data.clone()) })
+            return bloodgram.tl.encode(true)
+        }
+        if (try bloodgram.tl.decode<bloodgram.tl.UploadSaveBigFilePart>(query.clone())) is .Ok(q) {
+            std.sync.Shared.with_mutex(kept, { mut k => k.insert(q.file_part, q.bytes.data.clone()) })
+            return bloodgram.tl.encode(true)
+        }
+        let q = bloodgram.tl.decode<bloodgram.tl.UploadGetFile>(query.clone()) catch { e => fail bloodgram.tl.ApiError.Decode(e) }
+        let data = std.sync.Shared.with_mutex(kept, { k => k.lookup((q.offset / PART_SIZE.to_i64()).to_i32()) }) ?? []
+        bloodgram.tl.encode(bloodgram.tl.UploadFile.File { type: .Unknown, mtime: 0, bytes: bloodgram.tl.Blob { data } })
+    }
+}
+
+priv fn sample_file(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(std.u64.to_u8(i % 251)) }
+    v
+}
+
+priv fn remote(size: u64) -> RemoteFile { RemoteFile { location: .Takeout, size } }
+
+test "a file that was sent in parts comes back the same" {
+    let data = sample_file(PART_SIZE * 5 + 7)
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Progress.Quiet, FileServer, std.sys.MemFs() } {
+        assert upload_bytes("a.bin", data)? is .InputFile { parts: 6, .. }
+        assert remote(data.len()).bytes()? == data
+        assert remote(0).bytes()? == data
+        let short = try { let _ = remote(data.len() + 1).bytes()?; false } catch { TransferError.Short { .. } => true, _ => false }
+        assert short
+        remote(data.len()).save("/out.bin")?
+        assert std.sys.Fs.read("/out.bin")? == data
+        let rest: u64 = 0
+        remote(data.len()).stream(PART_SIZE * 5, { d => rest = d.len(); true })?
+        assert rest == 7
+    } }
+}
+
+test "large files go in big parts without a checksum" {
+    let data = sample_file(PART_SIZE * 20 + 1)
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks, Progress.Quiet, FileServer, std.sys.MemFs() } {
+        std.sys.Fs.write("/big.bin", data)?
+        assert upload_file("/big.bin")? is .Big { parts: 21, .. }
+        assert remote(data.len()).bytes()? == data
+    } }
+}
+
+test "small files carry their checksum, empty ones are refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, FileServer } {
+        let sum = if upload_bytes("abc.txt", [97, 98, 99])? is .InputFile { md5_checksum, .. } { md5_checksum.clone() } else { "" }
+        assert sum == "900150983cd24fb0d6963f7d28e17f72"
+        let empty = try { let _ = upload_bytes("x", [])?; false } catch { TransferError.Empty => true, _ => false }
+        assert empty
+    }
+}
+
+/// Asks for a pause of `seconds` until it was asked `times` times.
+priv layer Busy(seconds: i64, times: u64): bloodgram.tl.Api {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn invoke(query: Vec<u8>) -> Vec<u8> fails { bloodgram.tl.ApiError } {
+        let n = std.sync.Shared.with_mutex(asked, { mut n => n += 1; n })
+        if n <= times { fail .Rpc { code: 420, message: "FLOOD_WAIT_$seconds" } }
+        query.clone()
+    }
+}
+
+test "short waits are kept, long ones are reported" {
+    provide { std.tasks.PoolTasks, Busy(1, 1), WaitFloods(10) } { assert bloodgram.tl.Api.invoke([1])? == [1u8] }
+    provide { std.tasks.PoolTasks, Busy(20, 1), WaitFloods(10) } {
+        let wait = try { let _ = bloodgram.tl.Api.invoke([1])?; 0 } catch { e => e.wait_seconds() ?? 0 }
+        assert wait == 20
+    }
+}
