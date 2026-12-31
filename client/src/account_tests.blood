@@ -34,3 +34,15 @@ test "a refused payment carries its reason" {
     let q = bloodgram.tl.MessagesSetBotPrecheckoutResults { query_id: 4, error: .Some("sold out") }
     provide { Expect(bloodgram.tl.encode(q), bloodgram.tl.encode(true)) } { Client.answer_pre_checkout_query(4, .Some("sold out"))? }
 }
+
+test "a folder link offers only chats that others may join" {
+    let folder = bloodgram.tl.DialogFilter.DialogFilter(bloodgram.tl.DialogFilterData { id: 2, title: bloodgram.tl.TextWithEntities { text: "a", entities: [] }, pinned_peers: [], include_peers: [.Chat { chat_id: 1 }, .Chat { chat_id: 2 }], exclude_peers: [] })
+    let mine: bloodgram.tl.Chat = .Chat(bloodgram.tl.ChatData { creator: true, id: 1, title: "m", photo: .Empty, participants_count: 1, date: 0, version: 1 })
+    let other: bloodgram.tl.Chat = .Chat(bloodgram.tl.ChatData { id: 2, title: "o", photo: .Empty, participants_count: 1, date: 0, version: 1 })
+    let found = bloodgram.tl.MessagesPeerDialogs { dialogs: [], messages: [], chats: [mine, other], users: [], state: bloodgram.tl.UpdatesState { pts: 1, qts: 0, date: 0, seq: 0, unread_count: 0 } }
+    provide { Client.Local(1, false, []), Script([bloodgram.tl.encode(bloodgram.tl.MessagesDialogFilters { filters: [folder] }), bloodgram.tl.encode(found)]) } {
+        let chats = Client.get_chats_for_folder_invite_link(2)?
+        assert chats.len() == 1
+        assert chats[0] is .Chat(bloodgram.tl.ChatData { id: 1, .. })
+    }
+}

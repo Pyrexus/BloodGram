@@ -109,3 +109,31 @@ priv fn folder_slug(link: str) -> str {
     for mark in ["addlist/", "addlist?slug="] { if s.contains(mark) { s = s[(s.find(mark) ?? 0) + mark.len()..s.len()].clone() } }
     s
 }
+
+/// The chats of a folder that an invite link to it may contain: public ones, and those the account may invite to.
+pub fn Client.get_chats_for_folder_invite_link(folder: i32) -> Vec<bloodgram.tl.Chat> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let peers: Vec<bloodgram.tl.InputDialogPeer> = []
+    for f in Client.get_folders()? {
+        match f {
+            .DialogFilter(d) => if d.id == folder { for p in d.pinned_peers { peers.push(.InputDialogPeer { peer: p.clone() }) }; for p in d.include_peers { peers.push(.InputDialogPeer { peer: p.clone() }) } },
+            .Chatlist(d) => if d.id == folder { for p in d.pinned_peers { peers.push(.InputDialogPeer { peer: p.clone() }) }; for p in d.include_peers { peers.push(.InputDialogPeer { peer: p.clone() }) } },
+            .Default => {},
+        }
+    }
+    if peers.is_empty() { return [] }
+    let r = bloodgram.tl.Api.messages_get_peer_dialogs(bloodgram.tl.MessagesGetPeerDialogs { peers })?
+    Client.learn(r.users, r.chats)
+    let out: Vec<bloodgram.tl.Chat> = []
+    for c in r.chats { if may_share(c) { out.push(c.clone()) } }
+    out
+}
+
+priv fn may_share(c: bloodgram.tl.Chat) -> bool {
+    match c {
+        .Chat(d) => d.creator || may_invite(d.admin_rights),
+        .Channel(d) => d.creator || d.username is .Some(_) || d.usernames is .Some(_) || may_invite(d.admin_rights),
+        _ => false,
+    }
+}
+
+priv fn may_invite(r: Option<bloodgram.tl.ChatAdminRights>) -> bool { if r is .Some(x) { x.invite_users } else { false } }
