@@ -362,6 +362,81 @@ def content():
     return o + ['    "unknown"', "}", ""]
 
 
+def shortcuts():
+    """Methods on received objects: `m.answer("hi", parse_mode: .Some("HTML"))`."""
+    M = {m["name"]: m for m in S["methods"]}
+    here = {"chat_id": "ChatId.Id(x.chat.id)", "business_connection_id": "x.business_connection_id.clone()"}
+    send = {**here, "message_thread_id": "x.topic()", "direct_messages_topic_id": "x.direct_topic()"}
+    this = {**here, "message_id": "x.message_id"}
+    names = {"sendMessage": "", "sendRichMessage": "rich"}
+    rows = []
+    for m in M.values():
+        n = m["name"]
+        if n.startswith("send") and m["returns"] in ("Message", "Array of Message"):
+            tail = names.get(n, snake(n[4:]))
+            rows += [("Message", "answer" + ("_" + tail if tail else ""), n, send), ("Message", "reply" + ("_" + tail if tail else ""), n, send)]
+        elif re.fullmatch(r"editMessage\w+|stopMessage\w+", n):
+            rows.append(("Message", snake(n.replace("Message", "")), n, this))
+    rows += [("Message", "delete", "deleteMessage", this), ("Message", "pin", "pinChatMessage", this), ("Message", "unpin", "unpinChatMessage", this),
+             ("Message", "react", "setMessageReaction", this), ("Message", "stop_poll", "stopPoll", this),
+             ("Message", "forward", "forwardMessage", {"from_chat_id": "ChatId.Id(x.chat.id)", "message_id": "x.message_id"}),
+             ("Message", "copy_to", "copyMessage", {"from_chat_id": "ChatId.Id(x.chat.id)", "message_id": "x.message_id"}),
+             ("CallbackQuery", "answer", "answerCallbackQuery", {"callback_query_id": "x.id.clone()"}),
+             ("InlineQuery", "answer", "answerInlineQuery", {"inline_query_id": "x.id.clone()"}),
+             ("WidgetQuery", "answer", "answerWidgetQuery", {"widget_query_id": "x.id.clone()"}),
+             ("ShippingQuery", "answer", "answerShippingQuery", {"shipping_query_id": "x.id.clone()"}),
+             ("PreCheckoutQuery", "answer", "answerPreCheckoutQuery", {"pre_checkout_query_id": "x.id.clone()"}),
+             ("ChatJoinRequest", "approve", "approveChatJoinRequest", {"chat_id": "ChatId.Id(x.chat.id)", "user_id": "x.from.id"}),
+             ("ChatJoinRequest", "decline", "declineChatJoinRequest", {"chat_id": "ChatId.Id(x.chat.id)", "user_id": "x.from.id"}),
+             ("User", "get_profile_photos", "getUserProfilePhotos", {"user_id": "x.id"}), ("User", "get_profile_audios", "getUserProfileAudios", {"user_id": "x.id"}),
+             ("Sticker", "delete_from_set", "deleteStickerFromSet", {"sticker": "x.file_id.clone()"}),
+             ("Sticker", "set_position_in_set", "setStickerPositionInSet", {"sticker": "x.file_id.clone()"})]
+    chat = {"chat_id": "ChatId.Id(x.id)"}
+    for n in ("banChatMember unbanChatMember restrictChatMember promoteChatMember setChatAdministratorCustomTitle setChatMemberTag banChatSenderChat unbanChatSenderChat setChatPermissions "
+              "exportChatInviteLink createChatInviteLink editChatInviteLink revokeChatInviteLink setChatPhoto deleteChatPhoto setChatTitle setChatDescription pinChatMessage unpinChatMessage "
+              "unpinAllChatMessages leaveChat getChatAdministrators getChatMemberCount getChatMember setChatStickerSet deleteChatStickerSet sendChatAction deleteMessage deleteMessages "
+              "createForumTopic").split():
+        rows.append(("Chat", snake(re.sub(r"Chat(?=[A-Z]|$)", "", n)), n, chat))
+    o, made, taken = [], {}, set()
+    for owner, fn, n, implied in rows:
+        assert (owner, fn) not in taken, (owner, fn)
+        taken.add((owner, fn))
+        m, P = M[n], pascal(n)
+        need = [p for p in m["params"] if p["required"] and p["name"] not in implied]
+        rest = [p for p in m["params"] if not p["required"] and p["name"] not in implied]
+        key = f"{P}Options" if (n, tuple(sorted(implied))) in made or n not in [k[0] for k in made] else f"{owner}{P}Options"
+        if rest and (n, tuple(sorted(implied))) not in made:
+            made[(n, tuple(sorted(implied)))] = key
+            o += [f"/// The optional parameters of [{n}]({DOC}{n.lower()}).", f"pub struct {key} {{"] + [f"    pub {ident(p['name'])}: Option<{ty(P, p)}> = .None" for p in rest] + ["}", ""]
+        key = made.get((n, tuple(sorted(implied))))
+        args, fill = [], []
+        for p in m["params"]:
+            name, t = p["name"], ty(P, p)
+            plain = t in ("i64", "f64", "bool")
+            if name in implied:
+                e = implied[name]
+                optional = e.endswith("topic()") or "business" in e
+                if p["required"]:
+                    e = e.replace(".clone()", ' ?? ""').replace("x.business_connection_id ?? ", "x.business_connection_id.clone() ?? ") if optional else e
+                elif not optional:
+                    e = f".Some({e})"
+                fill.append(f"{ident(name)}: {e}")
+            elif p["required"]:
+                move = kind(p)[0] in HOLD
+                args.append(f"{'move ' if move else ''}{ident(name)}: {t}")
+                fill.append(f"{ident(name)}: {ident(name)}{'' if plain or move else '.clone()'}")
+            elif name == "reply_parameters" and fn.startswith("reply"):
+                fill.append("reply_parameters: .Some(o.reply_parameters ?? x.reply_to())")
+            else:
+                fill.append(f"{ident(name)}: o.{ident(name)}")
+        if rest:
+            args.append(f"move o: {key} = {key} {{}}")
+        doc = {"answer": "in the same chat and topic", "reply": "as a reply to this message"}.get(fn.split("_")[0], "for this object") if owner == "Message" else "for this object"
+        o += [f"/// Calls [{n}]({DOC}{n.lower()}) {doc}.", f"pub fn {owner}.{fn}(x: {owner}{''.join(', ' + a for a in args)}) -> {ret(m['returns'])} needs {{ Bot }} fails {{ BotError }} {{",
+              f"    Bot.{snake(n)}({P} {{ {', '.join(fill)} }})?", "}", ""]
+    return o
+
+
 def write(path, lines):
     p = ROOT / path
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -384,6 +459,7 @@ def main():
     write("src/types/gen_consts.blood", consts())
     write("src/types/gen_attach.blood", [x for t in S["types"] if t["name"] in HOLD and t["name"] != "InputFile" for x in attach_type(t)])
     write("src/bot/gen_methods.blood", [x for m in S["methods"] for x in method(m)] + table())
+    write("src/bot/gen_shortcuts.blood", shortcuts())
     groups = {}
     for k, (root, rec) in SCC.items():
         if rec:

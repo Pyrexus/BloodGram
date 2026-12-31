@@ -92,3 +92,21 @@ test "the live layer: request, answer, download" {
         assert false
     }
 }
+
+test "shortcuts fill in the chat, the topic and the reply" {
+    provide { Bot.Mock } {
+        MockBot.on("sendMessage", .Result(SAMPLE))
+        MockBot.on("sendPoll", .Result(SAMPLE))
+        let m = std.json.decode<Message>(SAMPLE)?
+        m.is_topic_message = .Some(true)
+        m.message_thread_id = .Some(3)
+        let _ = m.answer("yes")?
+        let _ = m.reply("no", parse_mode: .Some(ParseMode.HTML))?
+        let _ = m.answer_poll("q?", [InputPollOption { text: "a" }])?
+        let calls = MockBot.calls()
+        assert calls[0].params == r#"{"chat_id":-1001234567890,"message_thread_id":3,"text":"yes"}"#
+        assert calls[1].params.contains(r#""reply_parameters":{"message_id":7,"allow_sending_without_reply":true}"#) && calls[1].params.contains("HTML")
+        assert calls[2].params.contains(r#""question":"q?""#)
+        assert m.url() == .Some("https://t.me/c/1234567890/7")
+    }
+}

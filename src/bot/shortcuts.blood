@@ -1,0 +1,37 @@
+/// What the generated shortcuts on `Message` fill in by themselves.
+namespace bloodgram
+
+/// The forum topic this message is in.
+pub fn Message.topic(m: Message) -> Option<i64> { if m.is_topic_message == .Some(true) { m.message_thread_id } else { .None } }
+
+pub fn Message.direct_topic(m: Message) -> Option<i64> { if m.direct_messages_topic is .Some(t) { .Some(t.get().topic_id) } else { .None } }
+
+/// Parameters that make a new message a reply to this one. The reply is still sent if this
+/// message is deleted in the meantime.
+pub fn Message.reply_to(m: Message) -> ReplyParameters { ReplyParameters { message_id: .Some(m.message_id), allow_sending_without_reply: .Some(true) } }
+
+/// The largest version of this message's photo.
+pub fn Message.largest_photo(m: Message) -> Option<PhotoSize> {
+    let .Some(sizes) = m.photo else { return .None }
+    if sizes.is_empty() { .None } else { sizes.get_cloned(sizes.len() - 1) }
+}
+
+/// `https://t.me/..` link to this message; `.None` in private chats and basic groups.
+pub fn Message.url(m: Message) -> Option<str> {
+    if m.chat.username is .Some(name) { return if m.chat.type == ChatType.PRIVATE { .None } else { .Some("https://t.me/$name/${m.message_id}") } }
+    let id = "${m.chat.id}"
+    if id.starts_with("-100") { .Some("https://t.me/c/${id[4..id.len()]}/${m.message_id}") } else { .None }
+}
+
+pub fn User.full_name(u: User) -> str { if u.last_name is .Some(l) { "${u.first_name} $l" } else { u.first_name.clone() } }
+
+/// `tg://user?id=..`, which opens the user's profile inside Telegram.
+pub fn User.url(u: User) -> str { "tg://user?id=${u.id}" }
+
+/// Fetches the file behind `file_id` into memory. Bots can download files of up to 20 MB, or of
+/// any size through a local Bot API server.
+pub fn Bot.download(file_id: str) -> Vec<u8> needs { Bot } fails { BotError } {
+    let file = Bot.get_file(GetFile { file_id: file_id.clone() })?
+    let .Some(path) = file.file_path else { fail BotError.NotFound { description: "Telegram gave no path for this file" } }
+    Bot.fetch(path)?
+}
