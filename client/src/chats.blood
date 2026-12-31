@@ -1,0 +1,251 @@
+/// Groups, supergroups and channels: creating, changing, joining and leaving them.
+namespace bloodgram.client
+
+/// A chat in one of the two forms that Telegram's queries tell apart.
+priv enum Place { Group(i64), Channel(bloodgram.tl.InputChannel) }
+
+priv fn place_of(chat: Who) -> Place needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match Client.input_peer(chat)? {
+        .Chat { chat_id } => .Group(chat_id),
+        .Channel { channel_id, access_hash } => .Channel(.InputChannel { channel_id, access_hash }),
+        _ => fail PeerError.NotAGroup,
+    }
+}
+
+/// The chat or user as it stands in lists: name, photo and the like.
+pub fn Client.get_chat(chat: Who) -> bloodgram.tl.MessagesChatFull needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let full = match place_of(chat)? {
+        .Group(chat_id) => bloodgram.tl.Api.messages_get_full_chat(bloodgram.tl.MessagesGetFullChat { chat_id })?,
+        .Channel(channel) => bloodgram.tl.Api.channels_get_full_channel(bloodgram.tl.ChannelsGetFullChannel { channel })?,
+    }
+    Client.learn(full.users, full.chats)
+    full
+}
+
+/// Everything Telegram tells about a user.
+pub fn Client.get_user(user: Who) -> bloodgram.tl.UsersUserFull needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let full = bloodgram.tl.Api.users_get_full_user(bloodgram.tl.UsersGetFullUser { id: Client.input_user(user)? })?
+    Client.learn(full.users, full.chats)
+    full
+}
+
+/// A part of the list of chats, and where the next part begins.
+pub struct DialogPage { pub dialogs: Vec<bloodgram.tl.Dialog>, pub messages: Vec<bloodgram.tl.Message>, pub users: Vec<bloodgram.tl.User>, pub chats: Vec<bloodgram.tl.Chat>, pub count: i32, pub next: Option<DialogPlace> }
+
+/// The last chat of a part.
+pub struct DialogPlace { pub date: i32, pub id: i32, pub peer: bloodgram.tl.InputPeer }
+
+/// Up to 100 chats, the most recent first. Give the `next` of one answer to get the following ones.
+/// `folder` 1 is the archive. The account knows everyone in the answer from then on.
+pub fn Client.get_dialogs(after: Option<DialogPlace> = .None, limit: i32 = 100, folder: Option<i32> = .None) -> DialogPage needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.MessagesGetDialogs { folder_id: folder, offset_date: 0, offset_id: 0, offset_peer: .Empty, limit, hash: 0 }
+    if after is .Some(p) {
+        q.offset_date = p.date
+        q.offset_id = p.id
+        q.offset_peer = p.peer.clone()
+        q.exclude_pinned = true
+    }
+    match bloodgram.tl.Api.messages_get_dialogs(q)? {
+        .Dialogs { dialogs, messages, chats, users, .. } => {
+            Client.learn(users, chats)
+            DialogPage { dialogs: dialogs.clone(), messages: messages.clone(), users: users.clone(), chats: chats.clone(), count: dialogs.len().to_i32(), next: .None }
+        },
+        .Slice { count, dialogs, messages, chats, users, .. } => {
+            Client.learn(users, chats)
+            let next = if dialogs.is_empty() { Option<DialogPlace>.None } else { place_after(dialogs, messages) }
+            DialogPage { dialogs: dialogs.clone(), messages: messages.clone(), users: users.clone(), chats: chats.clone(), count, next }
+        },
+        .NotModified { count } => DialogPage { dialogs: [], messages: [], users: [], chats: [], count, next: .None },
+    }
+}
+
+priv fn place_after(dialogs: Vec<bloodgram.tl.Dialog>, messages: Vec<bloodgram.tl.Message>) -> Option<DialogPlace> needs { Client } {
+    let i = dialogs.len()
+    while i > 0 {
+        i -= 1
+        let .Dialog(d) = dialogs[i] else { continue }
+        let known = Client.known(peer_id(d.peer)) ?? continue
+        for m in messages {
+            let (id, peer, date): (i32, i64, i32) = match m {
+                .Message(x) => (x.id, peer_id(x.peer_id), x.date),
+                .Service(x) => (x.id, peer_id(x.peer_id), x.date),
+                .Empty { .. } => (0, 0, 0),
+            }
+            if id == d.top_message && peer == peer_id(d.peer) { return .Some(DialogPlace { date, id, peer: known.input_peer() }) }
+        }
+    }
+    .None
+}
+
+pub fn Client.get_dialogs_count(folder: Option<i32> = .None) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.get_dialogs(.None, 1, folder)?.count }
+
+/// The chats that came with an answer about a new or changed chat.
+priv fn first_chat(u: bloodgram.tl.Updates) -> bloodgram.tl.Chat needs { Client } fails { bloodgram.tl.ApiError } {
+    Client.answered(u)
+    match u {
+        .Updates { chats, .. } | .Combined { chats, .. } => if !chats.is_empty() { return chats[0].clone() },
+        _ => {},
+    }
+    fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no chat" }
+}
+
+/// Creates a basic group with `users`.
+pub fn Client.create_group(title: str, users: Vec<Who>) -> bloodgram.tl.Chat needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    first_chat(bloodgram.tl.Api.messages_create_chat(bloodgram.tl.MessagesCreateChat { users: input_users(users)?, title: title.clone() })?.updates)?
+}
+
+pub fn Client.create_supergroup(title: str, about: str = "", forum: bool = false) -> bloodgram.tl.Chat needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    first_chat(bloodgram.tl.Api.channels_create_channel(bloodgram.tl.ChannelsCreateChannel { megagroup: true, forum, title: title.clone(), about: about.clone() })?)?
+}
+
+pub fn Client.create_channel(title: str, about: str = "") -> bloodgram.tl.Chat needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    first_chat(bloodgram.tl.Api.channels_create_channel(bloodgram.tl.ChannelsCreateChannel { broadcast: true, title: title.clone(), about: about.clone() })?)?
+}
+
+/// Joins a public chat, or a private one by its invite link.
+pub fn Client.join_chat(chat: Who) -> bloodgram.tl.MessagesChatInviteJoinResult needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    if chat is .Username(link) {
+        if invite_hash(link) is .Some(hash) { return joined(bloodgram.tl.Api.messages_import_chat_invite(bloodgram.tl.MessagesImportChatInvite { hash })?) }
+    }
+    joined(bloodgram.tl.Api.channels_join_channel(bloodgram.tl.ChannelsJoinChannel { channel: Client.input_channel(chat)? })?)
+}
+
+priv fn joined(r: bloodgram.tl.MessagesChatInviteJoinResult) -> bloodgram.tl.MessagesChatInviteJoinResult needs { Client } {
+    if r is .Ok { updates } { Client.answered(updates) }
+    r.clone()
+}
+
+/// The secret part of an invite link such as `https://t.me/+AbCd` or `t.me/joinchat/AbCd`.
+pub fn invite_hash(link: str) -> Option<str> {
+    for mark in ["t.me/+", "t.me/joinchat/", "telegram.me/+", "telegram.me/joinchat/", "tg://join?invite="] {
+        if link.contains(mark) {
+            let at = link.find(mark) ?? return .None
+            let rest = link[at + mark.len()..link.len()].clone()
+            let end: u64 = 0
+            while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '&' { end += 1 }
+            return if end == 0 { .None } else { .Some(rest[0..end].clone()) }
+        }
+    }
+    .None
+}
+
+/// Leaves a chat. `forget` also deletes a basic group's messages for the account.
+pub fn Client.leave_chat(chat: Who, forget: bool = false) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match place_of(chat)? {
+        .Group(chat_id) => Client.answered(bloodgram.tl.Api.messages_delete_chat_user(bloodgram.tl.MessagesDeleteChatUser { revoke_history: forget, chat_id, user_id: .Me })?),
+        .Channel(channel) => Client.answered(bloodgram.tl.Api.channels_leave_channel(bloodgram.tl.ChannelsLeaveChannel { channel })?),
+    }
+}
+
+/// Deletes a supergroup or channel for everyone.
+pub fn Client.delete_channel(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_delete_channel(bloodgram.tl.ChannelsDeleteChannel { channel: Client.input_channel(chat)? })?) }
+
+pub fn Client.delete_supergroup(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.delete_channel(chat)? }
+
+pub fn Client.set_chat_title(chat: Who, title: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match place_of(chat)? {
+        .Group(chat_id) => Client.answered(bloodgram.tl.Api.messages_edit_chat_title(bloodgram.tl.MessagesEditChatTitle { chat_id, title: title.clone() })?),
+        .Channel(channel) => Client.answered(bloodgram.tl.Api.channels_edit_title(bloodgram.tl.ChannelsEditTitle { channel, title: title.clone() })?),
+    }
+}
+
+pub fn Client.set_chat_description(chat: Who, about: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.messages_edit_chat_about(bloodgram.tl.MessagesEditChatAbout { peer: Client.input_peer(chat)?, about: about.clone() })?
+}
+
+/// Sets the photo from a file on this computer, from bytes or from a photo Telegram already has.
+pub fn Client.set_chat_photo(chat: Who, photo: Source) needs { Client, bloodgram.tl.Api, Progress, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { bloodgram.tl.ApiError, PeerError, TransferError } {
+    let new: bloodgram.tl.InputChatPhoto = match photo {
+        .Photo(id) => .InputChatPhoto { id: id.clone() },
+        _ => if upload_source(photo)? is .Some((_, file)) { .Uploaded { file: .Some(file) } } else { fail TransferError.Io { detail: "a chat photo must be a file, bytes or a photo of Telegram's" } },
+    }
+    set_photo(chat, new)?
+}
+
+pub fn Client.delete_chat_photo(chat: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { set_photo(chat, .Empty)? }
+
+priv fn set_photo(chat: Who, photo: bloodgram.tl.InputChatPhoto) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match place_of(chat)? {
+        .Group(chat_id) => Client.answered(bloodgram.tl.Api.messages_edit_chat_photo(bloodgram.tl.MessagesEditChatPhoto { chat_id, photo: photo.clone() })?),
+        .Channel(channel) => Client.answered(bloodgram.tl.Api.channels_edit_photo(bloodgram.tl.ChannelsEditPhoto { channel, photo: photo.clone() })?),
+    }
+}
+
+/// What ordinary members may not do.
+pub fn Client.set_chat_permissions(chat: Who, forbidden: bloodgram.tl.ChatBannedRights) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_edit_chat_default_banned_rights(bloodgram.tl.MessagesEditChatDefaultBannedRights { peer: Client.input_peer(chat)?, banned_rights: forbidden.clone() })?)
+}
+
+/// Sets the public username; `""` makes the chat private.
+pub fn Client.set_chat_username(chat: Who, username: str) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.channels_update_username(bloodgram.tl.ChannelsUpdateUsername { channel: Client.input_channel(chat)?, username: clean_username(username) })?
+}
+
+/// The pause between two messages of one member; 0 turns it off.
+pub fn Client.set_slow_mode(chat: Who, seconds: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_toggle_slow_mode(bloodgram.tl.ChannelsToggleSlowMode { channel: Client.input_channel(chat)?, seconds })?) }
+
+/// Deletes new messages after so many seconds; 0 turns it off.
+pub fn Client.set_chat_ttl(chat: Who, seconds: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_set_history_ttl(bloodgram.tl.MessagesSetHistoryTTL { peer: Client.input_peer(chat)?, period: seconds })?) }
+
+/// Forbids forwarding and saving from the chat.
+pub fn Client.set_chat_protected_content(chat: Who, on: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_toggle_no_forwards(bloodgram.tl.MessagesToggleNoForwards { peer: Client.input_peer(chat)?, enabled: on })?) }
+
+/// Connects a channel with the supergroup for its comments. `.None` separates them.
+pub fn Client.set_chat_discussion_group(channel: Who, group: Option<Who>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let to: bloodgram.tl.InputChannel = if group is .Some(g) { Client.input_channel(g)? } else { .Empty }
+    let _ = bloodgram.tl.Api.channels_set_discussion_group(bloodgram.tl.ChannelsSetDiscussionGroup { broadcast: Client.input_channel(channel)?, group: to })?
+}
+
+pub fn Client.toggle_forum_topics(chat: Who, on: bool, tabs: bool = false, sidebar: bool = false) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_toggle_forum(bloodgram.tl.ChannelsToggleForum { channel: Client.input_channel(chat)?, enabled: on, tabs, sidebar })?) }
+
+/// Whether only members may write in a channel's discussion group.
+pub fn Client.toggle_join_to_send(chat: Who, on: bool) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.channels_toggle_join_to_send(bloodgram.tl.ChannelsToggleJoinToSend { channel: Client.input_channel(chat)?, enabled: on })?) }
+
+priv fn move_to_folder(chats: Vec<Who>, folder_id: i32) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let list: Vec<bloodgram.tl.InputFolderPeer> = []
+    for c in chats { list.push(bloodgram.tl.InputFolderPeer { peer: Client.input_peer(c)?, folder_id }) }
+    Client.answered(bloodgram.tl.Api.folders_edit_peer_folders(bloodgram.tl.FoldersEditPeerFolders { folder_peers: list })?)
+}
+
+pub fn Client.archive_chats(chats: Vec<Who>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { move_to_folder(chats, 1)? }
+
+pub fn Client.unarchive_chats(chats: Vec<Who>) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { move_to_folder(chats, 0)? }
+
+pub fn Client.mark_chat_unread(chat: Who, unread: bool = true) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.messages_mark_dialog_unread(bloodgram.tl.MessagesMarkDialogUnread { unread, peer: .InputDialogPeer { peer: Client.input_peer(chat)? } })?
+}
+
+pub fn Client.get_chat_online_count(chat: Who) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.messages_get_onlines(bloodgram.tl.MessagesGetOnlines { peer: Client.input_peer(chat)? })?.onlines }
+
+/// What the administrators did in the last 48 hours, newest first. `before` is the ID of the last event seen.
+pub fn Client.get_chat_event_log(chat: Who, text: str = "", kinds: Option<bloodgram.tl.ChannelAdminLogEventsFilter> = .None, before: i64 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.ChannelAdminLogEvent> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let log = bloodgram.tl.Api.channels_get_admin_log(bloodgram.tl.ChannelsGetAdminLog { channel: Client.input_channel(chat)?, q: text.clone(), events_filter: kinds.clone(), max_id: before, min_id: 0, limit })?
+    Client.learn(log.users, log.chats)
+    log.events
+}
+
+/// The names under which the account may write in a chat.
+pub fn Client.get_send_as_chats(chat: Who) -> Vec<bloodgram.tl.SendAsPeer> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let found = bloodgram.tl.Api.channels_get_send_as(bloodgram.tl.ChannelsGetSendAs { peer: Client.input_peer(chat)? })?
+    Client.learn(found.users, found.chats)
+    found.peers
+}
+
+pub fn Client.set_send_as_chat(chat: Who, name: Who) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.messages_save_default_send_as(bloodgram.tl.MessagesSaveDefaultSendAs { peer: Client.input_peer(chat)?, send_as: Client.input_peer(name)? })?
+}
+
+/// Channels like this one; for `.None`, ones like those the account has joined.
+pub fn Client.get_similar_channels(chat: Option<Who> = .None) -> Vec<bloodgram.tl.Chat> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let channel: Option<bloodgram.tl.InputChannel> = if chat is .Some(c) { .Some(Client.input_channel(c)?) } else { .None }
+    let found = chats_of(bloodgram.tl.Api.channels_get_channel_recommendations(bloodgram.tl.ChannelsGetChannelRecommendations { channel })?)
+    Client.learn([], found)
+    found
+}
+
+/// Mutes a chat until the Unix time `until`; 0 lets it be heard again.
+pub fn Client.mute_chat(chat: Who, until: i32 = 2147483647) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.update_chat_notifications(chat, bloodgram.tl.InputPeerNotifySettings { mute_until: .Some(until) })? }
+
+pub fn Client.update_chat_notifications(chat: Who, settings: bloodgram.tl.InputPeerNotifySettings) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let _ = bloodgram.tl.Api.account_update_notify_settings(bloodgram.tl.AccountUpdateNotifySettings { peer: .InputNotifyPeer { peer: Client.input_peer(chat)? }, settings: settings.clone() })?
+}
