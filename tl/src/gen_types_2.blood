@@ -2021,18 +2021,18 @@ impl Tl for SecureData {
 
 /// TL type `SecurePlainData`.
 pub enum SecurePlainData {
-    SecurePlainPhone { phone: str },
-    SecurePlainEmail { email: str },
+    Phone { phone: str },
+    Email { email: str },
 }
 
 impl Tl for SecurePlainData {
     fn put(x: SecurePlainData, mut out: std.bytes.Bytes) {
         match x {
-            .SecurePlainPhone { phone: p_phone } => {
+            .Phone { phone: p_phone } => {
                 out.push_u32_le(0x7d6099dd)
                 Tl.put<str>(p_phone, mut out)
             },
-            .SecurePlainEmail { email: p_email } => {
+            .Email { email: p_email } => {
                 out.push_u32_le(0x21ec5a5f)
                 Tl.put<str>(p_email, mut out)
             },
@@ -2044,11 +2044,11 @@ impl Tl for SecurePlainData {
         let x = match r.u32()? {
             0x7d6099dd => {
                 let v_phone = Tl.take<str>(mut r)?
-                SecurePlainData.SecurePlainPhone { phone: v_phone }
+                SecurePlainData.Phone { phone: v_phone }
             },
             0x21ec5a5f => {
                 let v_email = Tl.take<str>(mut r)?
-                SecurePlainData.SecurePlainEmail { email: v_email }
+                SecurePlainData.Email { email: v_email }
             },
             id => fail TlError.Unknown { id, expected: "SecurePlainData", at },
         }
@@ -2655,14 +2655,14 @@ impl Tl for SecureSecretSettings {
 
 /// TL type `InputCheckPasswordSRP`.
 pub enum InputCheckPasswordSRP {
-    InputCheckPasswordEmpty,
+    Empty,
     InputCheckPasswordSRP { srp_id: i64, A: Blob, M1: Blob },
 }
 
 impl Tl for InputCheckPasswordSRP {
     fn put(x: InputCheckPasswordSRP, mut out: std.bytes.Bytes) {
         match x {
-            .InputCheckPasswordEmpty => out.push_u32_le(0x9880f658),
+            .Empty => out.push_u32_le(0x9880f658),
             .InputCheckPasswordSRP { srp_id: p_srp_id, A: p_A, M1: p_M1 } => {
                 out.push_u32_le(0xd27ff082)
                 Tl.put<i64>(p_srp_id, mut out)
@@ -2675,7 +2675,7 @@ impl Tl for InputCheckPasswordSRP {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x9880f658 => InputCheckPasswordSRP.InputCheckPasswordEmpty,
+            0x9880f658 => InputCheckPasswordSRP.Empty,
             0xd27ff082 => {
                 let v_srp_id = Tl.take<i64>(mut r)?
                 let v_A = Tl.take<Blob>(mut r)?
@@ -2822,35 +2822,35 @@ impl Tl for JSONObjectValue {
 
 /// TL type `JSONValue`.
 pub enum JSONValue {
-    JsonNull,
-    JsonBool { value: bool },
-    JsonNumber { value: f64 },
-    JsonString { value: str },
-    JsonArray { value: Vec<JSONValue> },
-    JsonObject { value: Vec<JSONObjectValue> },
+    Null,
+    Bool { value: bool },
+    Number { value: f64 },
+    String { value: str },
+    Array { value: Vec<JSONValue> },
+    Object { value: Vec<JSONObjectValue> },
 }
 
 impl Tl for JSONValue {
     fn put(x: JSONValue, mut out: std.bytes.Bytes) {
         match x {
-            .JsonNull => out.push_u32_le(0x3f6d7b68),
-            .JsonBool { value: p_value } => {
+            .Null => out.push_u32_le(0x3f6d7b68),
+            .Bool { value: p_value } => {
                 out.push_u32_le(0xc7345e6a)
                 Tl.put<bool>(p_value, mut out)
             },
-            .JsonNumber { value: p_value } => {
+            .Number { value: p_value } => {
                 out.push_u32_le(0x2be0dfa4)
                 Tl.put<f64>(p_value, mut out)
             },
-            .JsonString { value: p_value } => {
+            .String { value: p_value } => {
                 out.push_u32_le(0xb71e767a)
                 Tl.put<str>(p_value, mut out)
             },
-            .JsonArray { value: p_value } => {
+            .Array { value: p_value } => {
                 out.push_u32_le(0xf7444763)
                 Tl.put<Vec<JSONValue>>(p_value, mut out)
             },
-            .JsonObject { value: p_value } => {
+            .Object { value: p_value } => {
                 out.push_u32_le(0x99c1d49d)
                 Tl.put<Vec<JSONObjectValue>>(p_value, mut out)
             },
@@ -2860,26 +2860,26 @@ impl Tl for JSONValue {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x3f6d7b68 => JSONValue.JsonNull,
+            0x3f6d7b68 => JSONValue.Null,
             0xc7345e6a => {
                 let v_value = Tl.take<bool>(mut r)?
-                JSONValue.JsonBool { value: v_value }
+                JSONValue.Bool { value: v_value }
             },
             0x2be0dfa4 => {
                 let v_value = Tl.take<f64>(mut r)?
-                JSONValue.JsonNumber { value: v_value }
+                JSONValue.Number { value: v_value }
             },
             0xb71e767a => {
                 let v_value = Tl.take<str>(mut r)?
-                JSONValue.JsonString { value: v_value }
+                JSONValue.String { value: v_value }
             },
             0xf7444763 => {
                 let v_value = Tl.take<Vec<JSONValue>>(mut r)?
-                JSONValue.JsonArray { value: v_value }
+                JSONValue.Array { value: v_value }
             },
             0x99c1d49d => {
                 let v_value = Tl.take<Vec<JSONObjectValue>>(mut r)?
-                JSONValue.JsonObject { value: v_value }
+                JSONValue.Object { value: v_value }
             },
             id => fail TlError.Unknown { id, expected: "JSONValue", at },
         }
@@ -5859,14 +5859,14 @@ impl Tl for MessageReplyHeaderData {
 /// TL type `MessageReplyHeader`.
 pub enum MessageReplyHeader {
     MessageReplyHeader(MessageReplyHeaderData),
-    MessageReplyStoryHeader { peer: Peer, story_id: i32 },
+    Story { peer: Peer, story_id: i32 },
 }
 
 impl Tl for MessageReplyHeader {
     fn put(x: MessageReplyHeader, mut out: std.bytes.Bytes) {
         match x {
             .MessageReplyHeader(d) => { out.push_u32_le(0xddb5ab75); Tl.put<MessageReplyHeaderData>(d, mut out) },
-            .MessageReplyStoryHeader { peer: p_peer, story_id: p_story_id } => {
+            .Story { peer: p_peer, story_id: p_story_id } => {
                 out.push_u32_le(0x0e5af939)
                 Tl.put<Peer>(p_peer, mut out)
                 Tl.put<i32>(p_story_id, mut out)
@@ -5881,7 +5881,7 @@ impl Tl for MessageReplyHeader {
             0x0e5af939 => {
                 let v_peer = Tl.take<Peer>(mut r)?
                 let v_story_id = Tl.take<i32>(mut r)?
-                MessageReplyHeader.MessageReplyStoryHeader { peer: v_peer, story_id: v_story_id }
+                MessageReplyHeader.Story { peer: v_peer, story_id: v_story_id }
             },
             id => fail TlError.Unknown { id, expected: "MessageReplyHeader", at },
         }
@@ -6809,23 +6809,23 @@ impl Tl for BotCommandScope {
 
 /// TL type `account.ResetPasswordResult`.
 pub enum AccountResetPasswordResult {
-    ResetPasswordFailedWait { retry_date: i32 },
-    ResetPasswordRequestedWait { until_date: i32 },
-    ResetPasswordOk,
+    FailedWait { retry_date: i32 },
+    RequestedWait { until_date: i32 },
+    Ok,
 }
 
 impl Tl for AccountResetPasswordResult {
     fn put(x: AccountResetPasswordResult, mut out: std.bytes.Bytes) {
         match x {
-            .ResetPasswordFailedWait { retry_date: p_retry_date } => {
+            .FailedWait { retry_date: p_retry_date } => {
                 out.push_u32_le(0xe3779861)
                 Tl.put<i32>(p_retry_date, mut out)
             },
-            .ResetPasswordRequestedWait { until_date: p_until_date } => {
+            .RequestedWait { until_date: p_until_date } => {
                 out.push_u32_le(0xe9effc7d)
                 Tl.put<i32>(p_until_date, mut out)
             },
-            .ResetPasswordOk => out.push_u32_le(0xe926d63e),
+            .Ok => out.push_u32_le(0xe926d63e),
         }
     }
     fn take(mut r: Reader) -> AccountResetPasswordResult fails { TlError } {
@@ -6834,13 +6834,13 @@ impl Tl for AccountResetPasswordResult {
         let x = match r.u32()? {
             0xe3779861 => {
                 let v_retry_date = Tl.take<i32>(mut r)?
-                AccountResetPasswordResult.ResetPasswordFailedWait { retry_date: v_retry_date }
+                AccountResetPasswordResult.FailedWait { retry_date: v_retry_date }
             },
             0xe9effc7d => {
                 let v_until_date = Tl.take<i32>(mut r)?
-                AccountResetPasswordResult.ResetPasswordRequestedWait { until_date: v_until_date }
+                AccountResetPasswordResult.RequestedWait { until_date: v_until_date }
             },
-            0xe926d63e => AccountResetPasswordResult.ResetPasswordOk,
+            0xe926d63e => AccountResetPasswordResult.Ok,
             id => fail TlError.Unknown { id, expected: "AccountResetPasswordResult", at },
         }
         r.leave()

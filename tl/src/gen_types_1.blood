@@ -119,24 +119,24 @@ impl Tl for HelpConfigSimple {
 
 /// TL type `InputFileLocation`.
 pub enum InputFileLocation {
-    InputPeerPhotoFileLocationLegacy { big: bool = false, peer: InputPeer, volume_id: i64, local_id: i32 },
-    InputStickerSetThumbLegacy { stickerset: InputStickerSet, volume_id: i64, local_id: i32 },
+    PeerPhotoFileLocationLegacy { big: bool = false, peer: InputPeer, volume_id: i64, local_id: i32 },
+    StickerSetThumbLegacy { stickerset: InputStickerSet, volume_id: i64, local_id: i32 },
     InputFileLocation { volume_id: i64, local_id: i32, secret: i64, file_reference: Blob },
-    InputEncryptedFileLocation { id: i64, access_hash: i64 },
-    InputDocumentFileLocation { id: i64, access_hash: i64, file_reference: Blob, thumb_size: str },
-    InputSecureFileLocation { id: i64, access_hash: i64 },
-    InputTakeoutFileLocation,
-    InputPhotoFileLocation { id: i64, access_hash: i64, file_reference: Blob, thumb_size: str },
-    InputPhotoLegacyFileLocation { id: i64, access_hash: i64, file_reference: Blob, volume_id: i64, local_id: i32, secret: i64 },
-    InputPeerPhotoFileLocation { big: bool = false, peer: InputPeer, photo_id: i64 },
-    InputStickerSetThumb { stickerset: InputStickerSet, thumb_version: i32 },
-    InputGroupCallStream { call: InputGroupCall, time_ms: i64, scale: i32, video_channel: Option<i32> = .None, video_quality: Option<i32> = .None },
+    Encrypted { id: i64, access_hash: i64 },
+    Document { id: i64, access_hash: i64, file_reference: Blob, thumb_size: str },
+    Secure { id: i64, access_hash: i64 },
+    Takeout,
+    Photo { id: i64, access_hash: i64, file_reference: Blob, thumb_size: str },
+    PhotoLegacy { id: i64, access_hash: i64, file_reference: Blob, volume_id: i64, local_id: i32, secret: i64 },
+    PeerPhoto { big: bool = false, peer: InputPeer, photo_id: i64 },
+    StickerSetThumb { stickerset: InputStickerSet, thumb_version: i32 },
+    GroupCallStream { call: InputGroupCall, time_ms: i64, scale: i32, video_channel: Option<i32> = .None, video_quality: Option<i32> = .None },
 }
 
 impl Tl for InputFileLocation {
     fn put(x: InputFileLocation, mut out: std.bytes.Bytes) {
         match x {
-            .InputPeerPhotoFileLocationLegacy { big: p_big, peer: p_peer, volume_id: p_volume_id, local_id: p_local_id } => {
+            .PeerPhotoFileLocationLegacy { big: p_big, peer: p_peer, volume_id: p_volume_id, local_id: p_local_id } => {
                 out.push_u32_le(0x27d69997)
                 let bits_flags: u32 = 0
                 if p_big { bits_flags |= 1 }
@@ -145,7 +145,7 @@ impl Tl for InputFileLocation {
                 Tl.put<i64>(p_volume_id, mut out)
                 Tl.put<i32>(p_local_id, mut out)
             },
-            .InputStickerSetThumbLegacy { stickerset: p_stickerset, volume_id: p_volume_id, local_id: p_local_id } => {
+            .StickerSetThumbLegacy { stickerset: p_stickerset, volume_id: p_volume_id, local_id: p_local_id } => {
                 out.push_u32_le(0x0dbaeae9)
                 Tl.put<InputStickerSet>(p_stickerset, mut out)
                 Tl.put<i64>(p_volume_id, mut out)
@@ -158,32 +158,32 @@ impl Tl for InputFileLocation {
                 Tl.put<i64>(p_secret, mut out)
                 Tl.put<Blob>(p_file_reference, mut out)
             },
-            .InputEncryptedFileLocation { id: p_id, access_hash: p_access_hash } => {
+            .Encrypted { id: p_id, access_hash: p_access_hash } => {
                 out.push_u32_le(0xf5235d55)
                 Tl.put<i64>(p_id, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
             },
-            .InputDocumentFileLocation { id: p_id, access_hash: p_access_hash, file_reference: p_file_reference, thumb_size: p_thumb_size } => {
+            .Document { id: p_id, access_hash: p_access_hash, file_reference: p_file_reference, thumb_size: p_thumb_size } => {
                 out.push_u32_le(0xbad07584)
                 Tl.put<i64>(p_id, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
                 Tl.put<Blob>(p_file_reference, mut out)
                 Tl.put<str>(p_thumb_size, mut out)
             },
-            .InputSecureFileLocation { id: p_id, access_hash: p_access_hash } => {
+            .Secure { id: p_id, access_hash: p_access_hash } => {
                 out.push_u32_le(0xcbc7ee28)
                 Tl.put<i64>(p_id, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
             },
-            .InputTakeoutFileLocation => out.push_u32_le(0x29be5899),
-            .InputPhotoFileLocation { id: p_id, access_hash: p_access_hash, file_reference: p_file_reference, thumb_size: p_thumb_size } => {
+            .Takeout => out.push_u32_le(0x29be5899),
+            .Photo { id: p_id, access_hash: p_access_hash, file_reference: p_file_reference, thumb_size: p_thumb_size } => {
                 out.push_u32_le(0x40181ffe)
                 Tl.put<i64>(p_id, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
                 Tl.put<Blob>(p_file_reference, mut out)
                 Tl.put<str>(p_thumb_size, mut out)
             },
-            .InputPhotoLegacyFileLocation { id: p_id, access_hash: p_access_hash, file_reference: p_file_reference, volume_id: p_volume_id, local_id: p_local_id, secret: p_secret } => {
+            .PhotoLegacy { id: p_id, access_hash: p_access_hash, file_reference: p_file_reference, volume_id: p_volume_id, local_id: p_local_id, secret: p_secret } => {
                 out.push_u32_le(0xd83466f3)
                 Tl.put<i64>(p_id, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
@@ -192,7 +192,7 @@ impl Tl for InputFileLocation {
                 Tl.put<i32>(p_local_id, mut out)
                 Tl.put<i64>(p_secret, mut out)
             },
-            .InputPeerPhotoFileLocation { big: p_big, peer: p_peer, photo_id: p_photo_id } => {
+            .PeerPhoto { big: p_big, peer: p_peer, photo_id: p_photo_id } => {
                 out.push_u32_le(0x37257e99)
                 let bits_flags: u32 = 0
                 if p_big { bits_flags |= 1 }
@@ -200,12 +200,12 @@ impl Tl for InputFileLocation {
                 Tl.put<InputPeer>(p_peer, mut out)
                 Tl.put<i64>(p_photo_id, mut out)
             },
-            .InputStickerSetThumb { stickerset: p_stickerset, thumb_version: p_thumb_version } => {
+            .StickerSetThumb { stickerset: p_stickerset, thumb_version: p_thumb_version } => {
                 out.push_u32_le(0x9d84f3db)
                 Tl.put<InputStickerSet>(p_stickerset, mut out)
                 Tl.put<i32>(p_thumb_version, mut out)
             },
-            .InputGroupCallStream { call: p_call, time_ms: p_time_ms, scale: p_scale, video_channel: p_video_channel, video_quality: p_video_quality } => {
+            .GroupCallStream { call: p_call, time_ms: p_time_ms, scale: p_scale, video_channel: p_video_channel, video_quality: p_video_quality } => {
                 out.push_u32_le(0x0598a92a)
                 let bits_flags: u32 = 0
                 if p_video_channel is .Some(_) && p_video_quality is .Some(_) { bits_flags |= 1 }
@@ -228,13 +228,13 @@ impl Tl for InputFileLocation {
                 let v_peer = Tl.take<InputPeer>(mut r)?
                 let v_volume_id = Tl.take<i64>(mut r)?
                 let v_local_id = Tl.take<i32>(mut r)?
-                InputFileLocation.InputPeerPhotoFileLocationLegacy { big: v_big, peer: v_peer, volume_id: v_volume_id, local_id: v_local_id }
+                InputFileLocation.PeerPhotoFileLocationLegacy { big: v_big, peer: v_peer, volume_id: v_volume_id, local_id: v_local_id }
             },
             0x0dbaeae9 => {
                 let v_stickerset = Tl.take<InputStickerSet>(mut r)?
                 let v_volume_id = Tl.take<i64>(mut r)?
                 let v_local_id = Tl.take<i32>(mut r)?
-                InputFileLocation.InputStickerSetThumbLegacy { stickerset: v_stickerset, volume_id: v_volume_id, local_id: v_local_id }
+                InputFileLocation.StickerSetThumbLegacy { stickerset: v_stickerset, volume_id: v_volume_id, local_id: v_local_id }
             },
             0xdfdaabe1 => {
                 let v_volume_id = Tl.take<i64>(mut r)?
@@ -246,27 +246,27 @@ impl Tl for InputFileLocation {
             0xf5235d55 => {
                 let v_id = Tl.take<i64>(mut r)?
                 let v_access_hash = Tl.take<i64>(mut r)?
-                InputFileLocation.InputEncryptedFileLocation { id: v_id, access_hash: v_access_hash }
+                InputFileLocation.Encrypted { id: v_id, access_hash: v_access_hash }
             },
             0xbad07584 => {
                 let v_id = Tl.take<i64>(mut r)?
                 let v_access_hash = Tl.take<i64>(mut r)?
                 let v_file_reference = Tl.take<Blob>(mut r)?
                 let v_thumb_size = Tl.take<str>(mut r)?
-                InputFileLocation.InputDocumentFileLocation { id: v_id, access_hash: v_access_hash, file_reference: v_file_reference, thumb_size: v_thumb_size }
+                InputFileLocation.Document { id: v_id, access_hash: v_access_hash, file_reference: v_file_reference, thumb_size: v_thumb_size }
             },
             0xcbc7ee28 => {
                 let v_id = Tl.take<i64>(mut r)?
                 let v_access_hash = Tl.take<i64>(mut r)?
-                InputFileLocation.InputSecureFileLocation { id: v_id, access_hash: v_access_hash }
+                InputFileLocation.Secure { id: v_id, access_hash: v_access_hash }
             },
-            0x29be5899 => InputFileLocation.InputTakeoutFileLocation,
+            0x29be5899 => InputFileLocation.Takeout,
             0x40181ffe => {
                 let v_id = Tl.take<i64>(mut r)?
                 let v_access_hash = Tl.take<i64>(mut r)?
                 let v_file_reference = Tl.take<Blob>(mut r)?
                 let v_thumb_size = Tl.take<str>(mut r)?
-                InputFileLocation.InputPhotoFileLocation { id: v_id, access_hash: v_access_hash, file_reference: v_file_reference, thumb_size: v_thumb_size }
+                InputFileLocation.Photo { id: v_id, access_hash: v_access_hash, file_reference: v_file_reference, thumb_size: v_thumb_size }
             },
             0xd83466f3 => {
                 let v_id = Tl.take<i64>(mut r)?
@@ -275,19 +275,19 @@ impl Tl for InputFileLocation {
                 let v_volume_id = Tl.take<i64>(mut r)?
                 let v_local_id = Tl.take<i32>(mut r)?
                 let v_secret = Tl.take<i64>(mut r)?
-                InputFileLocation.InputPhotoLegacyFileLocation { id: v_id, access_hash: v_access_hash, file_reference: v_file_reference, volume_id: v_volume_id, local_id: v_local_id, secret: v_secret }
+                InputFileLocation.PhotoLegacy { id: v_id, access_hash: v_access_hash, file_reference: v_file_reference, volume_id: v_volume_id, local_id: v_local_id, secret: v_secret }
             },
             0x37257e99 => {
                 let bits_flags = r.u32()?
                 let v_big = bits_flags & 1 != 0
                 let v_peer = Tl.take<InputPeer>(mut r)?
                 let v_photo_id = Tl.take<i64>(mut r)?
-                InputFileLocation.InputPeerPhotoFileLocation { big: v_big, peer: v_peer, photo_id: v_photo_id }
+                InputFileLocation.PeerPhoto { big: v_big, peer: v_peer, photo_id: v_photo_id }
             },
             0x9d84f3db => {
                 let v_stickerset = Tl.take<InputStickerSet>(mut r)?
                 let v_thumb_version = Tl.take<i32>(mut r)?
-                InputFileLocation.InputStickerSetThumb { stickerset: v_stickerset, thumb_version: v_thumb_version }
+                InputFileLocation.StickerSetThumb { stickerset: v_stickerset, thumb_version: v_thumb_version }
             },
             0x0598a92a => {
                 let bits_flags = r.u32()?
@@ -296,7 +296,7 @@ impl Tl for InputFileLocation {
                 let v_scale = Tl.take<i32>(mut r)?
                 let v_video_channel: Option<i32> = if bits_flags & 1 != 0 { .Some(Tl.take<i32>(mut r)?) } else { .None }
                 let v_video_quality: Option<i32> = if bits_flags & 1 != 0 { .Some(Tl.take<i32>(mut r)?) } else { .None }
-                InputFileLocation.InputGroupCallStream { call: v_call, time_ms: v_time_ms, scale: v_scale, video_channel: v_video_channel, video_quality: v_video_quality }
+                InputFileLocation.GroupCallStream { call: v_call, time_ms: v_time_ms, scale: v_scale, video_channel: v_video_channel, video_quality: v_video_quality }
             },
             id => fail TlError.Unknown { id, expected: "InputFileLocation", at },
         }
@@ -1012,7 +1012,7 @@ impl Tl for InputMedia {
 /// TL type `InputChatPhoto`.
 pub enum InputChatPhoto {
     Empty,
-    InputChatUploadedPhoto { file: Option<InputFile> = .None, video: Option<InputFile> = .None, video_start_ts: Option<f64> = .None, video_emoji_markup: Option<VideoSize> = .None },
+    Uploaded { file: Option<InputFile> = .None, video: Option<InputFile> = .None, video_start_ts: Option<f64> = .None, video_emoji_markup: Option<VideoSize> = .None },
     InputChatPhoto { id: InputPhoto },
 }
 
@@ -1020,7 +1020,7 @@ impl Tl for InputChatPhoto {
     fn put(x: InputChatPhoto, mut out: std.bytes.Bytes) {
         match x {
             .Empty => out.push_u32_le(0x1ca48f57),
-            .InputChatUploadedPhoto { file: p_file, video: p_video, video_start_ts: p_video_start_ts, video_emoji_markup: p_video_emoji_markup } => {
+            .Uploaded { file: p_file, video: p_video, video_start_ts: p_video_start_ts, video_emoji_markup: p_video_emoji_markup } => {
                 out.push_u32_le(0xbdcdaec0)
                 let bits_flags: u32 = 0
                 if p_file is .Some(_) { bits_flags |= 1 }
@@ -1050,7 +1050,7 @@ impl Tl for InputChatPhoto {
                 let v_video: Option<InputFile> = if bits_flags & 2 != 0 { .Some(Tl.take<InputFile>(mut r)?) } else { .None }
                 let v_video_start_ts: Option<f64> = if bits_flags & 4 != 0 { .Some(Tl.take<f64>(mut r)?) } else { .None }
                 let v_video_emoji_markup: Option<VideoSize> = if bits_flags & 8 != 0 { .Some(Tl.take<VideoSize>(mut r)?) } else { .None }
-                InputChatPhoto.InputChatUploadedPhoto { file: v_file, video: v_video, video_start_ts: v_video_start_ts, video_emoji_markup: v_video_emoji_markup }
+                InputChatPhoto.Uploaded { file: v_file, video: v_video, video_start_ts: v_video_start_ts, video_emoji_markup: v_video_emoji_markup }
             },
             0x8953ad37 => {
                 let v_id = Tl.take<InputPhoto>(mut r)?
@@ -1188,47 +1188,47 @@ impl Tl for Peer {
 
 /// TL type `storage.FileType`.
 pub enum StorageFileType {
-    FileUnknown,
-    FilePartial,
-    FileJpeg,
-    FileGif,
-    FilePng,
-    FilePdf,
-    FileMp3,
-    FileMov,
-    FileMp4,
-    FileWebp,
+    Unknown,
+    Partial,
+    Jpeg,
+    Gif,
+    Png,
+    Pdf,
+    Mp3,
+    Mov,
+    Mp4,
+    Webp,
 }
 
 impl Tl for StorageFileType {
     fn put(x: StorageFileType, mut out: std.bytes.Bytes) {
         match x {
-            .FileUnknown => out.push_u32_le(0xaa963b05),
-            .FilePartial => out.push_u32_le(0x40bc6f52),
-            .FileJpeg => out.push_u32_le(0x007efe0e),
-            .FileGif => out.push_u32_le(0xcae1aadf),
-            .FilePng => out.push_u32_le(0x0a4f63c0),
-            .FilePdf => out.push_u32_le(0xae1e508d),
-            .FileMp3 => out.push_u32_le(0x528a0677),
-            .FileMov => out.push_u32_le(0x4b09ebbc),
-            .FileMp4 => out.push_u32_le(0xb3cea0e4),
-            .FileWebp => out.push_u32_le(0x1081464c),
+            .Unknown => out.push_u32_le(0xaa963b05),
+            .Partial => out.push_u32_le(0x40bc6f52),
+            .Jpeg => out.push_u32_le(0x007efe0e),
+            .Gif => out.push_u32_le(0xcae1aadf),
+            .Png => out.push_u32_le(0x0a4f63c0),
+            .Pdf => out.push_u32_le(0xae1e508d),
+            .Mp3 => out.push_u32_le(0x528a0677),
+            .Mov => out.push_u32_le(0x4b09ebbc),
+            .Mp4 => out.push_u32_le(0xb3cea0e4),
+            .Webp => out.push_u32_le(0x1081464c),
         }
     }
     fn take(mut r: Reader) -> StorageFileType fails { TlError } {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0xaa963b05 => StorageFileType.FileUnknown,
-            0x40bc6f52 => StorageFileType.FilePartial,
-            0x007efe0e => StorageFileType.FileJpeg,
-            0xcae1aadf => StorageFileType.FileGif,
-            0x0a4f63c0 => StorageFileType.FilePng,
-            0xae1e508d => StorageFileType.FilePdf,
-            0x528a0677 => StorageFileType.FileMp3,
-            0x4b09ebbc => StorageFileType.FileMov,
-            0xb3cea0e4 => StorageFileType.FileMp4,
-            0x1081464c => StorageFileType.FileWebp,
+            0xaa963b05 => StorageFileType.Unknown,
+            0x40bc6f52 => StorageFileType.Partial,
+            0x007efe0e => StorageFileType.Jpeg,
+            0xcae1aadf => StorageFileType.Gif,
+            0x0a4f63c0 => StorageFileType.Png,
+            0xae1e508d => StorageFileType.Pdf,
+            0x528a0677 => StorageFileType.Mp3,
+            0x4b09ebbc => StorageFileType.Mov,
+            0xb3cea0e4 => StorageFileType.Mp4,
+            0x1081464c => StorageFileType.Webp,
             id => fail TlError.Unknown { id, expected: "StorageFileType", at },
         }
         r.leave()
@@ -4895,10 +4895,10 @@ impl Tl for Photo {
 pub enum PhotoSize {
     Empty { type: str },
     PhotoSize { type: str, w: i32, h: i32, size: i32 },
-    PhotoCachedSize { type: str, w: i32, h: i32, bytes: Blob },
-    PhotoStrippedSize { type: str, bytes: Blob },
+    Cached { type: str, w: i32, h: i32, bytes: Blob },
+    Stripped { type: str, bytes: Blob },
     Progressive { type: str, w: i32, h: i32, sizes: Vec<i32> },
-    PhotoPathSize { type: str, bytes: Blob },
+    Path { type: str, bytes: Blob },
 }
 
 impl Tl for PhotoSize {
@@ -4915,14 +4915,14 @@ impl Tl for PhotoSize {
                 Tl.put<i32>(p_h, mut out)
                 Tl.put<i32>(p_size, mut out)
             },
-            .PhotoCachedSize { type: p_type, w: p_w, h: p_h, bytes: p_bytes } => {
+            .Cached { type: p_type, w: p_w, h: p_h, bytes: p_bytes } => {
                 out.push_u32_le(0x021e1ad6)
                 Tl.put<str>(p_type, mut out)
                 Tl.put<i32>(p_w, mut out)
                 Tl.put<i32>(p_h, mut out)
                 Tl.put<Blob>(p_bytes, mut out)
             },
-            .PhotoStrippedSize { type: p_type, bytes: p_bytes } => {
+            .Stripped { type: p_type, bytes: p_bytes } => {
                 out.push_u32_le(0xe0b0bc2e)
                 Tl.put<str>(p_type, mut out)
                 Tl.put<Blob>(p_bytes, mut out)
@@ -4934,7 +4934,7 @@ impl Tl for PhotoSize {
                 Tl.put<i32>(p_h, mut out)
                 Tl.put<Vec<i32>>(p_sizes, mut out)
             },
-            .PhotoPathSize { type: p_type, bytes: p_bytes } => {
+            .Path { type: p_type, bytes: p_bytes } => {
                 out.push_u32_le(0xd8214d41)
                 Tl.put<str>(p_type, mut out)
                 Tl.put<Blob>(p_bytes, mut out)
@@ -4961,12 +4961,12 @@ impl Tl for PhotoSize {
                 let v_w = Tl.take<i32>(mut r)?
                 let v_h = Tl.take<i32>(mut r)?
                 let v_bytes = Tl.take<Blob>(mut r)?
-                PhotoSize.PhotoCachedSize { type: v_type, w: v_w, h: v_h, bytes: v_bytes }
+                PhotoSize.Cached { type: v_type, w: v_w, h: v_h, bytes: v_bytes }
             },
             0xe0b0bc2e => {
                 let v_type = Tl.take<str>(mut r)?
                 let v_bytes = Tl.take<Blob>(mut r)?
-                PhotoSize.PhotoStrippedSize { type: v_type, bytes: v_bytes }
+                PhotoSize.Stripped { type: v_type, bytes: v_bytes }
             },
             0xfa3efb95 => {
                 let v_type = Tl.take<str>(mut r)?
@@ -4978,7 +4978,7 @@ impl Tl for PhotoSize {
             0xd8214d41 => {
                 let v_type = Tl.take<str>(mut r)?
                 let v_bytes = Tl.take<Blob>(mut r)?
-                PhotoSize.PhotoPathSize { type: v_type, bytes: v_bytes }
+                PhotoSize.Path { type: v_type, bytes: v_bytes }
             },
             id => fail TlError.Unknown { id, expected: "PhotoSize", at },
         }
@@ -5196,11 +5196,11 @@ impl Tl for AuthExportedAuthorization {
 /// TL type `InputNotifyPeer`.
 pub enum InputNotifyPeer {
     InputNotifyPeer { peer: InputPeer },
-    InputNotifyUsers,
-    InputNotifyChats,
-    InputNotifyBroadcasts,
-    InputNotifyForumTopic { peer: InputPeer, top_msg_id: i32 },
-    InputNotifyCommunity { community: InputChannel },
+    Users,
+    Chats,
+    Broadcasts,
+    ForumTopic { peer: InputPeer, top_msg_id: i32 },
+    Community { community: InputChannel },
 }
 
 impl Tl for InputNotifyPeer {
@@ -5210,15 +5210,15 @@ impl Tl for InputNotifyPeer {
                 out.push_u32_le(0xb8bc5b0c)
                 Tl.put<InputPeer>(p_peer, mut out)
             },
-            .InputNotifyUsers => out.push_u32_le(0x193b4417),
-            .InputNotifyChats => out.push_u32_le(0x4a95e84e),
-            .InputNotifyBroadcasts => out.push_u32_le(0xb1db7c7e),
-            .InputNotifyForumTopic { peer: p_peer, top_msg_id: p_top_msg_id } => {
+            .Users => out.push_u32_le(0x193b4417),
+            .Chats => out.push_u32_le(0x4a95e84e),
+            .Broadcasts => out.push_u32_le(0xb1db7c7e),
+            .ForumTopic { peer: p_peer, top_msg_id: p_top_msg_id } => {
                 out.push_u32_le(0x5c467992)
                 Tl.put<InputPeer>(p_peer, mut out)
                 Tl.put<i32>(p_top_msg_id, mut out)
             },
-            .InputNotifyCommunity { community: p_community } => {
+            .Community { community: p_community } => {
                 out.push_u32_le(0x27bb1adc)
                 Tl.put<InputChannel>(p_community, mut out)
             },
@@ -5232,17 +5232,17 @@ impl Tl for InputNotifyPeer {
                 let v_peer = Tl.take<InputPeer>(mut r)?
                 InputNotifyPeer.InputNotifyPeer { peer: v_peer }
             },
-            0x193b4417 => InputNotifyPeer.InputNotifyUsers,
-            0x4a95e84e => InputNotifyPeer.InputNotifyChats,
-            0xb1db7c7e => InputNotifyPeer.InputNotifyBroadcasts,
+            0x193b4417 => InputNotifyPeer.Users,
+            0x4a95e84e => InputNotifyPeer.Chats,
+            0xb1db7c7e => InputNotifyPeer.Broadcasts,
             0x5c467992 => {
                 let v_peer = Tl.take<InputPeer>(mut r)?
                 let v_top_msg_id = Tl.take<i32>(mut r)?
-                InputNotifyPeer.InputNotifyForumTopic { peer: v_peer, top_msg_id: v_top_msg_id }
+                InputNotifyPeer.ForumTopic { peer: v_peer, top_msg_id: v_top_msg_id }
             },
             0x27bb1adc => {
                 let v_community = Tl.take<InputChannel>(mut r)?
-                InputNotifyPeer.InputNotifyCommunity { community: v_community }
+                InputNotifyPeer.Community { community: v_community }
             },
             id => fail TlError.Unknown { id, expected: "InputNotifyPeer", at },
         }
@@ -5551,47 +5551,47 @@ impl Tl for WallPaper {
 
 /// TL type `ReportReason`.
 pub enum ReportReason {
-    InputReportReasonSpam,
-    InputReportReasonViolence,
-    InputReportReasonPornography,
-    InputReportReasonChildAbuse,
-    InputReportReasonOther,
-    InputReportReasonCopyright,
-    InputReportReasonGeoIrrelevant,
-    InputReportReasonFake,
-    InputReportReasonIllegalDrugs,
-    InputReportReasonPersonalDetails,
+    Spam,
+    Violence,
+    Pornography,
+    ChildAbuse,
+    Other,
+    Copyright,
+    GeoIrrelevant,
+    Fake,
+    IllegalDrugs,
+    PersonalDetails,
 }
 
 impl Tl for ReportReason {
     fn put(x: ReportReason, mut out: std.bytes.Bytes) {
         match x {
-            .InputReportReasonSpam => out.push_u32_le(0x58dbcab8),
-            .InputReportReasonViolence => out.push_u32_le(0x1e22c78d),
-            .InputReportReasonPornography => out.push_u32_le(0x2e59d922),
-            .InputReportReasonChildAbuse => out.push_u32_le(0xadf44ee3),
-            .InputReportReasonOther => out.push_u32_le(0xc1e4a2b1),
-            .InputReportReasonCopyright => out.push_u32_le(0x9b89f93a),
-            .InputReportReasonGeoIrrelevant => out.push_u32_le(0xdbd4feed),
-            .InputReportReasonFake => out.push_u32_le(0xf5ddd6e7),
-            .InputReportReasonIllegalDrugs => out.push_u32_le(0x0a8eb2be),
-            .InputReportReasonPersonalDetails => out.push_u32_le(0x9ec7863d),
+            .Spam => out.push_u32_le(0x58dbcab8),
+            .Violence => out.push_u32_le(0x1e22c78d),
+            .Pornography => out.push_u32_le(0x2e59d922),
+            .ChildAbuse => out.push_u32_le(0xadf44ee3),
+            .Other => out.push_u32_le(0xc1e4a2b1),
+            .Copyright => out.push_u32_le(0x9b89f93a),
+            .GeoIrrelevant => out.push_u32_le(0xdbd4feed),
+            .Fake => out.push_u32_le(0xf5ddd6e7),
+            .IllegalDrugs => out.push_u32_le(0x0a8eb2be),
+            .PersonalDetails => out.push_u32_le(0x9ec7863d),
         }
     }
     fn take(mut r: Reader) -> ReportReason fails { TlError } {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x58dbcab8 => ReportReason.InputReportReasonSpam,
-            0x1e22c78d => ReportReason.InputReportReasonViolence,
-            0x2e59d922 => ReportReason.InputReportReasonPornography,
-            0xadf44ee3 => ReportReason.InputReportReasonChildAbuse,
-            0xc1e4a2b1 => ReportReason.InputReportReasonOther,
-            0x9b89f93a => ReportReason.InputReportReasonCopyright,
-            0xdbd4feed => ReportReason.InputReportReasonGeoIrrelevant,
-            0xf5ddd6e7 => ReportReason.InputReportReasonFake,
-            0x0a8eb2be => ReportReason.InputReportReasonIllegalDrugs,
-            0x9ec7863d => ReportReason.InputReportReasonPersonalDetails,
+            0x58dbcab8 => ReportReason.Spam,
+            0x1e22c78d => ReportReason.Violence,
+            0x2e59d922 => ReportReason.Pornography,
+            0xadf44ee3 => ReportReason.ChildAbuse,
+            0xc1e4a2b1 => ReportReason.Other,
+            0x9b89f93a => ReportReason.Copyright,
+            0xdbd4feed => ReportReason.GeoIrrelevant,
+            0xf5ddd6e7 => ReportReason.Fake,
+            0x0a8eb2be => ReportReason.IllegalDrugs,
+            0x9ec7863d => ReportReason.PersonalDetails,
             id => fail TlError.Unknown { id, expected: "ReportReason", at },
         }
         r.leave()
@@ -6321,80 +6321,80 @@ impl Tl for MessagesAffectedHistory {
 
 /// TL type `MessagesFilter`.
 pub enum MessagesFilter {
-    InputMessagesFilterEmpty,
-    InputMessagesFilterPhotos,
-    InputMessagesFilterVideo,
-    InputMessagesFilterPhotoVideo,
-    InputMessagesFilterDocument,
-    InputMessagesFilterUrl,
-    InputMessagesFilterGif,
-    InputMessagesFilterVoice,
-    InputMessagesFilterMusic,
-    InputMessagesFilterChatPhotos,
-    InputMessagesFilterPhoneCalls { missed: bool = false },
-    InputMessagesFilterRoundVoice,
-    InputMessagesFilterRoundVideo,
-    InputMessagesFilterMyMentions,
-    InputMessagesFilterGeo,
-    InputMessagesFilterContacts,
-    InputMessagesFilterPinned,
-    InputMessagesFilterPoll,
+    Empty,
+    Photos,
+    Video,
+    PhotoVideo,
+    Document,
+    Url,
+    Gif,
+    Voice,
+    Music,
+    ChatPhotos,
+    PhoneCalls { missed: bool = false },
+    RoundVoice,
+    RoundVideo,
+    MyMentions,
+    Geo,
+    Contacts,
+    Pinned,
+    Poll,
 }
 
 impl Tl for MessagesFilter {
     fn put(x: MessagesFilter, mut out: std.bytes.Bytes) {
         match x {
-            .InputMessagesFilterEmpty => out.push_u32_le(0x57e2f66c),
-            .InputMessagesFilterPhotos => out.push_u32_le(0x9609a51c),
-            .InputMessagesFilterVideo => out.push_u32_le(0x9fc00e65),
-            .InputMessagesFilterPhotoVideo => out.push_u32_le(0x56e9f0e4),
-            .InputMessagesFilterDocument => out.push_u32_le(0x9eddf188),
-            .InputMessagesFilterUrl => out.push_u32_le(0x7ef0dd87),
-            .InputMessagesFilterGif => out.push_u32_le(0xffc86587),
-            .InputMessagesFilterVoice => out.push_u32_le(0x50f5c392),
-            .InputMessagesFilterMusic => out.push_u32_le(0x3751b49e),
-            .InputMessagesFilterChatPhotos => out.push_u32_le(0x3a20ecb8),
-            .InputMessagesFilterPhoneCalls { missed: p_missed } => {
+            .Empty => out.push_u32_le(0x57e2f66c),
+            .Photos => out.push_u32_le(0x9609a51c),
+            .Video => out.push_u32_le(0x9fc00e65),
+            .PhotoVideo => out.push_u32_le(0x56e9f0e4),
+            .Document => out.push_u32_le(0x9eddf188),
+            .Url => out.push_u32_le(0x7ef0dd87),
+            .Gif => out.push_u32_le(0xffc86587),
+            .Voice => out.push_u32_le(0x50f5c392),
+            .Music => out.push_u32_le(0x3751b49e),
+            .ChatPhotos => out.push_u32_le(0x3a20ecb8),
+            .PhoneCalls { missed: p_missed } => {
                 out.push_u32_le(0x80c99768)
                 let bits_flags: u32 = 0
                 if p_missed { bits_flags |= 1 }
                 out.push_u32_le(bits_flags)
             },
-            .InputMessagesFilterRoundVoice => out.push_u32_le(0x7a7c17a4),
-            .InputMessagesFilterRoundVideo => out.push_u32_le(0xb549da53),
-            .InputMessagesFilterMyMentions => out.push_u32_le(0xc1f8e69a),
-            .InputMessagesFilterGeo => out.push_u32_le(0xe7026d0d),
-            .InputMessagesFilterContacts => out.push_u32_le(0xe062db83),
-            .InputMessagesFilterPinned => out.push_u32_le(0x1bb00451),
-            .InputMessagesFilterPoll => out.push_u32_le(0xfa2bc90a),
+            .RoundVoice => out.push_u32_le(0x7a7c17a4),
+            .RoundVideo => out.push_u32_le(0xb549da53),
+            .MyMentions => out.push_u32_le(0xc1f8e69a),
+            .Geo => out.push_u32_le(0xe7026d0d),
+            .Contacts => out.push_u32_le(0xe062db83),
+            .Pinned => out.push_u32_le(0x1bb00451),
+            .Poll => out.push_u32_le(0xfa2bc90a),
         }
     }
     fn take(mut r: Reader) -> MessagesFilter fails { TlError } {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x57e2f66c => MessagesFilter.InputMessagesFilterEmpty,
-            0x9609a51c => MessagesFilter.InputMessagesFilterPhotos,
-            0x9fc00e65 => MessagesFilter.InputMessagesFilterVideo,
-            0x56e9f0e4 => MessagesFilter.InputMessagesFilterPhotoVideo,
-            0x9eddf188 => MessagesFilter.InputMessagesFilterDocument,
-            0x7ef0dd87 => MessagesFilter.InputMessagesFilterUrl,
-            0xffc86587 => MessagesFilter.InputMessagesFilterGif,
-            0x50f5c392 => MessagesFilter.InputMessagesFilterVoice,
-            0x3751b49e => MessagesFilter.InputMessagesFilterMusic,
-            0x3a20ecb8 => MessagesFilter.InputMessagesFilterChatPhotos,
+            0x57e2f66c => MessagesFilter.Empty,
+            0x9609a51c => MessagesFilter.Photos,
+            0x9fc00e65 => MessagesFilter.Video,
+            0x56e9f0e4 => MessagesFilter.PhotoVideo,
+            0x9eddf188 => MessagesFilter.Document,
+            0x7ef0dd87 => MessagesFilter.Url,
+            0xffc86587 => MessagesFilter.Gif,
+            0x50f5c392 => MessagesFilter.Voice,
+            0x3751b49e => MessagesFilter.Music,
+            0x3a20ecb8 => MessagesFilter.ChatPhotos,
             0x80c99768 => {
                 let bits_flags = r.u32()?
                 let v_missed = bits_flags & 1 != 0
-                MessagesFilter.InputMessagesFilterPhoneCalls { missed: v_missed }
+                MessagesFilter.PhoneCalls { missed: v_missed }
             },
-            0x7a7c17a4 => MessagesFilter.InputMessagesFilterRoundVoice,
-            0xb549da53 => MessagesFilter.InputMessagesFilterRoundVideo,
-            0xc1f8e69a => MessagesFilter.InputMessagesFilterMyMentions,
-            0xe7026d0d => MessagesFilter.InputMessagesFilterGeo,
-            0xe062db83 => MessagesFilter.InputMessagesFilterContacts,
-            0x1bb00451 => MessagesFilter.InputMessagesFilterPinned,
-            0xfa2bc90a => MessagesFilter.InputMessagesFilterPoll,
+            0x7a7c17a4 => MessagesFilter.RoundVoice,
+            0xb549da53 => MessagesFilter.RoundVideo,
+            0xc1f8e69a => MessagesFilter.MyMentions,
+            0xe7026d0d => MessagesFilter.Geo,
+            0xe062db83 => MessagesFilter.Contacts,
+            0x1bb00451 => MessagesFilter.Pinned,
+            0xfa2bc90a => MessagesFilter.Poll,
             id => fail TlError.Unknown { id, expected: "MessagesFilter", at },
         }
         r.leave()
@@ -10369,7 +10369,7 @@ impl Tl for MessagesDhConfig {
 /// TL type `messages.SentEncryptedMessage`.
 pub enum MessagesSentEncryptedMessage {
     SentEncryptedMessage { date: i32 },
-    SentEncryptedFile { date: i32, file: EncryptedFile },
+    File { date: i32, file: EncryptedFile },
 }
 
 impl Tl for MessagesSentEncryptedMessage {
@@ -10379,7 +10379,7 @@ impl Tl for MessagesSentEncryptedMessage {
                 out.push_u32_le(0x560f8935)
                 Tl.put<i32>(p_date, mut out)
             },
-            .SentEncryptedFile { date: p_date, file: p_file } => {
+            .File { date: p_date, file: p_file } => {
                 out.push_u32_le(0x9493ff32)
                 Tl.put<i32>(p_date, mut out)
                 Tl.put<EncryptedFile>(p_file, mut out)
@@ -10397,7 +10397,7 @@ impl Tl for MessagesSentEncryptedMessage {
             0x9493ff32 => {
                 let v_date = Tl.take<i32>(mut r)?
                 let v_file = Tl.take<EncryptedFile>(mut r)?
-                MessagesSentEncryptedMessage.SentEncryptedFile { date: v_date, file: v_file }
+                MessagesSentEncryptedMessage.File { date: v_date, file: v_file }
             },
             id => fail TlError.Unknown { id, expected: "MessagesSentEncryptedMessage", at },
         }
@@ -10548,11 +10548,11 @@ impl Tl for HelpSupport {
 /// TL type `NotifyPeer`.
 pub enum NotifyPeer {
     NotifyPeer { peer: Peer },
-    NotifyUsers,
-    NotifyChats,
-    NotifyBroadcasts,
-    NotifyForumTopic { peer: Peer, top_msg_id: i32 },
-    NotifyCommunity { community_id: i64 },
+    Users,
+    Chats,
+    Broadcasts,
+    ForumTopic { peer: Peer, top_msg_id: i32 },
+    Community { community_id: i64 },
 }
 
 impl Tl for NotifyPeer {
@@ -10562,15 +10562,15 @@ impl Tl for NotifyPeer {
                 out.push_u32_le(0x9fd40bd8)
                 Tl.put<Peer>(p_peer, mut out)
             },
-            .NotifyUsers => out.push_u32_le(0xb4c83b4c),
-            .NotifyChats => out.push_u32_le(0xc007cec3),
-            .NotifyBroadcasts => out.push_u32_le(0xd612e8ef),
-            .NotifyForumTopic { peer: p_peer, top_msg_id: p_top_msg_id } => {
+            .Users => out.push_u32_le(0xb4c83b4c),
+            .Chats => out.push_u32_le(0xc007cec3),
+            .Broadcasts => out.push_u32_le(0xd612e8ef),
+            .ForumTopic { peer: p_peer, top_msg_id: p_top_msg_id } => {
                 out.push_u32_le(0x226e6308)
                 Tl.put<Peer>(p_peer, mut out)
                 Tl.put<i32>(p_top_msg_id, mut out)
             },
-            .NotifyCommunity { community_id: p_community_id } => {
+            .Community { community_id: p_community_id } => {
                 out.push_u32_le(0xbe376999)
                 Tl.put<i64>(p_community_id, mut out)
             },
@@ -10584,17 +10584,17 @@ impl Tl for NotifyPeer {
                 let v_peer = Tl.take<Peer>(mut r)?
                 NotifyPeer.NotifyPeer { peer: v_peer }
             },
-            0xb4c83b4c => NotifyPeer.NotifyUsers,
-            0xc007cec3 => NotifyPeer.NotifyChats,
-            0xd612e8ef => NotifyPeer.NotifyBroadcasts,
+            0xb4c83b4c => NotifyPeer.Users,
+            0xc007cec3 => NotifyPeer.Chats,
+            0xd612e8ef => NotifyPeer.Broadcasts,
             0x226e6308 => {
                 let v_peer = Tl.take<Peer>(mut r)?
                 let v_top_msg_id = Tl.take<i32>(mut r)?
-                NotifyPeer.NotifyForumTopic { peer: v_peer, top_msg_id: v_top_msg_id }
+                NotifyPeer.ForumTopic { peer: v_peer, top_msg_id: v_top_msg_id }
             },
             0xbe376999 => {
                 let v_community_id = Tl.take<i64>(mut r)?
-                NotifyPeer.NotifyCommunity { community_id: v_community_id }
+                NotifyPeer.Community { community_id: v_community_id }
             },
             id => fail TlError.Unknown { id, expected: "NotifyPeer", at },
         }
@@ -10605,78 +10605,78 @@ impl Tl for NotifyPeer {
 
 /// TL type `SendMessageAction`.
 pub enum SendMessageAction {
-    SendMessageTypingAction,
-    SendMessageCancelAction,
-    SendMessageRecordVideoAction,
-    SendMessageUploadVideoAction { progress: i32 },
-    SendMessageRecordAudioAction,
-    SendMessageUploadAudioAction { progress: i32 },
-    SendMessageUploadPhotoAction { progress: i32 },
-    SendMessageUploadDocumentAction { progress: i32 },
-    SendMessageGeoLocationAction,
-    SendMessageChooseContactAction,
-    SendMessageGamePlayAction,
-    SendMessageRecordRoundAction,
-    SendMessageUploadRoundAction { progress: i32 },
+    Typing,
+    Cancel,
+    RecordVideo,
+    UploadVideo { progress: i32 },
+    RecordAudio,
+    UploadAudio { progress: i32 },
+    UploadPhoto { progress: i32 },
+    UploadDocument { progress: i32 },
+    GeoLocation,
+    ChooseContact,
+    GamePlay,
+    RecordRound,
+    UploadRound { progress: i32 },
     SpeakingInGroupCallAction,
-    SendMessageHistoryImportAction { progress: i32 },
-    SendMessageChooseStickerAction,
-    SendMessageEmojiInteraction { emoticon: str, msg_id: i32, interaction: DataJSON },
-    SendMessageEmojiInteractionSeen { emoticon: str },
-    SendMessageTextDraftAction { can_stop: bool = false, keep_on_stop: bool = false, random_id: i64, text: TextWithEntities },
+    HistoryImport { progress: i32 },
+    ChooseSticker,
+    EmojiInteraction { emoticon: str, msg_id: i32, interaction: DataJSON },
+    EmojiInteractionSeen { emoticon: str },
+    TextDraft { can_stop: bool = false, keep_on_stop: bool = false, random_id: i64, text: TextWithEntities },
     InputSendMessageRichMessageDraftAction { can_stop: bool = false, keep_on_stop: bool = false, random_id: i64, rich_message: InputRichMessage },
-    SendMessageRichMessageDraftAction { can_stop: bool = false, keep_on_stop: bool = false, random_id: i64, rich_message: RichMessage },
-    SendMessageStopDraftAction { random_id: i64 },
+    RichMessageDraft { can_stop: bool = false, keep_on_stop: bool = false, random_id: i64, rich_message: RichMessage },
+    StopDraft { random_id: i64 },
 }
 
 impl Tl for SendMessageAction {
     fn put(x: SendMessageAction, mut out: std.bytes.Bytes) {
         match x {
-            .SendMessageTypingAction => out.push_u32_le(0x16bf744e),
-            .SendMessageCancelAction => out.push_u32_le(0xfd5ec8f5),
-            .SendMessageRecordVideoAction => out.push_u32_le(0xa187d66f),
-            .SendMessageUploadVideoAction { progress: p_progress } => {
+            .Typing => out.push_u32_le(0x16bf744e),
+            .Cancel => out.push_u32_le(0xfd5ec8f5),
+            .RecordVideo => out.push_u32_le(0xa187d66f),
+            .UploadVideo { progress: p_progress } => {
                 out.push_u32_le(0xe9763aec)
                 Tl.put<i32>(p_progress, mut out)
             },
-            .SendMessageRecordAudioAction => out.push_u32_le(0xd52f73f7),
-            .SendMessageUploadAudioAction { progress: p_progress } => {
+            .RecordAudio => out.push_u32_le(0xd52f73f7),
+            .UploadAudio { progress: p_progress } => {
                 out.push_u32_le(0xf351d7ab)
                 Tl.put<i32>(p_progress, mut out)
             },
-            .SendMessageUploadPhotoAction { progress: p_progress } => {
+            .UploadPhoto { progress: p_progress } => {
                 out.push_u32_le(0xd1d34a26)
                 Tl.put<i32>(p_progress, mut out)
             },
-            .SendMessageUploadDocumentAction { progress: p_progress } => {
+            .UploadDocument { progress: p_progress } => {
                 out.push_u32_le(0xaa0cd9e4)
                 Tl.put<i32>(p_progress, mut out)
             },
-            .SendMessageGeoLocationAction => out.push_u32_le(0x176f8ba1),
-            .SendMessageChooseContactAction => out.push_u32_le(0x628cbc6f),
-            .SendMessageGamePlayAction => out.push_u32_le(0xdd6a8f48),
-            .SendMessageRecordRoundAction => out.push_u32_le(0x88f27fbc),
-            .SendMessageUploadRoundAction { progress: p_progress } => {
+            .GeoLocation => out.push_u32_le(0x176f8ba1),
+            .ChooseContact => out.push_u32_le(0x628cbc6f),
+            .GamePlay => out.push_u32_le(0xdd6a8f48),
+            .RecordRound => out.push_u32_le(0x88f27fbc),
+            .UploadRound { progress: p_progress } => {
                 out.push_u32_le(0x243e1c66)
                 Tl.put<i32>(p_progress, mut out)
             },
             .SpeakingInGroupCallAction => out.push_u32_le(0xd92c2285),
-            .SendMessageHistoryImportAction { progress: p_progress } => {
+            .HistoryImport { progress: p_progress } => {
                 out.push_u32_le(0xdbda9246)
                 Tl.put<i32>(p_progress, mut out)
             },
-            .SendMessageChooseStickerAction => out.push_u32_le(0xb05ac6b1),
-            .SendMessageEmojiInteraction { emoticon: p_emoticon, msg_id: p_msg_id, interaction: p_interaction } => {
+            .ChooseSticker => out.push_u32_le(0xb05ac6b1),
+            .EmojiInteraction { emoticon: p_emoticon, msg_id: p_msg_id, interaction: p_interaction } => {
                 out.push_u32_le(0x25972bcb)
                 Tl.put<str>(p_emoticon, mut out)
                 Tl.put<i32>(p_msg_id, mut out)
                 Tl.put<DataJSON>(p_interaction, mut out)
             },
-            .SendMessageEmojiInteractionSeen { emoticon: p_emoticon } => {
+            .EmojiInteractionSeen { emoticon: p_emoticon } => {
                 out.push_u32_le(0xb665902e)
                 Tl.put<str>(p_emoticon, mut out)
             },
-            .SendMessageTextDraftAction { can_stop: p_can_stop, keep_on_stop: p_keep_on_stop, random_id: p_random_id, text: p_text } => {
+            .TextDraft { can_stop: p_can_stop, keep_on_stop: p_keep_on_stop, random_id: p_random_id, text: p_text } => {
                 out.push_u32_le(0x3630b85a)
                 let bits_flags: u32 = 0
                 if p_can_stop { bits_flags |= 1 }
@@ -10694,7 +10694,7 @@ impl Tl for SendMessageAction {
                 Tl.put<i64>(p_random_id, mut out)
                 Tl.put<InputRichMessage>(p_rich_message, mut out)
             },
-            .SendMessageRichMessageDraftAction { can_stop: p_can_stop, keep_on_stop: p_keep_on_stop, random_id: p_random_id, rich_message: p_rich_message } => {
+            .RichMessageDraft { can_stop: p_can_stop, keep_on_stop: p_keep_on_stop, random_id: p_random_id, rich_message: p_rich_message } => {
                 out.push_u32_le(0x52564893)
                 let bits_flags: u32 = 0
                 if p_can_stop { bits_flags |= 1 }
@@ -10703,7 +10703,7 @@ impl Tl for SendMessageAction {
                 Tl.put<i64>(p_random_id, mut out)
                 Tl.put<RichMessage>(p_rich_message, mut out)
             },
-            .SendMessageStopDraftAction { random_id: p_random_id } => {
+            .StopDraft { random_id: p_random_id } => {
                 out.push_u32_le(0xfbf902b0)
                 Tl.put<i64>(p_random_id, mut out)
             },
@@ -10713,49 +10713,49 @@ impl Tl for SendMessageAction {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x16bf744e => SendMessageAction.SendMessageTypingAction,
-            0xfd5ec8f5 => SendMessageAction.SendMessageCancelAction,
-            0xa187d66f => SendMessageAction.SendMessageRecordVideoAction,
+            0x16bf744e => SendMessageAction.Typing,
+            0xfd5ec8f5 => SendMessageAction.Cancel,
+            0xa187d66f => SendMessageAction.RecordVideo,
             0xe9763aec => {
                 let v_progress = Tl.take<i32>(mut r)?
-                SendMessageAction.SendMessageUploadVideoAction { progress: v_progress }
+                SendMessageAction.UploadVideo { progress: v_progress }
             },
-            0xd52f73f7 => SendMessageAction.SendMessageRecordAudioAction,
+            0xd52f73f7 => SendMessageAction.RecordAudio,
             0xf351d7ab => {
                 let v_progress = Tl.take<i32>(mut r)?
-                SendMessageAction.SendMessageUploadAudioAction { progress: v_progress }
+                SendMessageAction.UploadAudio { progress: v_progress }
             },
             0xd1d34a26 => {
                 let v_progress = Tl.take<i32>(mut r)?
-                SendMessageAction.SendMessageUploadPhotoAction { progress: v_progress }
+                SendMessageAction.UploadPhoto { progress: v_progress }
             },
             0xaa0cd9e4 => {
                 let v_progress = Tl.take<i32>(mut r)?
-                SendMessageAction.SendMessageUploadDocumentAction { progress: v_progress }
+                SendMessageAction.UploadDocument { progress: v_progress }
             },
-            0x176f8ba1 => SendMessageAction.SendMessageGeoLocationAction,
-            0x628cbc6f => SendMessageAction.SendMessageChooseContactAction,
-            0xdd6a8f48 => SendMessageAction.SendMessageGamePlayAction,
-            0x88f27fbc => SendMessageAction.SendMessageRecordRoundAction,
+            0x176f8ba1 => SendMessageAction.GeoLocation,
+            0x628cbc6f => SendMessageAction.ChooseContact,
+            0xdd6a8f48 => SendMessageAction.GamePlay,
+            0x88f27fbc => SendMessageAction.RecordRound,
             0x243e1c66 => {
                 let v_progress = Tl.take<i32>(mut r)?
-                SendMessageAction.SendMessageUploadRoundAction { progress: v_progress }
+                SendMessageAction.UploadRound { progress: v_progress }
             },
             0xd92c2285 => SendMessageAction.SpeakingInGroupCallAction,
             0xdbda9246 => {
                 let v_progress = Tl.take<i32>(mut r)?
-                SendMessageAction.SendMessageHistoryImportAction { progress: v_progress }
+                SendMessageAction.HistoryImport { progress: v_progress }
             },
-            0xb05ac6b1 => SendMessageAction.SendMessageChooseStickerAction,
+            0xb05ac6b1 => SendMessageAction.ChooseSticker,
             0x25972bcb => {
                 let v_emoticon = Tl.take<str>(mut r)?
                 let v_msg_id = Tl.take<i32>(mut r)?
                 let v_interaction = Tl.take<DataJSON>(mut r)?
-                SendMessageAction.SendMessageEmojiInteraction { emoticon: v_emoticon, msg_id: v_msg_id, interaction: v_interaction }
+                SendMessageAction.EmojiInteraction { emoticon: v_emoticon, msg_id: v_msg_id, interaction: v_interaction }
             },
             0xb665902e => {
                 let v_emoticon = Tl.take<str>(mut r)?
-                SendMessageAction.SendMessageEmojiInteractionSeen { emoticon: v_emoticon }
+                SendMessageAction.EmojiInteractionSeen { emoticon: v_emoticon }
             },
             0x3630b85a => {
                 let bits_flags = r.u32()?
@@ -10763,7 +10763,7 @@ impl Tl for SendMessageAction {
                 let v_keep_on_stop = bits_flags & 2 != 0
                 let v_random_id = Tl.take<i64>(mut r)?
                 let v_text = Tl.take<TextWithEntities>(mut r)?
-                SendMessageAction.SendMessageTextDraftAction { can_stop: v_can_stop, keep_on_stop: v_keep_on_stop, random_id: v_random_id, text: v_text }
+                SendMessageAction.TextDraft { can_stop: v_can_stop, keep_on_stop: v_keep_on_stop, random_id: v_random_id, text: v_text }
             },
             0xa937c7be => {
                 let bits_flags = r.u32()?
@@ -10779,11 +10779,11 @@ impl Tl for SendMessageAction {
                 let v_keep_on_stop = bits_flags & 2 != 0
                 let v_random_id = Tl.take<i64>(mut r)?
                 let v_rich_message = Tl.take<RichMessage>(mut r)?
-                SendMessageAction.SendMessageRichMessageDraftAction { can_stop: v_can_stop, keep_on_stop: v_keep_on_stop, random_id: v_random_id, rich_message: v_rich_message }
+                SendMessageAction.RichMessageDraft { can_stop: v_can_stop, keep_on_stop: v_keep_on_stop, random_id: v_random_id, rich_message: v_rich_message }
             },
             0xfbf902b0 => {
                 let v_random_id = Tl.take<i64>(mut r)?
-                SendMessageAction.SendMessageStopDraftAction { random_id: v_random_id }
+                SendMessageAction.StopDraft { random_id: v_random_id }
             },
             id => fail TlError.Unknown { id, expected: "SendMessageAction", at },
         }
@@ -10946,77 +10946,77 @@ impl Tl for PrivacyKey {
 
 /// TL type `InputPrivacyRule`.
 pub enum InputPrivacyRule {
-    InputPrivacyValueAllowContacts,
-    InputPrivacyValueAllowAll,
-    InputPrivacyValueAllowUsers { users: Vec<InputUser> },
-    InputPrivacyValueDisallowContacts,
-    InputPrivacyValueDisallowAll,
-    InputPrivacyValueDisallowUsers { users: Vec<InputUser> },
-    InputPrivacyValueAllowChatParticipants { chats: Vec<i64> },
-    InputPrivacyValueDisallowChatParticipants { chats: Vec<i64> },
-    InputPrivacyValueAllowCloseFriends,
-    InputPrivacyValueAllowPremium,
-    InputPrivacyValueAllowBots,
-    InputPrivacyValueDisallowBots,
+    AllowContacts,
+    AllowAll,
+    AllowUsers { users: Vec<InputUser> },
+    DisallowContacts,
+    DisallowAll,
+    DisallowUsers { users: Vec<InputUser> },
+    AllowChatParticipants { chats: Vec<i64> },
+    DisallowChatParticipants { chats: Vec<i64> },
+    AllowCloseFriends,
+    AllowPremium,
+    AllowBots,
+    DisallowBots,
 }
 
 impl Tl for InputPrivacyRule {
     fn put(x: InputPrivacyRule, mut out: std.bytes.Bytes) {
         match x {
-            .InputPrivacyValueAllowContacts => out.push_u32_le(0x0d09e07b),
-            .InputPrivacyValueAllowAll => out.push_u32_le(0x184b35ce),
-            .InputPrivacyValueAllowUsers { users: p_users } => {
+            .AllowContacts => out.push_u32_le(0x0d09e07b),
+            .AllowAll => out.push_u32_le(0x184b35ce),
+            .AllowUsers { users: p_users } => {
                 out.push_u32_le(0x131cc67f)
                 Tl.put<Vec<InputUser>>(p_users, mut out)
             },
-            .InputPrivacyValueDisallowContacts => out.push_u32_le(0x0ba52007),
-            .InputPrivacyValueDisallowAll => out.push_u32_le(0xd66b66c9),
-            .InputPrivacyValueDisallowUsers { users: p_users } => {
+            .DisallowContacts => out.push_u32_le(0x0ba52007),
+            .DisallowAll => out.push_u32_le(0xd66b66c9),
+            .DisallowUsers { users: p_users } => {
                 out.push_u32_le(0x90110467)
                 Tl.put<Vec<InputUser>>(p_users, mut out)
             },
-            .InputPrivacyValueAllowChatParticipants { chats: p_chats } => {
+            .AllowChatParticipants { chats: p_chats } => {
                 out.push_u32_le(0x840649cf)
                 Tl.put<Vec<i64>>(p_chats, mut out)
             },
-            .InputPrivacyValueDisallowChatParticipants { chats: p_chats } => {
+            .DisallowChatParticipants { chats: p_chats } => {
                 out.push_u32_le(0xe94f0f86)
                 Tl.put<Vec<i64>>(p_chats, mut out)
             },
-            .InputPrivacyValueAllowCloseFriends => out.push_u32_le(0x2f453e49),
-            .InputPrivacyValueAllowPremium => out.push_u32_le(0x77cdc9f1),
-            .InputPrivacyValueAllowBots => out.push_u32_le(0x5a4fcce5),
-            .InputPrivacyValueDisallowBots => out.push_u32_le(0xc4e57915),
+            .AllowCloseFriends => out.push_u32_le(0x2f453e49),
+            .AllowPremium => out.push_u32_le(0x77cdc9f1),
+            .AllowBots => out.push_u32_le(0x5a4fcce5),
+            .DisallowBots => out.push_u32_le(0xc4e57915),
         }
     }
     fn take(mut r: Reader) -> InputPrivacyRule fails { TlError } {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x0d09e07b => InputPrivacyRule.InputPrivacyValueAllowContacts,
-            0x184b35ce => InputPrivacyRule.InputPrivacyValueAllowAll,
+            0x0d09e07b => InputPrivacyRule.AllowContacts,
+            0x184b35ce => InputPrivacyRule.AllowAll,
             0x131cc67f => {
                 let v_users = Tl.take<Vec<InputUser>>(mut r)?
-                InputPrivacyRule.InputPrivacyValueAllowUsers { users: v_users }
+                InputPrivacyRule.AllowUsers { users: v_users }
             },
-            0x0ba52007 => InputPrivacyRule.InputPrivacyValueDisallowContacts,
-            0xd66b66c9 => InputPrivacyRule.InputPrivacyValueDisallowAll,
+            0x0ba52007 => InputPrivacyRule.DisallowContacts,
+            0xd66b66c9 => InputPrivacyRule.DisallowAll,
             0x90110467 => {
                 let v_users = Tl.take<Vec<InputUser>>(mut r)?
-                InputPrivacyRule.InputPrivacyValueDisallowUsers { users: v_users }
+                InputPrivacyRule.DisallowUsers { users: v_users }
             },
             0x840649cf => {
                 let v_chats = Tl.take<Vec<i64>>(mut r)?
-                InputPrivacyRule.InputPrivacyValueAllowChatParticipants { chats: v_chats }
+                InputPrivacyRule.AllowChatParticipants { chats: v_chats }
             },
             0xe94f0f86 => {
                 let v_chats = Tl.take<Vec<i64>>(mut r)?
-                InputPrivacyRule.InputPrivacyValueDisallowChatParticipants { chats: v_chats }
+                InputPrivacyRule.DisallowChatParticipants { chats: v_chats }
             },
-            0x2f453e49 => InputPrivacyRule.InputPrivacyValueAllowCloseFriends,
-            0x77cdc9f1 => InputPrivacyRule.InputPrivacyValueAllowPremium,
-            0x5a4fcce5 => InputPrivacyRule.InputPrivacyValueAllowBots,
-            0xc4e57915 => InputPrivacyRule.InputPrivacyValueDisallowBots,
+            0x2f453e49 => InputPrivacyRule.AllowCloseFriends,
+            0x77cdc9f1 => InputPrivacyRule.AllowPremium,
+            0x5a4fcce5 => InputPrivacyRule.AllowBots,
+            0xc4e57915 => InputPrivacyRule.DisallowBots,
             id => fail TlError.Unknown { id, expected: "InputPrivacyRule", at },
         }
         r.leave()
@@ -11026,77 +11026,77 @@ impl Tl for InputPrivacyRule {
 
 /// TL type `PrivacyRule`.
 pub enum PrivacyRule {
-    PrivacyValueAllowContacts,
-    PrivacyValueAllowAll,
-    PrivacyValueAllowUsers { users: Vec<i64> },
-    PrivacyValueDisallowContacts,
-    PrivacyValueDisallowAll,
-    PrivacyValueDisallowUsers { users: Vec<i64> },
-    PrivacyValueAllowChatParticipants { chats: Vec<i64> },
-    PrivacyValueDisallowChatParticipants { chats: Vec<i64> },
-    PrivacyValueAllowCloseFriends,
-    PrivacyValueAllowPremium,
-    PrivacyValueAllowBots,
-    PrivacyValueDisallowBots,
+    AllowContacts,
+    AllowAll,
+    AllowUsers { users: Vec<i64> },
+    DisallowContacts,
+    DisallowAll,
+    DisallowUsers { users: Vec<i64> },
+    AllowChatParticipants { chats: Vec<i64> },
+    DisallowChatParticipants { chats: Vec<i64> },
+    AllowCloseFriends,
+    AllowPremium,
+    AllowBots,
+    DisallowBots,
 }
 
 impl Tl for PrivacyRule {
     fn put(x: PrivacyRule, mut out: std.bytes.Bytes) {
         match x {
-            .PrivacyValueAllowContacts => out.push_u32_le(0xfffe1bac),
-            .PrivacyValueAllowAll => out.push_u32_le(0x65427b82),
-            .PrivacyValueAllowUsers { users: p_users } => {
+            .AllowContacts => out.push_u32_le(0xfffe1bac),
+            .AllowAll => out.push_u32_le(0x65427b82),
+            .AllowUsers { users: p_users } => {
                 out.push_u32_le(0xb8905fb2)
                 Tl.put<Vec<i64>>(p_users, mut out)
             },
-            .PrivacyValueDisallowContacts => out.push_u32_le(0xf888fa1a),
-            .PrivacyValueDisallowAll => out.push_u32_le(0x8b73e763),
-            .PrivacyValueDisallowUsers { users: p_users } => {
+            .DisallowContacts => out.push_u32_le(0xf888fa1a),
+            .DisallowAll => out.push_u32_le(0x8b73e763),
+            .DisallowUsers { users: p_users } => {
                 out.push_u32_le(0xe4621141)
                 Tl.put<Vec<i64>>(p_users, mut out)
             },
-            .PrivacyValueAllowChatParticipants { chats: p_chats } => {
+            .AllowChatParticipants { chats: p_chats } => {
                 out.push_u32_le(0x6b134e8e)
                 Tl.put<Vec<i64>>(p_chats, mut out)
             },
-            .PrivacyValueDisallowChatParticipants { chats: p_chats } => {
+            .DisallowChatParticipants { chats: p_chats } => {
                 out.push_u32_le(0x41c87565)
                 Tl.put<Vec<i64>>(p_chats, mut out)
             },
-            .PrivacyValueAllowCloseFriends => out.push_u32_le(0xf7e8d89b),
-            .PrivacyValueAllowPremium => out.push_u32_le(0xece9814b),
-            .PrivacyValueAllowBots => out.push_u32_le(0x21461b5d),
-            .PrivacyValueDisallowBots => out.push_u32_le(0xf6a5f82f),
+            .AllowCloseFriends => out.push_u32_le(0xf7e8d89b),
+            .AllowPremium => out.push_u32_le(0xece9814b),
+            .AllowBots => out.push_u32_le(0x21461b5d),
+            .DisallowBots => out.push_u32_le(0xf6a5f82f),
         }
     }
     fn take(mut r: Reader) -> PrivacyRule fails { TlError } {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0xfffe1bac => PrivacyRule.PrivacyValueAllowContacts,
-            0x65427b82 => PrivacyRule.PrivacyValueAllowAll,
+            0xfffe1bac => PrivacyRule.AllowContacts,
+            0x65427b82 => PrivacyRule.AllowAll,
             0xb8905fb2 => {
                 let v_users = Tl.take<Vec<i64>>(mut r)?
-                PrivacyRule.PrivacyValueAllowUsers { users: v_users }
+                PrivacyRule.AllowUsers { users: v_users }
             },
-            0xf888fa1a => PrivacyRule.PrivacyValueDisallowContacts,
-            0x8b73e763 => PrivacyRule.PrivacyValueDisallowAll,
+            0xf888fa1a => PrivacyRule.DisallowContacts,
+            0x8b73e763 => PrivacyRule.DisallowAll,
             0xe4621141 => {
                 let v_users = Tl.take<Vec<i64>>(mut r)?
-                PrivacyRule.PrivacyValueDisallowUsers { users: v_users }
+                PrivacyRule.DisallowUsers { users: v_users }
             },
             0x6b134e8e => {
                 let v_chats = Tl.take<Vec<i64>>(mut r)?
-                PrivacyRule.PrivacyValueAllowChatParticipants { chats: v_chats }
+                PrivacyRule.AllowChatParticipants { chats: v_chats }
             },
             0x41c87565 => {
                 let v_chats = Tl.take<Vec<i64>>(mut r)?
-                PrivacyRule.PrivacyValueDisallowChatParticipants { chats: v_chats }
+                PrivacyRule.DisallowChatParticipants { chats: v_chats }
             },
-            0xf7e8d89b => PrivacyRule.PrivacyValueAllowCloseFriends,
-            0xece9814b => PrivacyRule.PrivacyValueAllowPremium,
-            0x21461b5d => PrivacyRule.PrivacyValueAllowBots,
-            0xf6a5f82f => PrivacyRule.PrivacyValueDisallowBots,
+            0xf7e8d89b => PrivacyRule.AllowCloseFriends,
+            0xece9814b => PrivacyRule.AllowPremium,
+            0x21461b5d => PrivacyRule.AllowBots,
+            0xf6a5f82f => PrivacyRule.DisallowBots,
             id => fail TlError.Unknown { id, expected: "PrivacyRule", at },
         }
         r.leave()
@@ -11835,7 +11835,7 @@ impl Tl for ReceivedNotifyMessage {
     }
 }
 
-/// The fields of `chatInviteExported`, in `ExportedChatInvite.ChatInviteExported`.
+/// The fields of `chatInviteExported`, in `ExportedChatInvite.Exported`.
 pub struct ChatInviteExportedData {
     pub revoked: bool = false
     pub permanent: bool = false
@@ -11904,23 +11904,23 @@ impl Tl for ChatInviteExportedData {
 
 /// TL type `ExportedChatInvite`.
 pub enum ExportedChatInvite {
-    ChatInviteExported(ChatInviteExportedData),
-    ChatInvitePublicJoinRequests,
+    Exported(ChatInviteExportedData),
+    PublicJoinRequests,
 }
 
 impl Tl for ExportedChatInvite {
     fn put(x: ExportedChatInvite, mut out: std.bytes.Bytes) {
         match x {
-            .ChatInviteExported(d) => { out.push_u32_le(0xa22cbd96); Tl.put<ChatInviteExportedData>(d, mut out) },
-            .ChatInvitePublicJoinRequests => out.push_u32_le(0xed107ab7),
+            .Exported(d) => { out.push_u32_le(0xa22cbd96); Tl.put<ChatInviteExportedData>(d, mut out) },
+            .PublicJoinRequests => out.push_u32_le(0xed107ab7),
         }
     }
     fn take(mut r: Reader) -> ExportedChatInvite fails { TlError } {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0xa22cbd96 => ExportedChatInvite.ChatInviteExported(Tl.take<ChatInviteExportedData>(mut r)?),
-            0xed107ab7 => ExportedChatInvite.ChatInvitePublicJoinRequests,
+            0xa22cbd96 => ExportedChatInvite.Exported(Tl.take<ChatInviteExportedData>(mut r)?),
+            0xed107ab7 => ExportedChatInvite.PublicJoinRequests,
             id => fail TlError.Unknown { id, expected: "ExportedChatInvite", at },
         }
         r.leave()
@@ -12371,7 +12371,7 @@ impl Tl for KeyboardButtonRow {
     }
 }
 
-/// The fields of `replyKeyboardMarkup`, in `ReplyMarkup.ReplyKeyboardMarkup`.
+/// The fields of `replyKeyboardMarkup`, in `ReplyMarkup.Keyboard`.
 pub struct ReplyKeyboardMarkupData {
     pub resize: bool = false
     pub single_use: bool = false
@@ -12412,22 +12412,22 @@ impl Tl for ReplyKeyboardMarkupData {
 
 /// TL type `ReplyMarkup`.
 pub enum ReplyMarkup {
-    ReplyKeyboardHide { selective: bool = false },
-    ReplyKeyboardForceReply { single_use: bool = false, selective: bool = false, placeholder: Option<str> = .None },
-    ReplyKeyboardMarkup(ReplyKeyboardMarkupData),
-    ReplyInlineMarkup { force_reply: bool = false, rows: Vec<KeyboardInlineButtonRow> },
+    KeyboardHide { selective: bool = false },
+    KeyboardForceReply { single_use: bool = false, selective: bool = false, placeholder: Option<str> = .None },
+    Keyboard(ReplyKeyboardMarkupData),
+    Inline { force_reply: bool = false, rows: Vec<KeyboardInlineButtonRow> },
 }
 
 impl Tl for ReplyMarkup {
     fn put(x: ReplyMarkup, mut out: std.bytes.Bytes) {
         match x {
-            .ReplyKeyboardHide { selective: p_selective } => {
+            .KeyboardHide { selective: p_selective } => {
                 out.push_u32_le(0xa03e5b85)
                 let bits_flags: u32 = 0
                 if p_selective { bits_flags |= 4 }
                 out.push_u32_le(bits_flags)
             },
-            .ReplyKeyboardForceReply { single_use: p_single_use, selective: p_selective, placeholder: p_placeholder } => {
+            .KeyboardForceReply { single_use: p_single_use, selective: p_selective, placeholder: p_placeholder } => {
                 out.push_u32_le(0x86b40b08)
                 let bits_flags: u32 = 0
                 if p_single_use { bits_flags |= 2 }
@@ -12436,8 +12436,8 @@ impl Tl for ReplyMarkup {
                 out.push_u32_le(bits_flags)
                 if bits_flags & 8 != 0 { if p_placeholder is .Some(v) { Tl.put<str>(v, mut out) } }
             },
-            .ReplyKeyboardMarkup(d) => { out.push_u32_le(0x85dd99d1); Tl.put<ReplyKeyboardMarkupData>(d, mut out) },
-            .ReplyInlineMarkup { force_reply: p_force_reply, rows: p_rows } => {
+            .Keyboard(d) => { out.push_u32_le(0x85dd99d1); Tl.put<ReplyKeyboardMarkupData>(d, mut out) },
+            .Inline { force_reply: p_force_reply, rows: p_rows } => {
                 out.push_u32_le(0xb2b15770)
                 let bits_flags: u32 = 0
                 if p_force_reply { bits_flags |= 32 }
@@ -12453,21 +12453,21 @@ impl Tl for ReplyMarkup {
             0xa03e5b85 => {
                 let bits_flags = r.u32()?
                 let v_selective = bits_flags & 4 != 0
-                ReplyMarkup.ReplyKeyboardHide { selective: v_selective }
+                ReplyMarkup.KeyboardHide { selective: v_selective }
             },
             0x86b40b08 => {
                 let bits_flags = r.u32()?
                 let v_single_use = bits_flags & 2 != 0
                 let v_selective = bits_flags & 4 != 0
                 let v_placeholder: Option<str> = if bits_flags & 8 != 0 { .Some(Tl.take<str>(mut r)?) } else { .None }
-                ReplyMarkup.ReplyKeyboardForceReply { single_use: v_single_use, selective: v_selective, placeholder: v_placeholder }
+                ReplyMarkup.KeyboardForceReply { single_use: v_single_use, selective: v_selective, placeholder: v_placeholder }
             },
-            0x85dd99d1 => ReplyMarkup.ReplyKeyboardMarkup(Tl.take<ReplyKeyboardMarkupData>(mut r)?),
+            0x85dd99d1 => ReplyMarkup.Keyboard(Tl.take<ReplyKeyboardMarkupData>(mut r)?),
             0xb2b15770 => {
                 let bits_flags = r.u32()?
                 let v_force_reply = bits_flags & 32 != 0
                 let v_rows = Tl.take<Vec<KeyboardInlineButtonRow>>(mut r)?
-                ReplyMarkup.ReplyInlineMarkup { force_reply: v_force_reply, rows: v_rows }
+                ReplyMarkup.Inline { force_reply: v_force_reply, rows: v_rows }
             },
             id => fail TlError.Unknown { id, expected: "ReplyMarkup", at },
         }
@@ -13252,39 +13252,39 @@ impl Tl for ChannelParticipant {
 
 /// TL type `ChannelParticipantsFilter`.
 pub enum ChannelParticipantsFilter {
-    ChannelParticipantsRecent,
-    ChannelParticipantsAdmins,
-    ChannelParticipantsKicked { q: str },
-    ChannelParticipantsBots,
-    ChannelParticipantsBanned { q: str },
-    ChannelParticipantsSearch { q: str },
-    ChannelParticipantsContacts { q: str },
-    ChannelParticipantsMentions { q: Option<str> = .None, top_msg_id: Option<i32> = .None },
+    Recent,
+    Admins,
+    Kicked { q: str },
+    Bots,
+    Banned { q: str },
+    Search { q: str },
+    Contacts { q: str },
+    Mentions { q: Option<str> = .None, top_msg_id: Option<i32> = .None },
 }
 
 impl Tl for ChannelParticipantsFilter {
     fn put(x: ChannelParticipantsFilter, mut out: std.bytes.Bytes) {
         match x {
-            .ChannelParticipantsRecent => out.push_u32_le(0xde3f3c79),
-            .ChannelParticipantsAdmins => out.push_u32_le(0xb4608969),
-            .ChannelParticipantsKicked { q: p_q } => {
+            .Recent => out.push_u32_le(0xde3f3c79),
+            .Admins => out.push_u32_le(0xb4608969),
+            .Kicked { q: p_q } => {
                 out.push_u32_le(0xa3b54985)
                 Tl.put<str>(p_q, mut out)
             },
-            .ChannelParticipantsBots => out.push_u32_le(0xb0d1865b),
-            .ChannelParticipantsBanned { q: p_q } => {
+            .Bots => out.push_u32_le(0xb0d1865b),
+            .Banned { q: p_q } => {
                 out.push_u32_le(0x1427a5e1)
                 Tl.put<str>(p_q, mut out)
             },
-            .ChannelParticipantsSearch { q: p_q } => {
+            .Search { q: p_q } => {
                 out.push_u32_le(0x0656ac4b)
                 Tl.put<str>(p_q, mut out)
             },
-            .ChannelParticipantsContacts { q: p_q } => {
+            .Contacts { q: p_q } => {
                 out.push_u32_le(0xbb6ae88d)
                 Tl.put<str>(p_q, mut out)
             },
-            .ChannelParticipantsMentions { q: p_q, top_msg_id: p_top_msg_id } => {
+            .Mentions { q: p_q, top_msg_id: p_top_msg_id } => {
                 out.push_u32_le(0xe04b5ceb)
                 let bits_flags: u32 = 0
                 if p_q is .Some(_) { bits_flags |= 1 }
@@ -13299,30 +13299,30 @@ impl Tl for ChannelParticipantsFilter {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0xde3f3c79 => ChannelParticipantsFilter.ChannelParticipantsRecent,
-            0xb4608969 => ChannelParticipantsFilter.ChannelParticipantsAdmins,
+            0xde3f3c79 => ChannelParticipantsFilter.Recent,
+            0xb4608969 => ChannelParticipantsFilter.Admins,
             0xa3b54985 => {
                 let v_q = Tl.take<str>(mut r)?
-                ChannelParticipantsFilter.ChannelParticipantsKicked { q: v_q }
+                ChannelParticipantsFilter.Kicked { q: v_q }
             },
-            0xb0d1865b => ChannelParticipantsFilter.ChannelParticipantsBots,
+            0xb0d1865b => ChannelParticipantsFilter.Bots,
             0x1427a5e1 => {
                 let v_q = Tl.take<str>(mut r)?
-                ChannelParticipantsFilter.ChannelParticipantsBanned { q: v_q }
+                ChannelParticipantsFilter.Banned { q: v_q }
             },
             0x0656ac4b => {
                 let v_q = Tl.take<str>(mut r)?
-                ChannelParticipantsFilter.ChannelParticipantsSearch { q: v_q }
+                ChannelParticipantsFilter.Search { q: v_q }
             },
             0xbb6ae88d => {
                 let v_q = Tl.take<str>(mut r)?
-                ChannelParticipantsFilter.ChannelParticipantsContacts { q: v_q }
+                ChannelParticipantsFilter.Contacts { q: v_q }
             },
             0xe04b5ceb => {
                 let bits_flags = r.u32()?
                 let v_q: Option<str> = if bits_flags & 1 != 0 { .Some(Tl.take<str>(mut r)?) } else { .None }
                 let v_top_msg_id: Option<i32> = if bits_flags & 2 != 0 { .Some(Tl.take<i32>(mut r)?) } else { .None }
-                ChannelParticipantsFilter.ChannelParticipantsMentions { q: v_q, top_msg_id: v_top_msg_id }
+                ChannelParticipantsFilter.Mentions { q: v_q, top_msg_id: v_top_msg_id }
             },
             id => fail TlError.Unknown { id, expected: "ChannelParticipantsFilter", at },
         }
@@ -14298,7 +14298,7 @@ impl Tl for BotInlineResultData {
     }
 }
 
-/// The fields of `botInlineMediaResult`, in `BotInlineResult.BotInlineMediaResult`.
+/// The fields of `botInlineMediaResult`, in `BotInlineResult.Media`.
 pub struct BotInlineMediaResultData {
     pub id: str
     pub type: str
@@ -14343,14 +14343,14 @@ impl Tl for BotInlineMediaResultData {
 /// TL type `BotInlineResult`.
 pub enum BotInlineResult {
     BotInlineResult(BotInlineResultData),
-    BotInlineMediaResult(BotInlineMediaResultData),
+    Media(BotInlineMediaResultData),
 }
 
 impl Tl for BotInlineResult {
     fn put(x: BotInlineResult, mut out: std.bytes.Bytes) {
         match x {
             .BotInlineResult(d) => { out.push_u32_le(0x11965f3a); Tl.put<BotInlineResultData>(d, mut out) },
-            .BotInlineMediaResult(d) => { out.push_u32_le(0x17db940b); Tl.put<BotInlineMediaResultData>(d, mut out) },
+            .Media(d) => { out.push_u32_le(0x17db940b); Tl.put<BotInlineMediaResultData>(d, mut out) },
         }
     }
     fn take(mut r: Reader) -> BotInlineResult fails { TlError } {
@@ -14358,7 +14358,7 @@ impl Tl for BotInlineResult {
         r.enter()?
         let x = match r.u32()? {
             0x11965f3a => BotInlineResult.BotInlineResult(Tl.take<BotInlineResultData>(mut r)?),
-            0x17db940b => BotInlineResult.BotInlineMediaResult(Tl.take<BotInlineMediaResultData>(mut r)?),
+            0x17db940b => BotInlineResult.Media(Tl.take<BotInlineMediaResultData>(mut r)?),
             id => fail TlError.Unknown { id, expected: "BotInlineResult", at },
         }
         r.leave()
@@ -15248,8 +15248,8 @@ impl Tl for MessagesStickerSetInstallResult {
 /// TL type `StickerSetCovered`.
 pub enum StickerSetCovered {
     StickerSetCovered { set: StickerSet, cover: Document },
-    StickerSetMultiCovered { set: StickerSet, covers: Vec<Document> },
-    StickerSetFullCovered { set: StickerSet, packs: Vec<StickerPack>, keywords: Vec<StickerKeyword>, documents: Vec<Document> },
+    Multi { set: StickerSet, covers: Vec<Document> },
+    Full { set: StickerSet, packs: Vec<StickerPack>, keywords: Vec<StickerKeyword>, documents: Vec<Document> },
     StickerSetNoCovered { set: StickerSet },
 }
 
@@ -15261,12 +15261,12 @@ impl Tl for StickerSetCovered {
                 Tl.put<StickerSet>(p_set, mut out)
                 Tl.put<Document>(p_cover, mut out)
             },
-            .StickerSetMultiCovered { set: p_set, covers: p_covers } => {
+            .Multi { set: p_set, covers: p_covers } => {
                 out.push_u32_le(0x3407e51b)
                 Tl.put<StickerSet>(p_set, mut out)
                 Tl.put<Vec<Document>>(p_covers, mut out)
             },
-            .StickerSetFullCovered { set: p_set, packs: p_packs, keywords: p_keywords, documents: p_documents } => {
+            .Full { set: p_set, packs: p_packs, keywords: p_keywords, documents: p_documents } => {
                 out.push_u32_le(0x40d13c0e)
                 Tl.put<StickerSet>(p_set, mut out)
                 Tl.put<Vec<StickerPack>>(p_packs, mut out)
@@ -15291,14 +15291,14 @@ impl Tl for StickerSetCovered {
             0x3407e51b => {
                 let v_set = Tl.take<StickerSet>(mut r)?
                 let v_covers = Tl.take<Vec<Document>>(mut r)?
-                StickerSetCovered.StickerSetMultiCovered { set: v_set, covers: v_covers }
+                StickerSetCovered.Multi { set: v_set, covers: v_covers }
             },
             0x40d13c0e => {
                 let v_set = Tl.take<StickerSet>(mut r)?
                 let v_packs = Tl.take<Vec<StickerPack>>(mut r)?
                 let v_keywords = Tl.take<Vec<StickerKeyword>>(mut r)?
                 let v_documents = Tl.take<Vec<Document>>(mut r)?
-                StickerSetCovered.StickerSetFullCovered { set: v_set, packs: v_packs, keywords: v_keywords, documents: v_documents }
+                StickerSetCovered.Full { set: v_set, packs: v_packs, keywords: v_keywords, documents: v_documents }
             },
             0x77b15d1c => {
                 let v_set = Tl.take<StickerSet>(mut r)?
@@ -15507,7 +15507,7 @@ impl Tl for MessagesHighScores {
     }
 }
 
-/// The fields of `textDate`, in `RichText.TextDate`.
+/// The fields of `textDate`, in `RichText.Date`.
 pub struct TextDateData {
     pub relative: bool = false
     pub short_time: bool = false
@@ -15550,168 +15550,168 @@ impl Tl for TextDateData {
 
 /// TL type `RichText`.
 pub enum RichText {
-    TextEmpty,
-    TextPlain { text: str },
-    TextBold { text: RichText },
-    TextItalic { text: RichText },
-    TextUnderline { text: RichText },
-    TextStrike { text: RichText },
-    TextFixed { text: RichText },
-    TextUrl { text: RichText, url: str, webpage_id: i64 },
-    TextEmail { text: RichText, email: str },
-    TextConcat { texts: Vec<RichText> },
-    TextSubscript { text: RichText },
-    TextSuperscript { text: RichText },
-    TextMarked { text: RichText },
-    TextPhone { text: RichText, phone: str },
-    TextImage { document_id: i64, w: i32, h: i32 },
-    TextAnchor { text: RichText, name: str },
-    TextMath { source: str },
-    TextCustomEmoji { document_id: i64, alt: str },
-    TextSpoiler { text: RichText },
-    TextMention { text: RichText },
-    TextHashtag { text: RichText },
-    TextBotCommand { text: RichText },
-    TextCashtag { text: RichText },
-    TextAutoUrl { text: RichText },
-    TextAutoEmail { text: RichText },
-    TextAutoPhone { text: RichText },
-    TextBankCard { text: RichText },
-    TextMentionName { text: RichText, user_id: i64 },
-    TextDate(TextDateData),
-    TextDiff { text: RichText, old_text: RichText },
-    TextButton { text: RichText, type: InlineButtonType, style: Option<RichButtonStyle> = .None },
-    TextTonAddress { text: RichText },
+    Empty,
+    Plain { text: str },
+    Bold { text: RichText },
+    Italic { text: RichText },
+    Underline { text: RichText },
+    Strike { text: RichText },
+    Fixed { text: RichText },
+    Url { text: RichText, url: str, webpage_id: i64 },
+    Email { text: RichText, email: str },
+    Concat { texts: Vec<RichText> },
+    Subscript { text: RichText },
+    Superscript { text: RichText },
+    Marked { text: RichText },
+    Phone { text: RichText, phone: str },
+    Image { document_id: i64, w: i32, h: i32 },
+    Anchor { text: RichText, name: str },
+    Math { source: str },
+    CustomEmoji { document_id: i64, alt: str },
+    Spoiler { text: RichText },
+    Mention { text: RichText },
+    Hashtag { text: RichText },
+    BotCommand { text: RichText },
+    Cashtag { text: RichText },
+    AutoUrl { text: RichText },
+    AutoEmail { text: RichText },
+    AutoPhone { text: RichText },
+    BankCard { text: RichText },
+    MentionName { text: RichText, user_id: i64 },
+    Date(TextDateData),
+    Diff { text: RichText, old_text: RichText },
+    Button { text: RichText, type: InlineButtonType, style: Option<RichButtonStyle> = .None },
+    TonAddress { text: RichText },
 }
 
 impl Tl for RichText {
     fn put(x: RichText, mut out: std.bytes.Bytes) {
         match x {
-            .TextEmpty => out.push_u32_le(0xdc3d824f),
-            .TextPlain { text: p_text } => {
+            .Empty => out.push_u32_le(0xdc3d824f),
+            .Plain { text: p_text } => {
                 out.push_u32_le(0x744694e0)
                 Tl.put<str>(p_text, mut out)
             },
-            .TextBold { text: p_text } => {
+            .Bold { text: p_text } => {
                 out.push_u32_le(0x6724abc4)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextItalic { text: p_text } => {
+            .Italic { text: p_text } => {
                 out.push_u32_le(0xd912a59c)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextUnderline { text: p_text } => {
+            .Underline { text: p_text } => {
                 out.push_u32_le(0xc12622c4)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextStrike { text: p_text } => {
+            .Strike { text: p_text } => {
                 out.push_u32_le(0x9bf8bb95)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextFixed { text: p_text } => {
+            .Fixed { text: p_text } => {
                 out.push_u32_le(0x6c3f19b9)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextUrl { text: p_text, url: p_url, webpage_id: p_webpage_id } => {
+            .Url { text: p_text, url: p_url, webpage_id: p_webpage_id } => {
                 out.push_u32_le(0x3c2884c1)
                 Tl.put<RichText>(p_text, mut out)
                 Tl.put<str>(p_url, mut out)
                 Tl.put<i64>(p_webpage_id, mut out)
             },
-            .TextEmail { text: p_text, email: p_email } => {
+            .Email { text: p_text, email: p_email } => {
                 out.push_u32_le(0xde5a0dd6)
                 Tl.put<RichText>(p_text, mut out)
                 Tl.put<str>(p_email, mut out)
             },
-            .TextConcat { texts: p_texts } => {
+            .Concat { texts: p_texts } => {
                 out.push_u32_le(0x7e6260d7)
                 Tl.put<Vec<RichText>>(p_texts, mut out)
             },
-            .TextSubscript { text: p_text } => {
+            .Subscript { text: p_text } => {
                 out.push_u32_le(0xed6a8504)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextSuperscript { text: p_text } => {
+            .Superscript { text: p_text } => {
                 out.push_u32_le(0xc7fb5e01)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextMarked { text: p_text } => {
+            .Marked { text: p_text } => {
                 out.push_u32_le(0x034b8621)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextPhone { text: p_text, phone: p_phone } => {
+            .Phone { text: p_text, phone: p_phone } => {
                 out.push_u32_le(0x1ccb966a)
                 Tl.put<RichText>(p_text, mut out)
                 Tl.put<str>(p_phone, mut out)
             },
-            .TextImage { document_id: p_document_id, w: p_w, h: p_h } => {
+            .Image { document_id: p_document_id, w: p_w, h: p_h } => {
                 out.push_u32_le(0x081ccf4f)
                 Tl.put<i64>(p_document_id, mut out)
                 Tl.put<i32>(p_w, mut out)
                 Tl.put<i32>(p_h, mut out)
             },
-            .TextAnchor { text: p_text, name: p_name } => {
+            .Anchor { text: p_text, name: p_name } => {
                 out.push_u32_le(0x35553762)
                 Tl.put<RichText>(p_text, mut out)
                 Tl.put<str>(p_name, mut out)
             },
-            .TextMath { source: p_source } => {
+            .Math { source: p_source } => {
                 out.push_u32_le(0x9d2eac97)
                 Tl.put<str>(p_source, mut out)
             },
-            .TextCustomEmoji { document_id: p_document_id, alt: p_alt } => {
+            .CustomEmoji { document_id: p_document_id, alt: p_alt } => {
                 out.push_u32_le(0xa26156c0)
                 Tl.put<i64>(p_document_id, mut out)
                 Tl.put<str>(p_alt, mut out)
             },
-            .TextSpoiler { text: p_text } => {
+            .Spoiler { text: p_text } => {
                 out.push_u32_le(0x4c2a5d62)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextMention { text: p_text } => {
+            .Mention { text: p_text } => {
                 out.push_u32_le(0xcd24cf44)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextHashtag { text: p_text } => {
+            .Hashtag { text: p_text } => {
                 out.push_u32_le(0x519524ea)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextBotCommand { text: p_text } => {
+            .BotCommand { text: p_text } => {
                 out.push_u32_le(0x02ff29d3)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextCashtag { text: p_text } => {
+            .Cashtag { text: p_text } => {
                 out.push_u32_le(0x7b9e1801)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextAutoUrl { text: p_text } => {
+            .AutoUrl { text: p_text } => {
                 out.push_u32_le(0xac6a83aa)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextAutoEmail { text: p_text } => {
+            .AutoEmail { text: p_text } => {
                 out.push_u32_le(0xc556a45d)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextAutoPhone { text: p_text } => {
+            .AutoPhone { text: p_text } => {
                 out.push_u32_le(0x24c26789)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextBankCard { text: p_text } => {
+            .BankCard { text: p_text } => {
                 out.push_u32_le(0xb956812d)
                 Tl.put<RichText>(p_text, mut out)
             },
-            .TextMentionName { text: p_text, user_id: p_user_id } => {
+            .MentionName { text: p_text, user_id: p_user_id } => {
                 out.push_u32_le(0x01a9fbfc)
                 Tl.put<RichText>(p_text, mut out)
                 Tl.put<i64>(p_user_id, mut out)
             },
-            .TextDate(d) => { out.push_u32_le(0xa5b45e2b); Tl.put<TextDateData>(d, mut out) },
-            .TextDiff { text: p_text, old_text: p_old_text } => {
+            .Date(d) => { out.push_u32_le(0xa5b45e2b); Tl.put<TextDateData>(d, mut out) },
+            .Diff { text: p_text, old_text: p_old_text } => {
                 out.push_u32_le(0x9686cb50)
                 Tl.put<RichText>(p_text, mut out)
                 Tl.put<RichText>(p_old_text, mut out)
             },
-            .TextButton { text: p_text, type: p_type, style: p_style } => {
+            .Button { text: p_text, type: p_type, style: p_style } => {
                 out.push_u32_le(0xafc79cd6)
                 let bits_flags: u32 = 0
                 if p_style is .Some(_) { bits_flags |= 1 }
@@ -15720,7 +15720,7 @@ impl Tl for RichText {
                 Tl.put<InlineButtonType>(p_type, mut out)
                 if bits_flags & 1 != 0 { if p_style is .Some(v) { Tl.put<RichButtonStyle>(v, mut out) } }
             },
-            .TextTonAddress { text: p_text } => {
+            .TonAddress { text: p_text } => {
                 out.push_u32_le(0x3cd2a36a)
                 Tl.put<RichText>(p_text, mut out)
             },
@@ -15730,140 +15730,140 @@ impl Tl for RichText {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0xdc3d824f => RichText.TextEmpty,
+            0xdc3d824f => RichText.Empty,
             0x744694e0 => {
                 let v_text = Tl.take<str>(mut r)?
-                RichText.TextPlain { text: v_text }
+                RichText.Plain { text: v_text }
             },
             0x6724abc4 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextBold { text: v_text }
+                RichText.Bold { text: v_text }
             },
             0xd912a59c => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextItalic { text: v_text }
+                RichText.Italic { text: v_text }
             },
             0xc12622c4 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextUnderline { text: v_text }
+                RichText.Underline { text: v_text }
             },
             0x9bf8bb95 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextStrike { text: v_text }
+                RichText.Strike { text: v_text }
             },
             0x6c3f19b9 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextFixed { text: v_text }
+                RichText.Fixed { text: v_text }
             },
             0x3c2884c1 => {
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_url = Tl.take<str>(mut r)?
                 let v_webpage_id = Tl.take<i64>(mut r)?
-                RichText.TextUrl { text: v_text, url: v_url, webpage_id: v_webpage_id }
+                RichText.Url { text: v_text, url: v_url, webpage_id: v_webpage_id }
             },
             0xde5a0dd6 => {
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_email = Tl.take<str>(mut r)?
-                RichText.TextEmail { text: v_text, email: v_email }
+                RichText.Email { text: v_text, email: v_email }
             },
             0x7e6260d7 => {
                 let v_texts = Tl.take<Vec<RichText>>(mut r)?
-                RichText.TextConcat { texts: v_texts }
+                RichText.Concat { texts: v_texts }
             },
             0xed6a8504 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextSubscript { text: v_text }
+                RichText.Subscript { text: v_text }
             },
             0xc7fb5e01 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextSuperscript { text: v_text }
+                RichText.Superscript { text: v_text }
             },
             0x034b8621 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextMarked { text: v_text }
+                RichText.Marked { text: v_text }
             },
             0x1ccb966a => {
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_phone = Tl.take<str>(mut r)?
-                RichText.TextPhone { text: v_text, phone: v_phone }
+                RichText.Phone { text: v_text, phone: v_phone }
             },
             0x081ccf4f => {
                 let v_document_id = Tl.take<i64>(mut r)?
                 let v_w = Tl.take<i32>(mut r)?
                 let v_h = Tl.take<i32>(mut r)?
-                RichText.TextImage { document_id: v_document_id, w: v_w, h: v_h }
+                RichText.Image { document_id: v_document_id, w: v_w, h: v_h }
             },
             0x35553762 => {
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_name = Tl.take<str>(mut r)?
-                RichText.TextAnchor { text: v_text, name: v_name }
+                RichText.Anchor { text: v_text, name: v_name }
             },
             0x9d2eac97 => {
                 let v_source = Tl.take<str>(mut r)?
-                RichText.TextMath { source: v_source }
+                RichText.Math { source: v_source }
             },
             0xa26156c0 => {
                 let v_document_id = Tl.take<i64>(mut r)?
                 let v_alt = Tl.take<str>(mut r)?
-                RichText.TextCustomEmoji { document_id: v_document_id, alt: v_alt }
+                RichText.CustomEmoji { document_id: v_document_id, alt: v_alt }
             },
             0x4c2a5d62 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextSpoiler { text: v_text }
+                RichText.Spoiler { text: v_text }
             },
             0xcd24cf44 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextMention { text: v_text }
+                RichText.Mention { text: v_text }
             },
             0x519524ea => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextHashtag { text: v_text }
+                RichText.Hashtag { text: v_text }
             },
             0x02ff29d3 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextBotCommand { text: v_text }
+                RichText.BotCommand { text: v_text }
             },
             0x7b9e1801 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextCashtag { text: v_text }
+                RichText.Cashtag { text: v_text }
             },
             0xac6a83aa => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextAutoUrl { text: v_text }
+                RichText.AutoUrl { text: v_text }
             },
             0xc556a45d => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextAutoEmail { text: v_text }
+                RichText.AutoEmail { text: v_text }
             },
             0x24c26789 => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextAutoPhone { text: v_text }
+                RichText.AutoPhone { text: v_text }
             },
             0xb956812d => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextBankCard { text: v_text }
+                RichText.BankCard { text: v_text }
             },
             0x01a9fbfc => {
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_user_id = Tl.take<i64>(mut r)?
-                RichText.TextMentionName { text: v_text, user_id: v_user_id }
+                RichText.MentionName { text: v_text, user_id: v_user_id }
             },
-            0xa5b45e2b => RichText.TextDate(Tl.take<TextDateData>(mut r)?),
+            0xa5b45e2b => RichText.Date(Tl.take<TextDateData>(mut r)?),
             0x9686cb50 => {
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_old_text = Tl.take<RichText>(mut r)?
-                RichText.TextDiff { text: v_text, old_text: v_old_text }
+                RichText.Diff { text: v_text, old_text: v_old_text }
             },
             0xafc79cd6 => {
                 let bits_flags = r.u32()?
                 let v_text = Tl.take<RichText>(mut r)?
                 let v_type = Tl.take<InlineButtonType>(mut r)?
                 let v_style: Option<RichButtonStyle> = if bits_flags & 1 != 0 { .Some(Tl.take<RichButtonStyle>(mut r)?) } else { .None }
-                RichText.TextButton { text: v_text, type: v_type, style: v_style }
+                RichText.Button { text: v_text, type: v_type, style: v_style }
             },
             0x3cd2a36a => {
                 let v_text = Tl.take<RichText>(mut r)?
-                RichText.TextTonAddress { text: v_text }
+                RichText.TonAddress { text: v_text }
             },
             id => fail TlError.Unknown { id, expected: "RichText", at },
         }
@@ -16769,8 +16769,8 @@ impl Tl for InputWebDocument {
 /// TL type `InputWebFileLocation`.
 pub enum InputWebFileLocation {
     InputWebFileLocation { url: str, access_hash: i64 },
-    InputWebFileGeoPointLocation { geo_point: InputGeoPoint, access_hash: i64, w: i32, h: i32, zoom: i32, scale: i32 },
-    InputWebFileAudioAlbumThumbLocation { small: bool = false, document: Option<InputDocument> = .None, title: Option<str> = .None, performer: Option<str> = .None },
+    GeoPoint { geo_point: InputGeoPoint, access_hash: i64, w: i32, h: i32, zoom: i32, scale: i32 },
+    AudioAlbumThumb { small: bool = false, document: Option<InputDocument> = .None, title: Option<str> = .None, performer: Option<str> = .None },
 }
 
 impl Tl for InputWebFileLocation {
@@ -16781,7 +16781,7 @@ impl Tl for InputWebFileLocation {
                 Tl.put<str>(p_url, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
             },
-            .InputWebFileGeoPointLocation { geo_point: p_geo_point, access_hash: p_access_hash, w: p_w, h: p_h, zoom: p_zoom, scale: p_scale } => {
+            .GeoPoint { geo_point: p_geo_point, access_hash: p_access_hash, w: p_w, h: p_h, zoom: p_zoom, scale: p_scale } => {
                 out.push_u32_le(0x9f2221c9)
                 Tl.put<InputGeoPoint>(p_geo_point, mut out)
                 Tl.put<i64>(p_access_hash, mut out)
@@ -16790,7 +16790,7 @@ impl Tl for InputWebFileLocation {
                 Tl.put<i32>(p_zoom, mut out)
                 Tl.put<i32>(p_scale, mut out)
             },
-            .InputWebFileAudioAlbumThumbLocation { small: p_small, document: p_document, title: p_title, performer: p_performer } => {
+            .AudioAlbumThumb { small: p_small, document: p_document, title: p_title, performer: p_performer } => {
                 out.push_u32_le(0xf46fe924)
                 let bits_flags: u32 = 0
                 if p_small { bits_flags |= 4 }
@@ -16819,7 +16819,7 @@ impl Tl for InputWebFileLocation {
                 let v_h = Tl.take<i32>(mut r)?
                 let v_zoom = Tl.take<i32>(mut r)?
                 let v_scale = Tl.take<i32>(mut r)?
-                InputWebFileLocation.InputWebFileGeoPointLocation { geo_point: v_geo_point, access_hash: v_access_hash, w: v_w, h: v_h, zoom: v_zoom, scale: v_scale }
+                InputWebFileLocation.GeoPoint { geo_point: v_geo_point, access_hash: v_access_hash, w: v_w, h: v_h, zoom: v_zoom, scale: v_scale }
             },
             0xf46fe924 => {
                 let bits_flags = r.u32()?
@@ -16827,7 +16827,7 @@ impl Tl for InputWebFileLocation {
                 let v_document: Option<InputDocument> = if bits_flags & 1 != 0 { .Some(Tl.take<InputDocument>(mut r)?) } else { .None }
                 let v_title: Option<str> = if bits_flags & 2 != 0 { .Some(Tl.take<str>(mut r)?) } else { .None }
                 let v_performer: Option<str> = if bits_flags & 2 != 0 { .Some(Tl.take<str>(mut r)?) } else { .None }
-                InputWebFileLocation.InputWebFileAudioAlbumThumbLocation { small: v_small, document: v_document, title: v_title, performer: v_performer }
+                InputWebFileLocation.AudioAlbumThumb { small: v_small, document: v_document, title: v_title, performer: v_performer }
             },
             id => fail TlError.Unknown { id, expected: "InputWebFileLocation", at },
         }
@@ -17043,7 +17043,7 @@ impl Tl for PaymentsValidatedRequestedInfo {
 /// TL type `payments.PaymentResult`.
 pub enum PaymentsPaymentResult {
     PaymentResult { updates: Updates },
-    PaymentVerificationNeeded { url: str },
+    VerificationNeeded { url: str },
 }
 
 impl Tl for PaymentsPaymentResult {
@@ -17053,7 +17053,7 @@ impl Tl for PaymentsPaymentResult {
                 out.push_u32_le(0x4e5f810d)
                 Tl.put<Updates>(p_updates, mut out)
             },
-            .PaymentVerificationNeeded { url: p_url } => {
+            .VerificationNeeded { url: p_url } => {
                 out.push_u32_le(0xd8411139)
                 Tl.put<str>(p_url, mut out)
             },
@@ -17069,7 +17069,7 @@ impl Tl for PaymentsPaymentResult {
             },
             0xd8411139 => {
                 let v_url = Tl.take<str>(mut r)?
-                PaymentsPaymentResult.PaymentVerificationNeeded { url: v_url }
+                PaymentsPaymentResult.VerificationNeeded { url: v_url }
             },
             id => fail TlError.Unknown { id, expected: "PaymentsPaymentResult", at },
         }

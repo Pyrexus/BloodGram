@@ -212,7 +212,7 @@ impl Tl for PaymentsSuggestedStarRefBots {
 /// TL type `StarsAmount`.
 pub enum StarsAmount {
     StarsAmount { amount: i64, nanos: i32 },
-    StarsTonAmount { amount: i64 },
+    Ton { amount: i64 },
 }
 
 impl Tl for StarsAmount {
@@ -223,7 +223,7 @@ impl Tl for StarsAmount {
                 Tl.put<i64>(p_amount, mut out)
                 Tl.put<i32>(p_nanos, mut out)
             },
-            .StarsTonAmount { amount: p_amount } => {
+            .Ton { amount: p_amount } => {
                 out.push_u32_le(0x74aee3e0)
                 Tl.put<i64>(p_amount, mut out)
             },
@@ -240,7 +240,7 @@ impl Tl for StarsAmount {
             },
             0x74aee3e0 => {
                 let v_amount = Tl.take<i64>(mut r)?
-                StarsAmount.StarsTonAmount { amount: v_amount }
+                StarsAmount.Ton { amount: v_amount }
             },
             id => fail TlError.Unknown { id, expected: "StarsAmount", at },
         }
@@ -2565,15 +2565,15 @@ impl Tl for MessagesEmojiGameOutcome {
 
 /// TL type `messages.EmojiGameInfo`.
 pub enum MessagesEmojiGameInfo {
-    EmojiGameUnavailable,
-    EmojiGameDiceInfo { game_hash: str, prev_stake: i64, current_streak: i32, params: Vec<i32>, plays_left: Option<i32> = .None },
+    Unavailable,
+    Dice { game_hash: str, prev_stake: i64, current_streak: i32, params: Vec<i32>, plays_left: Option<i32> = .None },
 }
 
 impl Tl for MessagesEmojiGameInfo {
     fn put(x: MessagesEmojiGameInfo, mut out: std.bytes.Bytes) {
         match x {
-            .EmojiGameUnavailable => out.push_u32_le(0x59e65335),
-            .EmojiGameDiceInfo { game_hash: p_game_hash, prev_stake: p_prev_stake, current_streak: p_current_streak, params: p_params, plays_left: p_plays_left } => {
+            .Unavailable => out.push_u32_le(0x59e65335),
+            .Dice { game_hash: p_game_hash, prev_stake: p_prev_stake, current_streak: p_current_streak, params: p_params, plays_left: p_plays_left } => {
                 out.push_u32_le(0x44e56023)
                 let bits_flags: u32 = 0
                 if p_plays_left is .Some(_) { bits_flags |= 1 }
@@ -2590,7 +2590,7 @@ impl Tl for MessagesEmojiGameInfo {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x59e65335 => MessagesEmojiGameInfo.EmojiGameUnavailable,
+            0x59e65335 => MessagesEmojiGameInfo.Unavailable,
             0x44e56023 => {
                 let bits_flags = r.u32()?
                 let v_game_hash = Tl.take<str>(mut r)?
@@ -2598,7 +2598,7 @@ impl Tl for MessagesEmojiGameInfo {
                 let v_current_streak = Tl.take<i32>(mut r)?
                 let v_params = Tl.take<Vec<i32>>(mut r)?
                 let v_plays_left: Option<i32> = if bits_flags & 1 != 0 { .Some(Tl.take<i32>(mut r)?) } else { .None }
-                MessagesEmojiGameInfo.EmojiGameDiceInfo { game_hash: v_game_hash, prev_stake: v_prev_stake, current_streak: v_current_streak, params: v_params, plays_left: v_plays_left }
+                MessagesEmojiGameInfo.Dice { game_hash: v_game_hash, prev_stake: v_prev_stake, current_streak: v_current_streak, params: v_params, plays_left: v_plays_left }
             },
             id => fail TlError.Unknown { id, expected: "MessagesEmojiGameInfo", at },
         }
@@ -4705,15 +4705,15 @@ impl Tl for WalletOwnershipProof {
 
 /// TL type `InputWalletReplacement`.
 pub enum InputWalletReplacement {
-    InputWalletNew,
-    InputWalletImported { public_key: Blob, anchor_public_key: Option<Blob> = .None, proof: WalletOwnershipProof },
+    New,
+    Imported { public_key: Blob, anchor_public_key: Option<Blob> = .None, proof: WalletOwnershipProof },
 }
 
 impl Tl for InputWalletReplacement {
     fn put(x: InputWalletReplacement, mut out: std.bytes.Bytes) {
         match x {
-            .InputWalletNew => out.push_u32_le(0x63a440dc),
-            .InputWalletImported { public_key: p_public_key, anchor_public_key: p_anchor_public_key, proof: p_proof } => {
+            .New => out.push_u32_le(0x63a440dc),
+            .Imported { public_key: p_public_key, anchor_public_key: p_anchor_public_key, proof: p_proof } => {
                 out.push_u32_le(0x66a66a3b)
                 let bits_flags: u32 = 0
                 if p_anchor_public_key is .Some(_) { bits_flags |= 1 }
@@ -4728,13 +4728,13 @@ impl Tl for InputWalletReplacement {
         let at = r.at()
         r.enter()?
         let x = match r.u32()? {
-            0x63a440dc => InputWalletReplacement.InputWalletNew,
+            0x63a440dc => InputWalletReplacement.New,
             0x66a66a3b => {
                 let bits_flags = r.u32()?
                 let v_public_key = Tl.take<Blob>(mut r)?
                 let v_anchor_public_key: Option<Blob> = if bits_flags & 1 != 0 { .Some(Tl.take<Blob>(mut r)?) } else { .None }
                 let v_proof = Tl.take<WalletOwnershipProof>(mut r)?
-                InputWalletReplacement.InputWalletImported { public_key: v_public_key, anchor_public_key: v_anchor_public_key, proof: v_proof }
+                InputWalletReplacement.Imported { public_key: v_public_key, anchor_public_key: v_anchor_public_key, proof: v_proof }
             },
             id => fail TlError.Unknown { id, expected: "InputWalletReplacement", at },
         }
@@ -5694,7 +5694,7 @@ impl Tl for WalletOnchainGiftAction {
 /// TL type `payments.StarGiftOnchainSalePayload`.
 pub enum PaymentsStarGiftOnchainSalePayload {
     StarGiftOnchainSalePayload { gasless_available: bool = false, nft_address: str, amount: i64, payload: Blob },
-    StarGiftOnchainFixedSalePayload { sale_address: str, messages: Vec<PaymentsStarGiftOnchainOfferTxMessage>, gasless_messages: Option<Vec<PaymentsStarGiftOnchainOfferTxMessage>> = .None },
+    Fixed { sale_address: str, messages: Vec<PaymentsStarGiftOnchainOfferTxMessage>, gasless_messages: Option<Vec<PaymentsStarGiftOnchainOfferTxMessage>> = .None },
 }
 
 impl Tl for PaymentsStarGiftOnchainSalePayload {
@@ -5709,7 +5709,7 @@ impl Tl for PaymentsStarGiftOnchainSalePayload {
                 Tl.put<i64>(p_amount, mut out)
                 Tl.put<Blob>(p_payload, mut out)
             },
-            .StarGiftOnchainFixedSalePayload { sale_address: p_sale_address, messages: p_messages, gasless_messages: p_gasless_messages } => {
+            .Fixed { sale_address: p_sale_address, messages: p_messages, gasless_messages: p_gasless_messages } => {
                 out.push_u32_le(0x82f9c2b7)
                 let bits_flags: u32 = 0
                 if p_gasless_messages is .Some(_) { bits_flags |= 1 }
@@ -5737,7 +5737,7 @@ impl Tl for PaymentsStarGiftOnchainSalePayload {
                 let v_sale_address = Tl.take<str>(mut r)?
                 let v_messages = Tl.take<Vec<PaymentsStarGiftOnchainOfferTxMessage>>(mut r)?
                 let v_gasless_messages: Option<Vec<PaymentsStarGiftOnchainOfferTxMessage>> = if bits_flags & 1 != 0 { .Some(Tl.take<Vec<PaymentsStarGiftOnchainOfferTxMessage>>(mut r)?) } else { .None }
-                PaymentsStarGiftOnchainSalePayload.StarGiftOnchainFixedSalePayload { sale_address: v_sale_address, messages: v_messages, gasless_messages: v_gasless_messages }
+                PaymentsStarGiftOnchainSalePayload.Fixed { sale_address: v_sale_address, messages: v_messages, gasless_messages: v_gasless_messages }
             },
             id => fail TlError.Unknown { id, expected: "PaymentsStarGiftOnchainSalePayload", at },
         }

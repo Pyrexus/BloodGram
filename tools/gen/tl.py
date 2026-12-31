@@ -75,7 +75,34 @@ def variant(t, c):
     return short
 
 
-ENUMS = {t: [(variant(t, c), c) for c in cs] for t, cs in types.items() if len(cs) > 1}
+def split_words(n):
+    return re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|[0-9]+", n)
+
+
+def shorten(t, names):
+    """Drops the words that a variant shares with the start and the end of the name of its type `t`, and
+    those that all variants share."""
+    kind = split_words(pascal(t.split(".")[-1]))
+    words = [split_words(n) for n in names]
+    for w in words:
+        front = 0
+        while front < min(len(w), len(kind)) and w[front] == kind[front]:
+            front += 1
+        back = 0
+        while front and back < min(len(w), len(kind)) - front and w[-1 - back] == kind[-1 - back]:
+            back += 1
+        if w[front:len(w) - back] not in ([], ["No"]):
+            w[:] = w[front:len(w) - back]
+    for side in (0, -1):
+        while kind not in words and all(len(w) > 1 for w in words) and len({w[side] for w in words}) == 1:
+            for w in words:
+                del w[side]
+    short = ["".join(w) for w in words]
+    ok = len(set(short)) == len(short) and all(n[0].isalpha() and n not in ("Self", "None", "Some") for n in short)
+    return short if ok else names
+
+
+ENUMS = {t: list(zip(shorten(t, [variant(t, c) for c in cs]), cs)) for t, cs in types.items() if len(cs) > 1}
 for t, vs in ENUMS.items():
     if len({v for v, _ in vs}) != len(vs):
         ENUMS[t] = [(pascal(c.name.split(".")[-1]), c) for _, c in vs]

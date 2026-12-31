@@ -706,7 +706,7 @@ impl Tl for HelpPremiumPromo {
     }
 }
 
-/// The fields of `inputStorePaymentPremiumGiveaway`, in `InputStorePaymentPurpose.InputStorePaymentPremiumGiveaway`.
+/// The fields of `inputStorePaymentPremiumGiveaway`, in `InputStorePaymentPurpose.PremiumGiveaway`.
 pub struct InputStorePaymentPremiumGiveawayData {
     pub only_new_subscribers: bool = false
     pub winners_are_visible: bool = false
@@ -756,7 +756,7 @@ impl Tl for InputStorePaymentPremiumGiveawayData {
     }
 }
 
-/// The fields of `inputStorePaymentStarsGiveaway`, in `InputStorePaymentPurpose.InputStorePaymentStarsGiveaway`.
+/// The fields of `inputStorePaymentStarsGiveaway`, in `InputStorePaymentPurpose.StarsGiveaway`.
 pub struct InputStorePaymentStarsGiveawayData {
     pub only_new_subscribers: bool = false
     pub winners_are_visible: bool = false
@@ -814,33 +814,33 @@ impl Tl for InputStorePaymentStarsGiveawayData {
 
 /// TL type `InputStorePaymentPurpose`.
 pub enum InputStorePaymentPurpose {
-    InputStorePaymentPremiumSubscription { restore: bool = false, upgrade: bool = false },
-    InputStorePaymentGiftPremium { user_id: InputUser, currency: str, amount: i64 },
-    InputStorePaymentPremiumGiftCode { users: Vec<InputUser>, boost_peer: Option<InputPeer> = .None, currency: str, amount: i64, message: Option<TextWithEntities> = .None },
-    InputStorePaymentPremiumGiveaway(InputStorePaymentPremiumGiveawayData),
-    InputStorePaymentStarsTopup { stars: i64, currency: str, amount: i64, spend_purpose_peer: Option<InputPeer> = .None },
-    InputStorePaymentStarsGift { user_id: InputUser, stars: i64, currency: str, amount: i64 },
-    InputStorePaymentStarsGiveaway(InputStorePaymentStarsGiveawayData),
-    InputStorePaymentAuthCode { restore: bool = false, phone_number: str, phone_code_hash: str, premium_days: i32, currency: str, amount: i64 },
+    PremiumSubscription { restore: bool = false, upgrade: bool = false },
+    GiftPremium { user_id: InputUser, currency: str, amount: i64 },
+    PremiumGiftCode { users: Vec<InputUser>, boost_peer: Option<InputPeer> = .None, currency: str, amount: i64, message: Option<TextWithEntities> = .None },
+    PremiumGiveaway(InputStorePaymentPremiumGiveawayData),
+    StarsTopup { stars: i64, currency: str, amount: i64, spend_purpose_peer: Option<InputPeer> = .None },
+    StarsGift { user_id: InputUser, stars: i64, currency: str, amount: i64 },
+    StarsGiveaway(InputStorePaymentStarsGiveawayData),
+    AuthCode { restore: bool = false, phone_number: str, phone_code_hash: str, premium_days: i32, currency: str, amount: i64 },
 }
 
 impl Tl for InputStorePaymentPurpose {
     fn put(x: InputStorePaymentPurpose, mut out: std.bytes.Bytes) {
         match x {
-            .InputStorePaymentPremiumSubscription { restore: p_restore, upgrade: p_upgrade } => {
+            .PremiumSubscription { restore: p_restore, upgrade: p_upgrade } => {
                 out.push_u32_le(0xa6751e66)
                 let bits_flags: u32 = 0
                 if p_restore { bits_flags |= 1 }
                 if p_upgrade { bits_flags |= 2 }
                 out.push_u32_le(bits_flags)
             },
-            .InputStorePaymentGiftPremium { user_id: p_user_id, currency: p_currency, amount: p_amount } => {
+            .GiftPremium { user_id: p_user_id, currency: p_currency, amount: p_amount } => {
                 out.push_u32_le(0x616f7fe8)
                 Tl.put<InputUser>(p_user_id, mut out)
                 Tl.put<str>(p_currency, mut out)
                 Tl.put<i64>(p_amount, mut out)
             },
-            .InputStorePaymentPremiumGiftCode { users: p_users, boost_peer: p_boost_peer, currency: p_currency, amount: p_amount, message: p_message } => {
+            .PremiumGiftCode { users: p_users, boost_peer: p_boost_peer, currency: p_currency, amount: p_amount, message: p_message } => {
                 out.push_u32_le(0xfb790393)
                 let bits_flags: u32 = 0
                 if p_boost_peer is .Some(_) { bits_flags |= 1 }
@@ -852,8 +852,8 @@ impl Tl for InputStorePaymentPurpose {
                 Tl.put<i64>(p_amount, mut out)
                 if bits_flags & 2 != 0 { if p_message is .Some(v) { Tl.put<TextWithEntities>(v, mut out) } }
             },
-            .InputStorePaymentPremiumGiveaway(d) => { out.push_u32_le(0x160544ca); Tl.put<InputStorePaymentPremiumGiveawayData>(d, mut out) },
-            .InputStorePaymentStarsTopup { stars: p_stars, currency: p_currency, amount: p_amount, spend_purpose_peer: p_spend_purpose_peer } => {
+            .PremiumGiveaway(d) => { out.push_u32_le(0x160544ca); Tl.put<InputStorePaymentPremiumGiveawayData>(d, mut out) },
+            .StarsTopup { stars: p_stars, currency: p_currency, amount: p_amount, spend_purpose_peer: p_spend_purpose_peer } => {
                 out.push_u32_le(0xf9a2a6cb)
                 let bits_flags: u32 = 0
                 if p_spend_purpose_peer is .Some(_) { bits_flags |= 1 }
@@ -863,15 +863,15 @@ impl Tl for InputStorePaymentPurpose {
                 Tl.put<i64>(p_amount, mut out)
                 if bits_flags & 1 != 0 { if p_spend_purpose_peer is .Some(v) { Tl.put<InputPeer>(v, mut out) } }
             },
-            .InputStorePaymentStarsGift { user_id: p_user_id, stars: p_stars, currency: p_currency, amount: p_amount } => {
+            .StarsGift { user_id: p_user_id, stars: p_stars, currency: p_currency, amount: p_amount } => {
                 out.push_u32_le(0x1d741ef7)
                 Tl.put<InputUser>(p_user_id, mut out)
                 Tl.put<i64>(p_stars, mut out)
                 Tl.put<str>(p_currency, mut out)
                 Tl.put<i64>(p_amount, mut out)
             },
-            .InputStorePaymentStarsGiveaway(d) => { out.push_u32_le(0x751f08fa); Tl.put<InputStorePaymentStarsGiveawayData>(d, mut out) },
-            .InputStorePaymentAuthCode { restore: p_restore, phone_number: p_phone_number, phone_code_hash: p_phone_code_hash, premium_days: p_premium_days, currency: p_currency, amount: p_amount } => {
+            .StarsGiveaway(d) => { out.push_u32_le(0x751f08fa); Tl.put<InputStorePaymentStarsGiveawayData>(d, mut out) },
+            .AuthCode { restore: p_restore, phone_number: p_phone_number, phone_code_hash: p_phone_code_hash, premium_days: p_premium_days, currency: p_currency, amount: p_amount } => {
                 out.push_u32_le(0x3fc18057)
                 let bits_flags: u32 = 0
                 if p_restore { bits_flags |= 1 }
@@ -892,13 +892,13 @@ impl Tl for InputStorePaymentPurpose {
                 let bits_flags = r.u32()?
                 let v_restore = bits_flags & 1 != 0
                 let v_upgrade = bits_flags & 2 != 0
-                InputStorePaymentPurpose.InputStorePaymentPremiumSubscription { restore: v_restore, upgrade: v_upgrade }
+                InputStorePaymentPurpose.PremiumSubscription { restore: v_restore, upgrade: v_upgrade }
             },
             0x616f7fe8 => {
                 let v_user_id = Tl.take<InputUser>(mut r)?
                 let v_currency = Tl.take<str>(mut r)?
                 let v_amount = Tl.take<i64>(mut r)?
-                InputStorePaymentPurpose.InputStorePaymentGiftPremium { user_id: v_user_id, currency: v_currency, amount: v_amount }
+                InputStorePaymentPurpose.GiftPremium { user_id: v_user_id, currency: v_currency, amount: v_amount }
             },
             0xfb790393 => {
                 let bits_flags = r.u32()?
@@ -907,25 +907,25 @@ impl Tl for InputStorePaymentPurpose {
                 let v_currency = Tl.take<str>(mut r)?
                 let v_amount = Tl.take<i64>(mut r)?
                 let v_message: Option<TextWithEntities> = if bits_flags & 2 != 0 { .Some(Tl.take<TextWithEntities>(mut r)?) } else { .None }
-                InputStorePaymentPurpose.InputStorePaymentPremiumGiftCode { users: v_users, boost_peer: v_boost_peer, currency: v_currency, amount: v_amount, message: v_message }
+                InputStorePaymentPurpose.PremiumGiftCode { users: v_users, boost_peer: v_boost_peer, currency: v_currency, amount: v_amount, message: v_message }
             },
-            0x160544ca => InputStorePaymentPurpose.InputStorePaymentPremiumGiveaway(Tl.take<InputStorePaymentPremiumGiveawayData>(mut r)?),
+            0x160544ca => InputStorePaymentPurpose.PremiumGiveaway(Tl.take<InputStorePaymentPremiumGiveawayData>(mut r)?),
             0xf9a2a6cb => {
                 let bits_flags = r.u32()?
                 let v_stars = Tl.take<i64>(mut r)?
                 let v_currency = Tl.take<str>(mut r)?
                 let v_amount = Tl.take<i64>(mut r)?
                 let v_spend_purpose_peer: Option<InputPeer> = if bits_flags & 1 != 0 { .Some(Tl.take<InputPeer>(mut r)?) } else { .None }
-                InputStorePaymentPurpose.InputStorePaymentStarsTopup { stars: v_stars, currency: v_currency, amount: v_amount, spend_purpose_peer: v_spend_purpose_peer }
+                InputStorePaymentPurpose.StarsTopup { stars: v_stars, currency: v_currency, amount: v_amount, spend_purpose_peer: v_spend_purpose_peer }
             },
             0x1d741ef7 => {
                 let v_user_id = Tl.take<InputUser>(mut r)?
                 let v_stars = Tl.take<i64>(mut r)?
                 let v_currency = Tl.take<str>(mut r)?
                 let v_amount = Tl.take<i64>(mut r)?
-                InputStorePaymentPurpose.InputStorePaymentStarsGift { user_id: v_user_id, stars: v_stars, currency: v_currency, amount: v_amount }
+                InputStorePaymentPurpose.StarsGift { user_id: v_user_id, stars: v_stars, currency: v_currency, amount: v_amount }
             },
-            0x751f08fa => InputStorePaymentPurpose.InputStorePaymentStarsGiveaway(Tl.take<InputStorePaymentStarsGiveawayData>(mut r)?),
+            0x751f08fa => InputStorePaymentPurpose.StarsGiveaway(Tl.take<InputStorePaymentStarsGiveawayData>(mut r)?),
             0x3fc18057 => {
                 let bits_flags = r.u32()?
                 let v_restore = bits_flags & 1 != 0
@@ -934,7 +934,7 @@ impl Tl for InputStorePaymentPurpose {
                 let v_premium_days = Tl.take<i32>(mut r)?
                 let v_currency = Tl.take<str>(mut r)?
                 let v_amount = Tl.take<i64>(mut r)?
-                InputStorePaymentPurpose.InputStorePaymentAuthCode { restore: v_restore, phone_number: v_phone_number, phone_code_hash: v_phone_code_hash, premium_days: v_premium_days, currency: v_currency, amount: v_amount }
+                InputStorePaymentPurpose.AuthCode { restore: v_restore, phone_number: v_phone_number, phone_code_hash: v_phone_code_hash, premium_days: v_premium_days, currency: v_currency, amount: v_amount }
             },
             id => fail TlError.Unknown { id, expected: "InputStorePaymentPurpose", at },
         }
@@ -3623,7 +3623,7 @@ impl Tl for PaymentsGiveawayInfo {
 /// TL type `PrepaidGiveaway`.
 pub enum PrepaidGiveaway {
     PrepaidGiveaway { id: i64, months: i32, quantity: i32, date: i32 },
-    PrepaidStarsGiveaway { id: i64, stars: i64, quantity: i32, boosts: i32, date: i32 },
+    Stars { id: i64, stars: i64, quantity: i32, boosts: i32, date: i32 },
 }
 
 impl Tl for PrepaidGiveaway {
@@ -3636,7 +3636,7 @@ impl Tl for PrepaidGiveaway {
                 Tl.put<i32>(p_quantity, mut out)
                 Tl.put<i32>(p_date, mut out)
             },
-            .PrepaidStarsGiveaway { id: p_id, stars: p_stars, quantity: p_quantity, boosts: p_boosts, date: p_date } => {
+            .Stars { id: p_id, stars: p_stars, quantity: p_quantity, boosts: p_boosts, date: p_date } => {
                 out.push_u32_le(0x9a9d77e0)
                 Tl.put<i64>(p_id, mut out)
                 Tl.put<i64>(p_stars, mut out)
@@ -3663,7 +3663,7 @@ impl Tl for PrepaidGiveaway {
                 let v_quantity = Tl.take<i32>(mut r)?
                 let v_boosts = Tl.take<i32>(mut r)?
                 let v_date = Tl.take<i32>(mut r)?
-                PrepaidGiveaway.PrepaidStarsGiveaway { id: v_id, stars: v_stars, quantity: v_quantity, boosts: v_boosts, date: v_date }
+                PrepaidGiveaway.Stars { id: v_id, stars: v_stars, quantity: v_quantity, boosts: v_boosts, date: v_date }
             },
             id => fail TlError.Unknown { id, expected: "PrepaidGiveaway", at },
         }
@@ -4146,7 +4146,7 @@ impl Tl for PeerColor {
 /// TL type `help.PeerColorSet`.
 pub enum HelpPeerColorSet {
     PeerColorSet { colors: Vec<i32> },
-    PeerColorProfileSet { palette_colors: Vec<i32>, bg_colors: Vec<i32>, story_colors: Vec<i32> },
+    Profile { palette_colors: Vec<i32>, bg_colors: Vec<i32>, story_colors: Vec<i32> },
 }
 
 impl Tl for HelpPeerColorSet {
@@ -4156,7 +4156,7 @@ impl Tl for HelpPeerColorSet {
                 out.push_u32_le(0x26219a58)
                 Tl.put<Vec<i32>>(p_colors, mut out)
             },
-            .PeerColorProfileSet { palette_colors: p_palette_colors, bg_colors: p_bg_colors, story_colors: p_story_colors } => {
+            .Profile { palette_colors: p_palette_colors, bg_colors: p_bg_colors, story_colors: p_story_colors } => {
                 out.push_u32_le(0x767d61eb)
                 Tl.put<Vec<i32>>(p_palette_colors, mut out)
                 Tl.put<Vec<i32>>(p_bg_colors, mut out)
@@ -4176,7 +4176,7 @@ impl Tl for HelpPeerColorSet {
                 let v_palette_colors = Tl.take<Vec<i32>>(mut r)?
                 let v_bg_colors = Tl.take<Vec<i32>>(mut r)?
                 let v_story_colors = Tl.take<Vec<i32>>(mut r)?
-                HelpPeerColorSet.PeerColorProfileSet { palette_colors: v_palette_colors, bg_colors: v_bg_colors, story_colors: v_story_colors }
+                HelpPeerColorSet.Profile { palette_colors: v_palette_colors, bg_colors: v_bg_colors, story_colors: v_story_colors }
             },
             id => fail TlError.Unknown { id, expected: "HelpPeerColorSet", at },
         }
