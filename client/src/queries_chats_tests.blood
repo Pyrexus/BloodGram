@@ -1,0 +1,395 @@
+/// Schema-level query and answer tests for chats, folders, and forum topics.
+namespace bloodgram.client
+
+test "queries: chat creation, deletion, and basic settings" {
+    let ch: Who = .Id(channel_id(7))
+    let grp: Who = .Id(group_id(4))
+    let u5: Who = .Id(5)
+    let p_in: bloodgram.tl.InputPhoto = .InputPhoto { id: 11, access_hash: 22, file_reference: bloodgram.tl.Blob { data: [3] } }
+    let rights = bloodgram.tl.ChatBannedRights { send_messages: true, send_media: true, until_date: 99 }
+
+    provide { std.sys.Host, std.tasks.PoolTasks, Progress.Quiet, Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<bloodgram.tl.Chat> = try Client.create_group("my group", [u5.clone()])
+        assert only_asked(bloodgram.tl.MessagesCreateChat { users: [.InputUser { user_id: 5, access_hash: 50 }], title: "my group" })
+
+        let _: Option<bloodgram.tl.Chat> = try Client.create_supergroup("sg1")
+        assert only_asked(bloodgram.tl.ChannelsCreateChannel { megagroup: true, forum: false, title: "sg1", about: "" })
+
+        let _: Option<bloodgram.tl.Chat> = try Client.create_supergroup("sg2", "desc", true)
+        assert only_asked(bloodgram.tl.ChannelsCreateChannel { megagroup: true, forum: true, title: "sg2", about: "desc" })
+
+        let _: Option<bloodgram.tl.Chat> = try Client.create_channel("ch1")
+        assert only_asked(bloodgram.tl.ChannelsCreateChannel { broadcast: true, title: "ch1", about: "" })
+
+        let _: Option<bloodgram.tl.Chat> = try Client.create_channel("ch2", "news")
+        assert only_asked(bloodgram.tl.ChannelsCreateChannel { broadcast: true, title: "ch2", about: "news" })
+
+        let _: Option<()> = try Client.delete_channel(ch)
+        assert only_asked(bloodgram.tl.ChannelsDeleteChannel { channel: test_place() })
+
+        let _: Option<()> = try Client.delete_supergroup(ch)
+        assert only_asked(bloodgram.tl.ChannelsDeleteChannel { channel: test_place() })
+
+        let _: Option<()> = try Client.leave_chat(grp)
+        assert only_asked(bloodgram.tl.MessagesDeleteChatUser { revoke_history: false, chat_id: 4, user_id: .Me })
+
+        let _: Option<()> = try Client.set_chat_photo(grp, .Photo(p_in.clone()))
+        assert only_asked(bloodgram.tl.MessagesEditChatPhoto { chat_id: 4, photo: .InputChatPhoto { id: p_in.clone() } })
+
+        let _: Option<()> = try Client.set_chat_photo(ch, .Photo(p_in.clone()))
+        assert only_asked(bloodgram.tl.ChannelsEditPhoto { channel: test_place(), photo: .InputChatPhoto { id: p_in.clone() } })
+
+        let _: Option<()> = try Client.delete_chat_photo(grp)
+        assert only_asked(bloodgram.tl.MessagesEditChatPhoto { chat_id: 4, photo: .Empty })
+
+        let _: Option<()> = try Client.delete_chat_photo(ch)
+        assert only_asked(bloodgram.tl.ChannelsEditPhoto { channel: test_place(), photo: .Empty })
+
+        let _: Option<()> = try Client.set_chat_permissions(ch, rights.clone())
+        assert only_asked(bloodgram.tl.MessagesEditChatDefaultBannedRights { peer: channel(), banned_rights: rights })
+    }
+}
+
+test "queries: chat toggles, pinning, folders, and notifications" {
+    let ch: Who = .Id(channel_id(7))
+    let grp: Who = .Id(group_id(4))
+    let u5: Who = .Id(5)
+    let notify = bloodgram.tl.InputPeerNotifySettings { show_previews: .Some(true), silent: .Some(false), mute_until: .Some(1234) }
+
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<()> = try Client.set_chat_ttl(ch, 86400)
+        assert only_asked(bloodgram.tl.MessagesSetHistoryTTL { peer: channel(), period: 86400 })
+
+        let _: Option<()> = try Client.set_chat_protected_content(ch, true)
+        assert only_asked(bloodgram.tl.MessagesToggleNoForwards { peer: channel(), enabled: true })
+
+        let _: Option<()> = try Client.set_chat_discussion_group(ch, .Some(ch.clone()))
+        assert only_asked(bloodgram.tl.ChannelsSetDiscussionGroup { broadcast: test_place(), group: test_place() })
+
+        let _: Option<()> = try Client.set_chat_discussion_group(ch, .None)
+        assert only_asked(bloodgram.tl.ChannelsSetDiscussionGroup { broadcast: test_place(), group: .Empty })
+
+        let _: Option<()> = try Client.toggle_forum_topics(ch, true)
+        assert only_asked(bloodgram.tl.ChannelsToggleForum { channel: test_place(), enabled: true, tabs: false, sidebar: false })
+
+        let _: Option<()> = try Client.toggle_forum_topics(ch, true, true, true)
+        assert only_asked(bloodgram.tl.ChannelsToggleForum { channel: test_place(), enabled: true, tabs: true, sidebar: true })
+
+        let _: Option<()> = try Client.toggle_join_to_send(ch, true)
+        assert only_asked(bloodgram.tl.ChannelsToggleJoinToSend { channel: test_place(), enabled: true })
+
+        let _: Option<()> = try Client.archive_chats([u5.clone(), ch.clone()])
+        assert only_asked(bloodgram.tl.FoldersEditPeerFolders { folder_peers: [
+            bloodgram.tl.InputFolderPeer { peer: ada(), folder_id: 1 },
+            bloodgram.tl.InputFolderPeer { peer: channel(), folder_id: 1 },
+        ] })
+
+        let _: Option<()> = try Client.unarchive_chats([grp.clone()])
+        assert only_asked(bloodgram.tl.FoldersEditPeerFolders { folder_peers: [
+            bloodgram.tl.InputFolderPeer { peer: .Chat { chat_id: 4 }, folder_id: 0 },
+        ] })
+
+        let _: Option<()> = try Client.mark_chat_unread(u5)
+        assert only_asked(bloodgram.tl.MessagesMarkDialogUnread { unread: true, peer: .InputDialogPeer { peer: ada() } })
+
+        let _: Option<()> = try Client.mark_chat_unread(u5, false)
+        assert only_asked(bloodgram.tl.MessagesMarkDialogUnread { unread: false, peer: .InputDialogPeer { peer: ada() } })
+
+        let _: Option<()> = try Client.set_send_as_chat(ch, u5)
+        assert only_asked(bloodgram.tl.MessagesSaveDefaultSendAs { peer: channel(), send_as: ada() })
+
+        let _: Option<()> = try Client.update_chat_notifications(u5, notify.clone())
+        assert only_asked(bloodgram.tl.AccountUpdateNotifySettings { peer: .InputNotifyPeer { peer: ada() }, settings: notify })
+
+        let _: Option<()> = try Client.pin_chat_message(u5, 42)
+        assert only_asked(bloodgram.tl.MessagesUpdatePinnedMessage { silent: false, pm_oneside: false, peer: ada(), id: 42 })
+
+        let _: Option<()> = try Client.pin_chat_message(u5, 43, true, false)
+        assert only_asked(bloodgram.tl.MessagesUpdatePinnedMessage { silent: true, pm_oneside: true, peer: ada(), id: 43 })
+
+        let _: Option<()> = try Client.unpin_chat_message(ch, 44)
+        assert only_asked(bloodgram.tl.MessagesUpdatePinnedMessage { unpin: true, peer: channel(), id: 44 })
+    }
+}
+
+test "queries: chat colors, tags, tabs, reactions, and direct messages" {
+    let ch: Who = .Id(channel_id(7))
+    let u5: Who = .Id(5)
+
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<()> = try Client.set_chat_accent_color(ch, .Some(3), .Some(999))
+        assert only_asked(bloodgram.tl.ChannelsUpdateColor { for_profile: false, channel: test_place(), color: .Some(3), background_emoji_id: .Some(999) })
+
+        let _: Option<()> = try Client.set_chat_accent_color(ch, .None)
+        assert only_asked(bloodgram.tl.ChannelsUpdateColor { for_profile: false, channel: test_place(), color: .None, background_emoji_id: .None })
+
+        let _: Option<()> = try Client.set_chat_profile_accent_color(ch, .Some(4), .Some(888))
+        assert only_asked(bloodgram.tl.ChannelsUpdateColor { for_profile: true, channel: test_place(), color: .Some(4), background_emoji_id: .Some(888) })
+
+        let _: Option<()> = try Client.set_chat_direct_messages_group(ch, true)
+        assert only_asked(bloodgram.tl.ChannelsUpdatePaidMessagesPrice { broadcast_messages_allowed: true, channel: test_place(), send_paid_messages_stars: 0 })
+
+        let _: Option<()> = try Client.set_chat_direct_messages_group(ch, true, 50)
+        assert only_asked(bloodgram.tl.ChannelsUpdatePaidMessagesPrice { broadcast_messages_allowed: true, channel: test_place(), send_paid_messages_stars: 50 })
+
+        let _: Option<()> = try Client.set_chat_member_tag(ch, u5, "mod")
+        assert only_asked(bloodgram.tl.MessagesEditChatParticipantRank { peer: channel(), participant: ada(), rank: "mod" })
+
+        let _: Option<()> = try Client.set_main_profile_tab(.Posts)
+        assert only_asked(bloodgram.tl.AccountSetMainProfileTab { tab: .Posts })
+
+        let _: Option<()> = try Client.set_main_profile_tab(.Gifts, .Some(ch.clone()))
+        assert only_asked(bloodgram.tl.ChannelsSetMainProfileTab { channel: test_place(), tab: .Gifts })
+
+        let _: Option<()> = try Client.process_chat_has_protected_content_disable_request(u5, 19, true)
+        assert only_asked(bloodgram.tl.MessagesToggleNoForwards { peer: ada(), enabled: false, request_msg_id: .Some(19) })
+
+        let _: Option<()> = try Client.process_chat_has_protected_content_disable_request(u5, 20, false)
+        assert only_asked(bloodgram.tl.MessagesToggleNoForwards { peer: ada(), enabled: true, request_msg_id: .Some(20) })
+
+        let _: Option<()> = try Client.delete_message_reaction(ch, 55, u5)
+        assert only_asked(bloodgram.tl.MessagesDeleteParticipantReaction { peer: channel(), msg_id: 55, participant: ada() })
+
+        let _: Option<()> = try Client.delete_all_message_reactions(ch, u5)
+        assert only_asked(bloodgram.tl.MessagesDeleteParticipantReactions { peer: channel(), participant: ada() })
+
+        let _: Option<()> = try Client.set_upgraded_gift_colors(777)
+        assert only_asked(bloodgram.tl.AccountUpdateColor { color: .Some(.InputPeerColorCollectible { collectible_id: 777 }) })
+    }
+}
+
+test "queries: forum topics" {
+    let ch: Who = .Id(channel_id(7))
+
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<i32> = try Client.create_forum_topic(ch, "General 2", .Some(0x6FB9F0), .Some(12345))
+        let sent = Asked.queries()
+        Asked.forget()
+        assert sent.len() == 1
+        let decoded = bloodgram.tl.decode<bloodgram.tl.MessagesCreateForumTopic>(sent[0].clone())?
+        decoded.random_id = 0
+        assert bloodgram.tl.encode(decoded) == bloodgram.tl.encode(bloodgram.tl.MessagesCreateForumTopic { peer: channel(), title: "General 2", icon_color: .Some(0x6FB9F0), icon_emoji_id: .Some(12345), random_id: 0 })
+
+        let _: Option<()> = try Client.edit_forum_topic(ch, 10, .Some("Renamed"), .Some(0))
+        assert only_asked(bloodgram.tl.MessagesEditForumTopic { peer: channel(), topic_id: 10, title: .Some("Renamed"), icon_emoji_id: .Some(0) })
+
+        let _: Option<()> = try Client.close_forum_topic(ch, 11)
+        assert only_asked(bloodgram.tl.MessagesEditForumTopic { peer: channel(), topic_id: 11, closed: .Some(true) })
+
+        let _: Option<()> = try Client.reopen_forum_topic(ch, 11)
+        assert only_asked(bloodgram.tl.MessagesEditForumTopic { peer: channel(), topic_id: 11, closed: .Some(false) })
+
+        let _: Option<()> = try Client.hide_general_forum_topic(ch)
+        assert only_asked(bloodgram.tl.MessagesEditForumTopic { peer: channel(), topic_id: 1, hidden: .Some(true) })
+
+        let _: Option<()> = try Client.unhide_general_forum_topic(ch)
+        assert only_asked(bloodgram.tl.MessagesEditForumTopic { peer: channel(), topic_id: 1, hidden: .Some(false) })
+
+        let _: Option<()> = try Client.pin_forum_topic(ch, 12)
+        assert only_asked(bloodgram.tl.MessagesUpdatePinnedForumTopic { peer: channel(), topic_id: 12, pinned: true })
+
+        let _: Option<()> = try Client.unpin_forum_topic(ch, 12)
+        assert only_asked(bloodgram.tl.MessagesUpdatePinnedForumTopic { peer: channel(), topic_id: 12, pinned: false })
+
+        let _: Option<Vec<bloodgram.tl.ForumTopic>> = try Client.get_forum_topics(ch)
+        assert only_asked(bloodgram.tl.MessagesGetForumTopics { peer: channel(), q: .None, offset_date: 0, offset_id: 0, offset_topic: 0, limit: 100 })
+
+        let _: Option<Vec<bloodgram.tl.ForumTopic>> = try Client.get_forum_topics(ch, .Some("bug"), 25)
+        assert only_asked(bloodgram.tl.MessagesGetForumTopics { peer: channel(), q: .Some("bug"), offset_date: 0, offset_id: 0, offset_topic: 0, limit: 25 })
+
+        let _: Option<Vec<bloodgram.tl.ForumTopic>> = try Client.get_forum_topics_by_id(ch, [1, 10])
+        assert only_asked(bloodgram.tl.MessagesGetForumTopicsByID { peer: channel(), topics: [1, 10] })
+    }
+}
+
+test "queries: chat folders and folder invite links" {
+    let ch: Who = .Id(channel_id(7))
+    let u5: Who = .Id(5)
+    let f = bloodgram.tl.DialogFilter.DialogFilter(bloodgram.tl.DialogFilterData {
+        id: 3,
+        title: bloodgram.tl.TextWithEntities { text: "Work", entities: [] },
+        pinned_peers: [],
+        include_peers: [channel()],
+        exclude_peers: [],
+    })
+
+    provide { Client.Local(1, false, friends()), Recorder([]) } {
+        let _: Option<Vec<bloodgram.tl.DialogFilter>> = try Client.get_folders()
+        assert only_asked(bloodgram.tl.MessagesGetDialogFilters {})
+
+        let _: Option<()> = try Client.edit_folder(f.clone())
+        assert only_asked(bloodgram.tl.MessagesUpdateDialogFilter { id: 3, filter: .Some(f) })
+
+        let _: Option<()> = try Client.delete_folder(3)
+        assert only_asked(bloodgram.tl.MessagesUpdateDialogFilter { id: 3, filter: .None })
+
+        let _: Option<()> = try Client.reorder_folders([4, 2, 3])
+        assert only_asked(bloodgram.tl.MessagesUpdateDialogFiltersOrder { order: [4, 2, 3] })
+
+        let _: Option<()> = try Client.toggle_folder_tags(true)
+        assert only_asked(bloodgram.tl.MessagesToggleDialogFilterTags { enabled: true })
+
+        let _: Option<bloodgram.tl.ExportedChatlistInvite> = try Client.create_folder_invite_link(3, "Team", [ch.clone()])
+        assert only_asked(bloodgram.tl.ChatlistsExportChatlistInvite { chatlist: bloodgram.tl.InputChatlist { filter_id: 3 }, title: "Team", peers: [channel()] })
+
+        let _: Option<Vec<bloodgram.tl.ExportedChatlistInvite>> = try Client.get_folder_invite_links(3)
+        assert only_asked(bloodgram.tl.ChatlistsGetExportedInvites { chatlist: bloodgram.tl.InputChatlist { filter_id: 3 } })
+
+        let _: Option<bloodgram.tl.ExportedChatlistInvite> = try Client.edit_folder_invite_link(3, "https://t.me/addlist/SlugA")
+        assert only_asked(bloodgram.tl.ChatlistsEditExportedInvite { chatlist: bloodgram.tl.InputChatlist { filter_id: 3 }, slug: "SlugA", title: .None, peers: .None })
+
+        let _: Option<bloodgram.tl.ExportedChatlistInvite> = try Client.edit_folder_invite_link(3, "tg://addlist?slug=SlugB", .Some("New"), [u5.clone()])
+        assert only_asked(bloodgram.tl.ChatlistsEditExportedInvite { chatlist: bloodgram.tl.InputChatlist { filter_id: 3 }, slug: "SlugB", title: .Some("New"), peers: .Some([ada()]) })
+
+        let _: Option<bloodgram.tl.ChatlistsChatlistInvite> = try Client.check_chat_folder_invite_link("https://t.me/addlist/SlugC")
+        assert only_asked(bloodgram.tl.ChatlistsCheckChatlistInvite { slug: "SlugC" })
+
+        let _: Option<()> = try Client.join_folder("https://t.me/addlist/SlugD", [ch.clone()])
+        assert only_asked(bloodgram.tl.ChatlistsJoinChatlistInvite { slug: "SlugD", peers: [channel()] })
+
+        let _: Option<()> = try Client.leave_folder(3)
+        assert only_asked(bloodgram.tl.ChatlistsLeaveChatlist { chatlist: bloodgram.tl.InputChatlist { filter_id: 3 }, peers: [] })
+
+        let _: Option<()> = try Client.leave_folder(3, [ch.clone()])
+        assert only_asked(bloodgram.tl.ChatlistsLeaveChatlist { chatlist: bloodgram.tl.InputChatlist { filter_id: 3 }, peers: [channel()] })
+    }
+}
+
+test "answers: get_chat, get_dialogs, get_dialogs_count, and unpin_all loops" {
+    let ch: Who = .Id(channel_id(7))
+    let grp: Who = .Id(group_id(4))
+    let learned_user: bloodgram.tl.User = .User(bloodgram.tl.UserData { id: 88, access_hash: .Some(880) })
+    let learned_chat: bloodgram.tl.Chat = .Channel(bloodgram.tl.ChannelData { id: 99, access_hash: .Some(990), title: "c99", photo: .Empty, date: 1 })
+    let full_grp = bloodgram.tl.MessagesChatFull {
+        full_chat: .ChatFull(bloodgram.tl.ChatFullData { id: 4, about: "g", participants: .Forbidden { chat_id: 4 }, notify_settings: bloodgram.tl.PeerNotifySettings {} }),
+        chats: [learned_chat.clone()],
+        users: [learned_user.clone()],
+    }
+    let full_ch = bloodgram.tl.MessagesChatFull {
+        full_chat: .ChannelFull(bloodgram.tl.ChannelFullData { id: 7, about: "c", read_inbox_max_id: 0, read_outbox_max_id: 0, unread_count: 0, chat_photo: .Empty { id: 0 }, notify_settings: bloodgram.tl.PeerNotifySettings {}, bot_info: [], pts: 1 }),
+        chats: [],
+        users: [],
+    }
+    let dlg = bloodgram.tl.Dialog.Dialog(bloodgram.tl.DialogData {
+        peer: .User { user_id: 88 },
+        top_message: 77,
+        read_inbox_max_id: 0,
+        read_outbox_max_id: 0,
+        unread_count: 0,
+        unread_mentions_count: 0,
+        unread_reactions_count: 0,
+        unread_poll_votes_count: 0,
+        notify_settings: bloodgram.tl.PeerNotifySettings {},
+    })
+    let msg = bloodgram.tl.Message.Message(bloodgram.tl.MessageData { id: 77, peer_id: .User { user_id: 88 }, date: 500, message: "hi" })
+    let dlg_slice = bloodgram.tl.MessagesDialogs.Slice { count: 42, dialogs: [dlg], messages: [msg], chats: [], users: [learned_user.clone()] }
+    let dlg_cnt = bloodgram.tl.MessagesDialogs.Slice { count: 17, dialogs: [], messages: [], chats: [], users: [] }
+
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(full_grp),
+        bloodgram.tl.encode(full_ch),
+        bloodgram.tl.encode(dlg_slice),
+        bloodgram.tl.encode(dlg_cnt),
+        history_part(5),
+        history_part(0),
+        history_part(0),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        let _ = Client.get_chat(grp)?
+        assert only_asked(bloodgram.tl.MessagesGetFullChat { chat_id: 4 })
+        assert Client.known(88) is .Some(_)
+        assert Client.known(channel_id(99)) is .Some(_)
+
+        let _ = Client.get_chat(ch)?
+        assert only_asked(bloodgram.tl.ChannelsGetFullChannel { channel: test_place() })
+
+        // get_chat rejects a user peer with PeerError.NotAGroup (doc comment claims "chat or user").
+        let user_rejected = try { let _ = Client.get_chat(.Id(5))?; false } catch { PeerError.NotAGroup => true, _ => false }
+        assert user_rejected
+
+        let page = Client.get_dialogs(.None, 20, .Some(1))?
+        assert only_asked(bloodgram.tl.MessagesGetDialogs { folder_id: .Some(1), offset_date: 0, offset_id: 0, offset_peer: .Empty, limit: 20, hash: 0 })
+        assert page.count == 42
+        assert page.next is .Some(DialogPlace { date: 500, id: 77, .. })
+
+        assert Client.get_dialogs_count(.Some(1))? == 17
+        assert only_asked(bloodgram.tl.MessagesGetDialogs { folder_id: .Some(1), offset_date: 0, offset_id: 0, offset_peer: .Empty, limit: 1, hash: 0 })
+
+        Client.unpin_all_chat_messages(ch)?
+        let unpin_qs = Asked.queries()
+        Asked.forget()
+        let want_unpin = bloodgram.tl.encode(bloodgram.tl.MessagesUnpinAllMessages { peer: channel(), top_msg_id: .None })
+        assert unpin_qs == [want_unpin.clone(), want_unpin]
+
+        Client.unpin_all_forum_topic_messages(ch, 15)?
+        assert only_asked(bloodgram.tl.MessagesUnpinAllMessages { peer: channel(), top_msg_id: .Some(15) })
+    }
+}
+
+test "answers: chat lists, event log, direct messages, and backdrops learn peers" {
+    let ch: Who = .Id(channel_id(7))
+    let u5: Who = .Id(5)
+    let u_new: bloodgram.tl.User = .User(bloodgram.tl.UserData { id: 61, access_hash: .Some(610) })
+    let c_new: bloodgram.tl.Chat = .Channel(bloodgram.tl.ChannelData { id: 62, access_hash: .Some(620), title: "c62", photo: .Empty, date: 1 })
+    let c_disc: bloodgram.tl.Chat = .Channel(bloodgram.tl.ChannelData { id: 63, access_hash: .Some(630), title: "c63", photo: .Empty, date: 1 })
+    let c_pers: bloodgram.tl.Chat = .Channel(bloodgram.tl.ChannelData { id: 64, access_hash: .Some(640), title: "c64", photo: .Empty, date: 1 })
+    let c_sim: bloodgram.tl.Chat = .Channel(bloodgram.tl.ChannelData { id: 65, access_hash: .Some(650), title: "c65", photo: .Empty, date: 1 })
+
+    let filter = bloodgram.tl.ChannelAdminLogEventsFilter { join: true, delete: true }
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(bloodgram.tl.ChatOnlines { onlines: 12 }),
+        bloodgram.tl.encode(bloodgram.tl.ChannelsAdminLogResults { events: [], chats: [c_new.clone()], users: [u_new.clone()] }),
+        bloodgram.tl.encode(bloodgram.tl.ChannelsSendAsPeers { peers: [], chats: [], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesChats.Chats { chats: [c_sim.clone()] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesChats.Chats { chats: [] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesPeerSettings { settings: bloodgram.tl.PeerSettings {}, chats: [], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.ContactsTopPeers.TopPeers { categories: [], chats: [], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesChats.Chats { chats: [c_disc.clone()] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesChats.Chats { chats: [c_pers.clone()] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesSavedDialogs.SavedDialogs { dialogs: [], messages: [], chats: [], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesSavedDialogs.SavedDialogs { dialogs: [], messages: [], chats: [], users: [] }),
+        bloodgram.tl.encode(bloodgram.tl.ShareThemeBackdrops.ShareThemeBackdrops { hash: 1, backdrops: [] }),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        assert Client.get_chat_online_count(ch)? == 12
+        assert only_asked(bloodgram.tl.MessagesGetOnlines { peer: channel() })
+
+        let _ = Client.get_chat_event_log(ch, "ban", .Some(filter.clone()), 900, 30)?
+        assert only_asked(bloodgram.tl.ChannelsGetAdminLog { channel: test_place(), q: "ban", events_filter: .Some(filter), max_id: 900, min_id: 0, limit: 30 })
+        assert Client.known(61) is .Some(_)
+        assert Client.known(channel_id(62)) is .Some(_)
+
+        let _ = Client.get_send_as_chats(ch)?
+        assert only_asked(bloodgram.tl.ChannelsGetSendAs { peer: channel() })
+
+        assert Client.get_similar_channels(.Some(ch.clone()))?.len() == 1
+        assert only_asked(bloodgram.tl.ChannelsGetChannelRecommendations { channel: .Some(test_place()) })
+        assert Client.known(channel_id(65)) is .Some(_)
+
+        let _ = Client.get_similar_channels()?
+        assert only_asked(bloodgram.tl.ChannelsGetChannelRecommendations { channel: .None })
+
+        let _ = Client.get_chat_settings(u5)?
+        assert only_asked(bloodgram.tl.MessagesGetPeerSettings { peer: ada() })
+
+        let _ = Client.get_top_chats(15)?
+        assert only_asked(bloodgram.tl.ContactsGetTopPeers { correspondents: true, groups: true, channels: true, offset: 0, limit: 15, hash: 0 })
+
+        assert Client.get_suitable_discussion_chats()?.len() == 1
+        assert only_asked(bloodgram.tl.ChannelsGetGroupsForDiscussion {})
+        assert Client.known(channel_id(63)) is .Some(_)
+
+        assert Client.get_personal_channels()?.len() == 1
+        assert only_asked(bloodgram.tl.ChannelsGetAdminedPublicChannels { for_personal: true })
+        assert Client.known(channel_id(64)) is .Some(_)
+
+        let _ = Client.get_direct_messages_topics(ch, 25)?
+        assert only_asked(bloodgram.tl.MessagesGetSavedDialogs { parent_peer: .Some(channel()), offset_date: 0, offset_id: 0, offset_peer: .Empty, limit: 25, hash: 0 })
+
+        let _ = Client.get_direct_messages_topics_by_id(ch, [u5.clone()])?
+        assert only_asked(bloodgram.tl.MessagesGetSavedDialogsByID { parent_peer: .Some(channel()), ids: [ada()] })
+
+        assert Client.get_chat_share_theme_backdrops()?.len() == 0
+        assert only_asked(bloodgram.tl.MessagesGetShareThemeBackdrops { hash: 0 })
+    }
+}
