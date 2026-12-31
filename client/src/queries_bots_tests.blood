@@ -1,0 +1,393 @@
+/// Query and answer tests for bots, managed bots, ephemeral messages, widgets, and Mini Apps.
+namespace bloodgram.client
+
+priv fn sample_inline_res() -> bloodgram.tl.InputBotInlineResult {
+    .Game {
+        id: "r1",
+        short_name: "chess",
+        send_message: .Game {},
+    }
+}
+
+priv fn sample_invoice() -> bloodgram.tl.InputMediaInvoiceData {
+    bloodgram.tl.InputMediaInvoiceData {
+        title: "Book",
+        description: "Good book",
+        invoice: bloodgram.tl.Invoice {
+            currency: "XTR",
+            prices: [bloodgram.tl.LabeledPrice { label: "Item", amount: 100 }],
+        },
+        payload: bloodgram.tl.Blob { data: [1, 2] },
+        provider_data: bloodgram.tl.DataJSON { data: "{}" },
+    }
+}
+
+test "queries: answer_callback, answer_inline, answer_pre_checkout, answer_shipping, answer_web_app, request_callback, inline results" {
+    let u5 = Who.Id(5)
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let res = sample_inline_res()
+    let ship = bloodgram.tl.ShippingOption { id: "s1", title: "Fast", prices: [bloodgram.tl.LabeledPrice { label: "Post", amount: 50 }] }
+    let cb_ans = bloodgram.tl.encode(bloodgram.tl.MessagesBotCallbackAnswer { alert: true, message: .Some("ok"), cache_time: 10 })
+    let u77 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 77, access_hash: .Some(770) })
+    let inline_ans = bloodgram.tl.encode(bloodgram.tl.MessagesBotResults { query_id: 901, results: [], cache_time: 60, users: [u77] })
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.WebViewMessageSent {}),
+        cb_ans,
+        inline_ans,
+        nothing(),
+        nothing(),
+    ]
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.answer_callback_query(101, .Some("hi"), true, .Some("https://example.com"), 30)?
+        assert only_asked(bloodgram.tl.MessagesSetBotCallbackAnswer {
+            alert: true, query_id: 101, message: .Some("hi"), url: .Some("https://example.com"), cache_time: 30,
+        })
+
+        Client.answer_inline_query(102, [res.clone()], 120, true, true, .Some("n2"))?
+        assert only_asked(bloodgram.tl.MessagesSetInlineBotResults {
+            gallery: true, private: true, query_id: 102, results: [res.clone()], cache_time: 120, next_offset: .Some("n2"),
+        })
+
+        Client.answer_pre_checkout_query(103, .None)?
+        assert only_asked(bloodgram.tl.MessagesSetBotPrecheckoutResults { success: true, query_id: 103 })
+
+        Client.answer_pre_checkout_query(104, .Some("out of stock"))?
+        assert only_asked(bloodgram.tl.MessagesSetBotPrecheckoutResults { success: false, query_id: 104, error: .Some("out of stock") })
+
+        Client.answer_shipping_query(105, [ship.clone()], .None)?
+        assert only_asked(bloodgram.tl.MessagesSetBotShippingResults { query_id: 105, shipping_options: .Some([ship.clone()]) })
+
+        Client.answer_shipping_query(106, [ship], .Some("no delivery"))?
+        assert only_asked(bloodgram.tl.MessagesSetBotShippingResults { query_id: 106, error: .Some("no delivery") })
+
+        Client.answer_web_app_query("wq1", res.clone())?
+        assert only_asked(bloodgram.tl.MessagesSendWebViewResultMessage { bot_query_id: "wq1", result: res })
+
+        let cb = Client.request_callback_answer(u5.clone(), 42, [7, 8])?
+        assert(cb.alert && cb.message == .Some("ok"))
+        assert only_asked(bloodgram.tl.MessagesGetBotCallbackAnswer { peer: ada(), msg_id: 42, data: .Some(bloodgram.tl.Blob { data: [7, 8] }) })
+
+        let ir = Client.get_inline_bot_results(u5.clone(), "cats", Who.Id(channel_id(7)), "off1")?
+        assert(ir.query_id == 901 && Client.known(77) is .Some(_))
+        assert only_asked(bloodgram.tl.MessagesGetInlineBotResults { bot: iu5.clone(), peer: channel(), query: "cats", offset: "off1" })
+
+        let _ = Client.send_inline_bot_result(u5.clone(), 901, "r1", Send { silent: true, reply_to: .Some(3), at: .Some(8000), send_as: .Some(Who.Id(channel_id(7))), pay_stars: .Some(25) })?
+        let got_sir = Asked.queries()
+        Asked.forget()
+        assert(got_sir.len() == 1)
+        let q_sir = bloodgram.tl.decode<bloodgram.tl.MessagesSendInlineBotResult>(got_sir[0].clone())?
+        q_sir.random_id = 0
+        assert(bloodgram.tl.encode(q_sir) == bloodgram.tl.encode(bloodgram.tl.MessagesSendInlineBotResult {
+            silent: true, peer: ada(), reply_to: .Some(.Message(bloodgram.tl.InputReplyToMessageData { reply_to_msg_id: 3 })),
+            random_id: 0, query_id: 901, id: "r1", schedule_date: .Some(8000), send_as: .Some(channel()), allow_paid_stars: .Some(25),
+        }))
+
+        let _ = Client.start_bot(u5.clone(), "ref42")?
+        let got_sb = Asked.queries()
+        Asked.forget()
+        assert(got_sb.len() == 1)
+        let q_sb = bloodgram.tl.decode<bloodgram.tl.MessagesStartBot>(got_sb[0].clone())?
+        q_sb.random_id = 0
+        assert(bloodgram.tl.encode(q_sb) == bloodgram.tl.encode(bloodgram.tl.MessagesStartBot {
+            bot: iu5, peer: ada(), random_id: 0, start_param: "ref42",
+        }))
+    }
+}
+
+test "queries: bot commands, bot info, menu button, games, refund, invoices" {
+    let u5 = Who.Id(5)
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let cmds: Vec<bloodgram.tl.BotCommand> = [bloodgram.tl.BotCommand { command: "start", description: "Go" }]
+    let info = bloodgram.tl.encode(bloodgram.tl.BotsBotInfo { name: "Helper", about: "Short", description: "Long" })
+    let btn = bloodgram.tl.BotMenuButton.BotMenuButton { text: "Open", url: "https://example.com" }
+    let u78 = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 78, access_hash: .Some(780) })
+    let scores = bloodgram.tl.encode(bloodgram.tl.MessagesHighScores {
+        scores: [bloodgram.tl.HighScore { pos: 1, user_id: 5, score: 99 }],
+        users: [u78],
+    })
+    let inv = sample_invoice()
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(cmds.clone()),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        info.clone(),
+        info.clone(),
+        info.clone(),
+        info,
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(btn.clone()),
+        nothing(),
+        scores,
+        nothing(),
+        nothing(),
+        nothing(),
+        bloodgram.tl.encode(bloodgram.tl.PaymentsExportedInvoice { url: "https://t.me/inv1" }),
+    ]
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.set_bot_commands(cmds.clone(), .Users, "en")?
+        assert only_asked(bloodgram.tl.BotsSetBotCommands { r#scope: .Users, lang_code: "en", commands: cmds.clone() })
+
+        let got_cmds = Client.get_bot_commands(.Chats, "de")?
+        assert(got_cmds.len() == 1)
+        assert only_asked(bloodgram.tl.BotsGetBotCommands { r#scope: .Chats, lang_code: "de" })
+
+        Client.delete_bot_commands(.ChatAdmins, "fr")?
+        assert only_asked(bloodgram.tl.BotsResetBotCommands { r#scope: .ChatAdmins, lang_code: "fr" })
+
+        Client.set_bot_name("Helper", "en", .Some(u5.clone()))?
+        assert only_asked(bloodgram.tl.BotsSetBotInfo { bot: .Some(iu5.clone()), lang_code: "en", name: .Some("Helper") })
+
+        Client.set_bot_info_short_description("Short", "en", .None)?
+        assert only_asked(bloodgram.tl.BotsSetBotInfo { lang_code: "en", about: .Some("Short") })
+
+        Client.set_bot_info_description("Long", "es", .Some(u5.clone()))?
+        assert only_asked(bloodgram.tl.BotsSetBotInfo { bot: .Some(iu5.clone()), lang_code: "es", description: .Some("Long") })
+
+        let bi = Client.get_bot_info("en", .Some(u5.clone()))?
+        assert(bi.name == "Helper")
+        assert only_asked(bloodgram.tl.BotsGetBotInfo { bot: .Some(iu5.clone()), lang_code: "en" })
+
+        assert(Client.get_bot_name("en", .None)? == "Helper")
+        assert only_asked(bloodgram.tl.BotsGetBotInfo { lang_code: "en" })
+
+        assert(Client.get_bot_info_short_description("en", .None)? == "Short")
+        assert only_asked(bloodgram.tl.BotsGetBotInfo { lang_code: "en" })
+
+        assert(Client.get_bot_info_description("en", .None)? == "Long")
+        assert only_asked(bloodgram.tl.BotsGetBotInfo { lang_code: "en" })
+
+        Client.set_chat_menu_button(btn.clone(), .Some(u5.clone()))?
+        assert only_asked(bloodgram.tl.BotsSetBotMenuButton { user_id: iu5.clone(), button: btn.clone() })
+
+        let mb = Client.get_chat_menu_button(.None)?
+        assert(mb is .BotMenuButton { .. })
+        assert only_asked(bloodgram.tl.BotsGetBotMenuButton { user_id: .Empty })
+
+        Client.set_game_score(u5.clone(), 50, u5.clone(), 99, true, false)?
+        assert only_asked(bloodgram.tl.MessagesSetGameScore { edit_message: false, force: true, peer: ada(), id: 50, user_id: iu5.clone(), score: 99 })
+
+        let hs = Client.get_game_high_scores(u5.clone(), 50, u5.clone())?
+        assert(hs.len() == 1 && hs[0].score == 99 && Client.known(78) is .Some(_))
+        assert only_asked(bloodgram.tl.MessagesGetGameHighScores { peer: ada(), id: 50, user_id: iu5.clone() })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_game(u5.clone(), "chess", u5.clone())
+        let got_sg = Asked.queries()
+        Asked.forget()
+        let q_sg = bloodgram.tl.decode<bloodgram.tl.MessagesSendMedia>(got_sg[0].clone())?
+        q_sg.random_id = 0
+        assert(bloodgram.tl.encode(q_sg) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .Game { id: .ShortName { bot_id: iu5.clone(), short_name: "chess" } }, message: "", random_id: 0,
+        }))
+
+        Client.refund_star_payment(u5.clone(), "chg_1")?
+        assert only_asked(bloodgram.tl.PaymentsRefundStarsCharge { user_id: iu5, charge_id: "chg_1" })
+
+        let _: Option<bloodgram.tl.Message> = try Client.send_invoice(u5.clone(), inv.clone())
+        let got_si = Asked.queries()
+        Asked.forget()
+        let q_si = bloodgram.tl.decode<bloodgram.tl.MessagesSendMedia>(got_si[0].clone())?
+        q_si.random_id = 0
+        assert(bloodgram.tl.encode(q_si) == bloodgram.tl.encode(bloodgram.tl.MessagesSendMedia {
+            peer: ada(), media: .Invoice(inv.clone()), message: "", random_id: 0,
+        }))
+
+        let link = Client.create_invoice_link(inv.clone())?
+        assert(link == "https://t.me/inv1")
+        assert only_asked(bloodgram.tl.PaymentsExportInvoice { invoice_media: .Invoice(inv) })
+    }
+}
+
+test "queries: managed bots, default privileges, guest/join queries, star subscription" {
+    let u5 = Who.Id(5)
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let bot_user = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 81, access_hash: .Some(810) })
+    let rights = bloodgram.tl.ChatAdminRights { delete_messages: true, pin_messages: true }
+    let full_me = bloodgram.tl.encode(bloodgram.tl.UsersUserFull {
+        full_user: bloodgram.tl.UserFull {
+            id: 1, settings: bloodgram.tl.PeerSettings {}, notify_settings: bloodgram.tl.PeerNotifySettings {},
+            common_chats_count: 0,
+            bot_group_admin_rights: .Some(rights.clone()),
+            bot_broadcast_admin_rights: .Some(bloodgram.tl.ChatAdminRights { post_messages: true }),
+        },
+        chats: [], users: [],
+    })
+    let res = sample_inline_res()
+    let iid = bloodgram.tl.InputBotInlineMessageID.InputBotInlineMessageID { dc_id: 2, id: 55, access_hash: 66 }
+    let owned_vec: Vec<bloodgram.tl.User> = [bot_user.clone()]
+    let answers: Vec<Vec<u8>> = [
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bot_user.clone()),
+        bloodgram.tl.encode(owned_vec),
+        bloodgram.tl.encode(bloodgram.tl.BotsExportedBotToken { token: "tok1" }),
+        bloodgram.tl.encode(bloodgram.tl.BotsExportedBotToken { token: "tok2" }),
+        bloodgram.tl.encode(bloodgram.tl.BotsAccessSettings { restricted: true, add_users: .Some([bot_user.clone()]) }),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        full_me.clone(),
+        full_me,
+        bloodgram.tl.encode(iid.clone()),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+    ]
+    provide { Client.Local(1, false, friends()), Recorder(answers) } {
+        assert(Client.check_bot_username("@my_bot")?)
+        assert only_asked(bloodgram.tl.BotsCheckUsername { username: "my_bot" })
+
+        let cb = Client.create_bot("My Bot", "@my_bot", u5.clone())?
+        assert(cb is .User(d) && d.id == 81 && Client.known(81) is .Some(_))
+        assert only_asked(bloodgram.tl.BotsCreateBot { name: "My Bot", username: "my_bot", manager_id: iu5.clone() })
+
+        let owned = Client.get_owned_bots()?
+        assert(owned.len() == 1)
+        assert only_asked(bloodgram.tl.BotsGetAdminedBots {})
+
+        assert(Client.get_managed_bot_token(u5.clone())? == "tok1")
+        assert only_asked(bloodgram.tl.BotsExportBotToken { bot: iu5.clone(), revoke: false })
+
+        assert(Client.replace_managed_bot_token(u5.clone())? == "tok2")
+        assert only_asked(bloodgram.tl.BotsExportBotToken { bot: iu5.clone(), revoke: true })
+
+        let acc = Client.get_managed_bot_access_settings(u5.clone())?
+        assert(acc.restricted)
+        assert only_asked(bloodgram.tl.BotsGetAccessSettings { bot: iu5.clone() })
+
+        Client.set_managed_bot_access_settings(u5.clone(), true, [u5.clone()])?
+        assert only_asked(bloodgram.tl.BotsEditAccessSettings { restricted: true, bot: iu5.clone(), add_users: .Some([iu5.clone()]) })
+
+        Client.set_bot_default_privileges(rights.clone(), false)?
+        assert only_asked(bloodgram.tl.BotsSetBotGroupDefaultAdminRights { admin_rights: rights.clone() })
+
+        Client.set_bot_default_privileges(rights.clone(), true)?
+        assert only_asked(bloodgram.tl.BotsSetBotBroadcastDefaultAdminRights { admin_rights: rights })
+
+        let gr = Client.get_bot_default_privileges(false)?
+        assert(gr is .Some(r) && r.delete_messages)
+        assert only_asked(bloodgram.tl.UsersGetFullUser { id: .Me })
+
+        let cr = Client.get_bot_default_privileges(true)?
+        assert(cr is .Some(r) && r.post_messages)
+        assert only_asked(bloodgram.tl.UsersGetFullUser { id: .Me })
+
+        let _ = Client.answer_guest_query(301, res.clone())?
+        assert only_asked(bloodgram.tl.MessagesSetBotGuestChatResult { query_id: 301, result: res })
+
+        Client.answer_chat_join_request_query(302, .Approved)?
+        assert only_asked(bloodgram.tl.BotsSetJoinChatResults { query_id: 302, result: .Approved })
+
+        Client.send_chat_join_request_web_app(303, "https://example.com/app")?
+        assert only_asked(bloodgram.tl.BotsSetJoinChatResults { query_id: 303, result: .WebView { url: "https://example.com/app" } })
+
+        Client.edit_user_star_subscription(u5.clone(), "sub_1", true)?
+        assert only_asked(bloodgram.tl.PaymentsBotCancelStarsSubscription { restore: false, user_id: iu5, charge_id: "sub_1" })
+    }
+}
+
+test "queries: ephemeral messages, bot profile widgets, set_my_settings, Mini Apps" {
+    let u5 = Who.Id(5)
+    let ch = Who.Id(channel_id(7))
+    let iu5 = bloodgram.tl.InputUser.InputUser { user_id: 5, access_hash: 50 }
+    let kb = bloodgram.tl.ReplyMarkup.KeyboardForceReply { single_use: true }
+    let media = bloodgram.tl.InputMedia.Dice { emoticon: "🎲" }
+    let wvr = bloodgram.tl.encode(bloodgram.tl.WebViewResult { query_id: .Some(9), url: "https://app.example.com" })
+    let bot_user = bloodgram.tl.User.User(bloodgram.tl.UserData { id: 1, access_hash: .Some(10) })
+    let answers: Vec<Vec<u8>> = [
+        nothing(),
+        nothing(),
+        nothing(),
+        nothing(),
+        nothing(),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(true),
+        bloodgram.tl.encode(bloodgram.tl.MessagesWidgetPublicData.WidgetPublicData { hash: 5, data: "{}", period: 60 }),
+        bloodgram.tl.encode(bloodgram.tl.MessagesBotWidgetQueryAnswer { result: .Some("ok") }),
+        bloodgram.tl.encode(bot_user),
+        wvr.clone(),
+        wvr.clone(),
+        wvr.clone(),
+        wvr,
+    ]
+    provide { std.sys.Host, Client.Local(1, false, friends()), Recorder(answers) } {
+        Client.send_ephemeral_message(ch.clone(), u5.clone(), "<b>hi</b>", Send { markup: .Html, text_first: true, protect: true, keyboard: .Some(kb.clone()), reply_to: .Some(4) })?
+        let got_se = Asked.queries()
+        Asked.forget()
+        let q_se = bloodgram.tl.decode<bloodgram.tl.EphemeralSendMessage>(got_se[0].clone())?
+        q_se.random_id = 0
+        assert(bloodgram.tl.encode(q_se) == bloodgram.tl.encode(bloodgram.tl.EphemeralSendMessage {
+            invert_media: true, noforwards: true, peer: .Some(channel()), receiver_id: iu5.clone(),
+            message: "hi", entities: .Some([.Bold { offset: 0, length: 2 }]), reply_markup: .Some(kb.clone()),
+            random_id: 0, reply_to: .Some(.Message(bloodgram.tl.InputReplyToMessageData { reply_to_msg_id: 4 })),
+        }))
+
+        Client.edit_ephemeral_message_text(ch.clone(), u5.clone(), 12, "<i>ed</i>", Send { markup: .Html, text_first: true, keyboard: .Some(kb.clone()) })?
+        assert only_asked(bloodgram.tl.EphemeralEditMessage {
+            invert_media: true, peer: .Some(channel()), receiver_id: iu5.clone(), id: 12,
+            message: .Some("ed"), entities: .Some([.Italic { offset: 0, length: 2 }]), reply_markup: .Some(kb.clone()),
+        })
+
+        Client.edit_ephemeral_message_caption(ch.clone(), u5.clone(), 13, "cap", Send {})?
+        assert only_asked(bloodgram.tl.EphemeralEditMessage { peer: .Some(channel()), receiver_id: iu5.clone(), id: 13, message: .Some("cap") })
+
+        Client.edit_ephemeral_message_media(ch.clone(), u5.clone(), 14, media.clone())?
+        assert only_asked(bloodgram.tl.EphemeralEditMessage { peer: .Some(channel()), receiver_id: iu5.clone(), id: 14, media: .Some(media) })
+
+        Client.edit_ephemeral_message_reply_markup(ch.clone(), u5.clone(), 15, .Some(kb.clone()))?
+        assert only_asked(bloodgram.tl.EphemeralEditMessage { peer: .Some(channel()), receiver_id: iu5.clone(), id: 15, reply_markup: .Some(kb) })
+
+        Client.delete_ephemeral_message(ch.clone(), u5.clone(), 16)?
+        assert only_asked(bloodgram.tl.EphemeralDeleteMessage { peer: .Some(channel()), receiver_id: iu5.clone(), id: 16 })
+
+        Client.answer_widget_query(401, .Some("{\"v\":1}"))?
+        assert only_asked(bloodgram.tl.MessagesSetBotWidgetQueryAnswer { query_id: 401, result: .Some("{\"v\":1}") })
+
+        Client.edit_bot_profile_widget_data("{\"p\":1}", .Some(300))?
+        assert only_asked(bloodgram.tl.BotsEditProfileWidgetData { cache_time: .Some(300), public_data: "{\"p\":1}" })
+
+        Client.edit_bot_profile_widget_chat_data(u5.clone(), "{\"u\":2}")?
+        assert only_asked(bloodgram.tl.BotsEditProfileWidgetChatData { user_id: iu5.clone(), chat_data: "{\"u\":2}" })
+
+        let pub_d = Client.get_bot_profile_widget_public_data(u5.clone())?
+        assert(pub_d is .WidgetPublicData { hash: 5, .. })
+        assert only_asked(bloodgram.tl.BotsGetProfileWidgetPublicData { bot: iu5.clone(), hash: 0 })
+
+        let qa = Client.get_bot_profile_widget_query_answer(u5.clone(), .Data { with_wallet: true }, [4, 5])?
+        assert(qa.result == .Some("ok"))
+        assert only_asked(bloodgram.tl.BotsGetProfileWidgetQueryAnswer { bot: iu5.clone(), query_type: .Data { with_wallet: true }, data: bloodgram.tl.Blob { data: [4, 5] } })
+
+        let _ = Client.set_my_settings(bloodgram.tl.BotsSetBotSettings { inline_mode: .Some(true), inline_placeholder: .Some("search") })?
+        assert only_asked(bloodgram.tl.BotsSetBotSettings { inline_mode: .Some(true), inline_placeholder: .Some("search") })
+
+        let wo = WebAppOptions { start: .Some("s1"), platform: "ios", compact: true, fullscreen: true }
+        let _ = Client.open_web_app(ch.clone(), u5.clone(), .Some("https://a.test"), wo.clone())?
+        assert only_asked(bloodgram.tl.MessagesRequestWebView {
+            compact: true, fullscreen: true, peer: channel(), bot: iu5.clone(), url: .Some("https://a.test"), start_param: .Some("s1"), platform: "ios",
+        })
+
+        let _ = Client.get_main_web_app(ch.clone(), u5.clone(), wo.clone())?
+        assert only_asked(bloodgram.tl.MessagesRequestMainWebView {
+            compact: true, fullscreen: true, peer: channel(), bot: iu5.clone(), start_param: .Some("s1"), platform: "ios",
+        })
+
+        assert(Client.get_web_app_link_url(ch.clone(), u5.clone(), "mini", wo.clone())? == "https://app.example.com")
+        assert only_asked(bloodgram.tl.MessagesRequestAppWebView {
+            compact: true, fullscreen: true, peer: channel(), app: .ShortName { bot_id: iu5.clone(), short_name: "mini" }, start_param: .Some("s1"), platform: "ios",
+        })
+
+        assert(Client.get_web_app_url(u5.clone(), "https://b.test", wo)? == "https://app.example.com")
+        assert only_asked(bloodgram.tl.MessagesRequestSimpleWebView {
+            compact: true, fullscreen: true, bot: iu5, url: .Some("https://b.test"), start_param: .Some("s1"), platform: "ios",
+        })
+    }
+}
