@@ -1,0 +1,150 @@
+/// More on messages: finding, reading, translating and tidying up.
+namespace bloodgram.client
+
+/// Deletes a chat's messages up to `up_to`, or all. `for_all` also takes them from the other side.
+pub fn Client.delete_chat_history(chat: Who, up_to: i32 = 0, for_all: bool = false) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    match Client.input_peer(chat)? {
+        .Channel { channel_id, access_hash } => Client.answered(bloodgram.tl.Api.channels_delete_history(bloodgram.tl.ChannelsDeleteHistory { for_everyone: for_all, channel: .InputChannel { channel_id, access_hash }, max_id: up_to })?),
+        p => {
+            let q = bloodgram.tl.MessagesDeleteHistory { revoke: for_all, peer: p, max_id: up_to }
+            loop { if bloodgram.tl.Api.messages_delete_history(q.clone())?.offset == 0 { return } }
+        },
+    }
+}
+
+/// Marks all mentions of the account in a chat as read.
+pub fn Client.read_mentions(chat: Who, topic: Option<i32> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.MessagesReadMentions { peer: Client.input_peer(chat)?, top_msg_id: topic }
+    loop { if bloodgram.tl.Api.messages_read_mentions(q.clone())?.offset == 0 { return } }
+}
+
+/// Marks all reactions to the account's messages in a chat as read.
+pub fn Client.read_reactions(chat: Who, topic: Option<i32> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let q = bloodgram.tl.MessagesReadReactions { peer: Client.input_peer(chat)?, top_msg_id: topic }
+    loop { if bloodgram.tl.Api.messages_read_reactions(q.clone())?.offset == 0 { return } }
+}
+
+/// The copy of a channel's post in its discussion group; comments answer that copy.
+pub fn Client.get_discussion_message(channel: Who, id: i32) -> Option<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_discussion_message(bloodgram.tl.MessagesGetDiscussionMessage { peer: Client.input_peer(channel)?, msg_id: id })?
+    Client.learn(r.users, r.chats)
+    if r.messages.is_empty() { .None } else { .Some(r.messages[0].clone()) }
+}
+
+priv fn replies(chat: Who, id: i32, before: i32, limit: i32) -> bloodgram.tl.MessagesMessages needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    bloodgram.tl.Api.messages_get_replies(bloodgram.tl.MessagesGetReplies { peer: Client.input_peer(chat)?, msg_id: id, offset_id: before, offset_date: 0, add_offset: 0, limit, max_id: 0, min_id: 0, hash: 0 })?
+}
+
+/// The comments under a post, or the answers in a thread, newest first.
+pub fn Client.get_discussion_replies(chat: Who, id: i32, before: i32 = 0, limit: i32 = 100) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_messages(replies(chat, id, before, limit)?) }
+
+pub fn Client.get_discussion_replies_count(chat: Who, id: i32) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { count_messages(replies(chat, id, 0, 1)?) }
+
+/// Which kind of chats a search over all chats covers.
+@derive(std.Eq, Copy)
+pub enum SearchIn { All, Users, Groups, Channels }
+
+/// A part of what a search found. Give `next` to the same search for the following part.
+pub struct Found { pub messages: Vec<bloodgram.tl.Message>, pub count: i32, pub next: Option<FoundPlace> }
+
+pub struct FoundPlace { pub rate: i32, pub id: i32, pub peer: bloodgram.tl.InputPeer }
+
+priv fn found_of(r: bloodgram.tl.MessagesMessages) -> Found needs { Client } {
+    let messages = read_messages(r)
+    let next: Option<FoundPlace> = .None
+    if r is .Slice(d) {
+        if !messages.is_empty() && d.next_rate is .Some(rate) {
+            let (id, peer): (i32, i64) = match messages[messages.len() - 1] {
+                .Message(x) => (x.id, peer_id(x.peer_id)),
+                .Service(x) => (x.id, peer_id(x.peer_id)),
+                .Empty { id, .. } => (id, 0),
+            }
+            if Client.known(peer) is .Some(p) { next = .Some(FoundPlace { rate, id, peer: p.input_peer() }) }
+        }
+    }
+    Found { messages, count: count_messages(r), next }
+}
+
+/// Searches all chats of the account.
+pub fn Client.search_global(text: str, within: SearchIn = .All, filter: bloodgram.tl.MessagesFilter = .Empty, after: Option<FoundPlace> = .None, limit: i32 = 100) -> Found needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let q = bloodgram.tl.MessagesSearchGlobal { broadcasts_only: within == .Channels, groups_only: within == .Groups, users_only: within == .Users, q: text.clone(), filter: filter.clone(), min_date: 0, max_date: 0, offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit }
+    if after is .Some(p) {
+        q.offset_rate = p.rate
+        q.offset_peer = p.peer.clone()
+        q.offset_id = p.id
+    }
+    found_of(bloodgram.tl.Api.messages_search_global(q)?)
+}
+
+pub fn Client.search_global_count(text: str, within: SearchIn = .All, filter: bloodgram.tl.MessagesFilter = .Empty) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.search_global(text, within, filter, .None, 1)?.count }
+
+/// Searches public posts of all channels: by a hashtag, which is free, or by other words, which may
+/// cost up to `pay_stars` once the free searches are used up.
+pub fn Client.search_posts(text: str, after: Option<FoundPlace> = .None, limit: i32 = 100, pay_stars: Option<i64> = .None) -> Found needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    let q = bloodgram.tl.ChannelsSearchPosts { offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit, allow_paid_stars: pay_stars }
+    if text.starts_with("#") { q.hashtag = .Some(text[1..text.len()].clone()) } else { q.query = .Some(text.clone()) }
+    if after is .Some(p) {
+        q.offset_rate = p.rate
+        q.offset_peer = p.peer.clone()
+        q.offset_id = p.id
+    }
+    found_of(bloodgram.tl.Api.channels_search_posts(q)?)
+}
+
+pub fn Client.search_posts_count(text: str) -> i32 needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError } { Client.search_posts(text, .None, 1)?.count }
+
+/// The messages that wait to be sent.
+pub fn Client.get_scheduled_messages(chat: Who) -> Vec<bloodgram.tl.Message> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { read_messages(bloodgram.tl.Api.messages_get_scheduled_history(bloodgram.tl.MessagesGetScheduledHistory { peer: Client.input_peer(chat)?, hash: 0 })?) }
+
+/// How often posts were seen. With `count`, the account's look counts too.
+pub fn Client.view_messages(chat: Who, ids: Vec<i32>, count: bool = true) -> Vec<bloodgram.tl.MessageViews> needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    let r = bloodgram.tl.Api.messages_get_messages_views(bloodgram.tl.MessagesGetMessagesViews { peer: Client.input_peer(chat)?, id: ids.clone(), increment: count })?
+    Client.learn(r.users, r.chats)
+    r.views
+}
+
+/// Translates a text into the language with the code `to`, such as `en`.
+pub fn Client.translate_text(text: str, to: str, markup: Markup = .Plain) -> bloodgram.tl.TextWithEntities needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, bloodgram.MarkupError } {
+    one_text(bloodgram.tl.Api.messages_translate_text(bloodgram.tl.MessagesTranslateText { text: .Some([styled(read_text(text, markup)?)]), to_lang: to.clone() })?.result)?
+}
+
+/// Translates the text of a message.
+pub fn Client.translate_message_text(chat: Who, id: i32, to: str) -> bloodgram.tl.TextWithEntities needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } {
+    one_text(bloodgram.tl.Api.messages_translate_text(bloodgram.tl.MessagesTranslateText { peer: .Some(Client.input_peer(chat)?), id: .Some([id]), to_lang: to.clone() })?.result)?
+}
+
+priv fn one_text(list: Vec<bloodgram.tl.TextWithEntities>) -> bloodgram.tl.TextWithEntities fails { bloodgram.tl.ApiError } {
+    if list.is_empty() { fail bloodgram.tl.ApiError.Network { detail: "Telegram's answer holds no text" } }
+    list[0].clone()
+}
+
+/// A short version of a long message.
+pub fn Client.summarize_message(chat: Who, id: i32, language: Option<str> = .None) -> bloodgram.tl.TextWithEntities needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { bloodgram.tl.Api.messages_summarize_text(bloodgram.tl.MessagesSummarizeText { peer: Client.input_peer(chat)?, id, to_lang: language.clone() })? }
+
+/// Stores an unfinished message that all of the account's devices show; `""` deletes it.
+pub fn Client.send_message_draft(chat: Who, text: str, o: Send = Send {}) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
+    let t = read_text(text, o.markup)?
+    let _ = bloodgram.tl.Api.messages_save_draft(bloodgram.tl.MessagesSaveDraft { no_webpage: o.no_preview, invert_media: o.text_first, reply_to: reply_of(o), peer: Client.input_peer(chat)?, message: t.text.clone(), entities: t.entities.clone(), effect: o.effect })?
+}
+
+/// Tells the other side that a screenshot was made of message `id`.
+pub fn Client.send_screenshot_notification(chat: Who, id: i32) needs { Client, bloodgram.tl.Api, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    Client.answered(bloodgram.tl.Api.messages_send_screenshot_notification(bloodgram.tl.MessagesSendScreenshotNotification { peer: Client.input_peer(chat)?, reply_to: .Message(bloodgram.tl.InputReplyToMessageData { reply_to_msg_id: id }), random_id: random_id()? })?)
+}
+
+/// Reacts to a channel's post with paid stars. This spends the account's Stars.
+pub fn Client.send_paid_reaction(chat: Who, id: i32, stars: i32, private: Option<bloodgram.tl.PaidReactionPrivacy> = .None) needs { Client, bloodgram.tl.Api, std.sys.Clock, std.sys.Random } fails { bloodgram.tl.ApiError, PeerError } {
+    // Here Telegram wants the time in the upper half of the random number.
+    let id_in_time = (((std.sys.Clock.wall().ns / 1_000_000_000) << 32) | (random_id()? & 0xffffffff))
+    Client.answered(bloodgram.tl.Api.messages_send_paid_reaction(bloodgram.tl.MessagesSendPaidReaction { peer: Client.input_peer(chat)?, msg_id: id, count: stars, random_id: id_in_time, private: private.clone() })?)
+}
+
+/// Accepts a post suggested to a channel, to appear at the Unix time `at` or at once.
+pub fn Client.approve_suggested_post(chat: Who, id: i32, at: Option<i32> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_toggle_suggested_post_approval(bloodgram.tl.MessagesToggleSuggestedPostApproval { peer: Client.input_peer(chat)?, msg_id: id, schedule_date: at })?) }
+
+pub fn Client.decline_suggested_post(chat: Who, id: i32, reason: Option<str> = .None) needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { Client.answered(bloodgram.tl.Api.messages_toggle_suggested_post_approval(bloodgram.tl.MessagesToggleSuggestedPostApproval { reject: true, peer: Client.input_peer(chat)?, msg_id: id, reject_comment: reason.clone() })?) }
+
+/// The effects a message can be sent with; use their IDs as `Send.effect`.
+pub fn Client.get_available_effects() -> Vec<bloodgram.tl.AvailableEffect> needs { bloodgram.tl.Api } fails { bloodgram.tl.ApiError } {
+    if bloodgram.tl.Api.messages_get_available_effects(bloodgram.tl.MessagesGetAvailableEffects { hash: 0 })? is .AvailableEffects { effects, .. } { effects.clone() } else { [] }
+}
