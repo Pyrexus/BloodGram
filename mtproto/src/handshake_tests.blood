@@ -47,7 +47,7 @@ test "handshake official sample req_pq_multi, resPQ, and req_DH_params" {
     let hs = AuthKeyHandshake.new(cfg)
     assert hs.state() == HandshakeState.Init
 
-    let req1 = hs.start(sample_nonce, 1700000000i64)?
+    let req1 = hs.start(sample_nonce, 1700000000_250i64)?
     assert hs.state() == HandshakeState.WaitResPq
     assert req1.len() == 40
     assert std.bytes.load_u64_le(req1, 0) == 0u64
@@ -59,7 +59,7 @@ test "handshake official sample req_pq_multi, resPQ, and req_DH_params" {
     // Feed official resPQ; rsa_pad with e=65537 is fast (24-bit exponent).
     let new_nonce: Vec<u8> = Vec.filled(32, 0x42u8)
     let rsa_rand: Vec<u8> = Vec.filled(256, 0x13u8)
-    let req2 = hs.handle_res_pq(sample_res_pq, new_nonce, rsa_rand, 1700000001i64)?
+    let req2 = hs.handle_res_pq(sample_res_pq, new_nonce, rsa_rand, 1700000001_500i64)?
     assert hs.state() == HandshakeState.WaitServerDhParams
 
     // Verify req_DH_params fields
@@ -107,7 +107,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
         rsa_keys: telegram_test_rsa_keys()?,
         max_retries: cfg.max_retries,
     })
-    let _ = hs1.start(nonce, 1700000000i64)?
+    let _ = hs1.start(nonce, 1700000000_100i64)?
     let wrong_nonce: [u8; 16] = [0xffu8; 16]
     let bad_res_pq = hs_server_envelope(
         1u64,
@@ -118,7 +118,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
             server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
         }.encode()?,
     )
-    let r_n = try { let _ = hs1.handle_res_pq(bad_res_pq, new_nonce, rsa_rand, 1700000001i64)?; false } catch { HandshakeError.NonceMismatch => true, _ => false }
+    let r_n = try { let _ = hs1.handle_res_pq(bad_res_pq, new_nonce, rsa_rand, 1700000001_100i64)?; false } catch { HandshakeError.NonceMismatch => true, _ => false }
     assert r_n
 
     // 3. Unknown RSA fingerprint rejected
@@ -131,7 +131,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
             server_public_key_fingerprints: [TELEGRAM_PROD_RSA_FINGERPRINT].to_vec(),
         }.encode()?,
     )
-    let r_fp = try { let _ = hs1.handle_res_pq(bad_fp_pkt, new_nonce, rsa_rand, 1700000001i64)?; false } catch { HandshakeError.UnknownRsaFingerprint => true, _ => false }
+    let r_fp = try { let _ = hs1.handle_res_pq(bad_fp_pkt, new_nonce, rsa_rand, 1700000001_100i64)?; false } catch { HandshakeError.UnknownRsaFingerprint => true, _ => false }
     assert r_fp
 
     // 4. Prime (unfactorable) pq rejected
@@ -144,7 +144,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
             server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
         }.encode()?,
     )
-    let r_pq = try { let _ = hs1.handle_res_pq(prime_pq_pkt, new_nonce, rsa_rand, 1700000001i64)?; false } catch { HandshakeError.InvalidPq => true, _ => false }
+    let r_pq = try { let _ = hs1.handle_res_pq(prime_pq_pkt, new_nonce, rsa_rand, 1700000001_100i64)?; false } catch { HandshakeError.InvalidPq => true, _ => false }
     assert r_pq
 
     // Advance hs1 to WaitServerDhParams with valid pq = 15 = 3 * 5
@@ -157,7 +157,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
             server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
         }.encode()?,
     )
-    let _ = hs1.handle_res_pq(good_res_pq, new_nonce, rsa_rand, 1700000001i64)?
+    let _ = hs1.handle_res_pq(good_res_pq, new_nonce, rsa_rand, 1700000001_100i64)?
     assert hs1.state() == HandshakeState.WaitServerDhParams
 
     let p = hs_hx(KNOWN_DH_PRIME_HEX)?
@@ -175,7 +175,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
     )?
     let bad_sha_pkt = ok_pkt.clone()
     bad_sha_pkt[bad_sha_pkt.len() - 5] = bad_sha_pkt[bad_sha_pkt.len() - 5] ^ 0xffu8
-    let r_sha = try { let _ = hs1.handle_server_dh_params(bad_sha_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.ServerDhHashMismatch => true, _ => false }
+    let r_sha = try { let _ = hs1.handle_server_dh_params(bad_sha_pkt, dh_b, aes_pad, [], 1700000002_100i64)?; false } catch { HandshakeError.ServerDhHashMismatch => true, _ => false }
     assert r_sha
 
     // 6. Bad generator g = 2 for KNOWN_DH_PRIME rejected
@@ -186,7 +186,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
         ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 2i32, dh_prime: p.clone(), g_a: good_ga.clone(), server_time: 1700000010i32 },
         3u64,
     )?
-    let r_g = try { let _ = hs1.handle_server_dh_params(bad_g_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.Dh(DhError.InvalidGenerator { .. }) => true, _ => false }
+    let r_g = try { let _ = hs1.handle_server_dh_params(bad_g_pkt, dh_b, aes_pad, [], 1700000002_100i64)?; false } catch { HandshakeError.Dh(DhError.InvalidGenerator { .. }) => true, _ => false }
     assert r_g
 
     // 7. Out-of-range g_a = 1 rejected
@@ -197,7 +197,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
         ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 3i32, dh_prime: p, g_a: [1u8].to_vec(), server_time: 1700000010i32 },
         3u64,
     )?
-    let r_ga = try { let _ = hs1.handle_server_dh_params(bad_ga_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.Dh(DhError.PublicValueOutOfRange) => true, _ => false }
+    let r_ga = try { let _ = hs1.handle_server_dh_params(bad_ga_pkt, dh_b, aes_pad, [], 1700000002_100i64)?; false } catch { HandshakeError.Dh(DhError.PublicValueOutOfRange) => true, _ => false }
     assert r_ga
 
     // 8. server_DH_params_fail fails cleanly
@@ -205,7 +205,7 @@ test "handshake rejects manipulated envelopes, resPQ, and server_DH_params" {
         3u64,
         ServerDhParams.Fail { nonce, server_nonce: srv_nonce, new_nonce_hash: [0u8; 16] }.encode()?,
     )
-    let r_fail = try { let _ = hs1.handle_server_dh_params(fail_pkt, dh_b, aes_pad, [], 1700000002i64)?; false } catch { HandshakeError.ServerDhParamsFail => true, _ => false }
+    let r_fail = try { let _ = hs1.handle_server_dh_params(fail_pkt, dh_b, aes_pad, [], 1700000002_100i64)?; false } catch { HandshakeError.ServerDhParamsFail => true, _ => false }
     assert r_fail
     assert hs1.state() == HandshakeState.Failed
 }
@@ -287,7 +287,7 @@ test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
         rsa_keys: telegram_test_rsa_keys()?,
         max_retries: 2u32,
     })
-    let _ = hs.start(nonce, 1700000000i64)?
+    let _ = hs.start(nonce, 1700000000_000i64)?
     let res_pq = hs_server_envelope(
         1u64,
         ResPq {
@@ -297,7 +297,7 @@ test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
             server_public_key_fingerprints: [TELEGRAM_TEST_RSA_FINGERPRINT].to_vec(),
         }.encode()?,
     )
-    let _ = hs.handle_res_pq(res_pq, new_nonce, rsa_rand, 1700000001i64)?
+    let _ = hs.handle_res_pq(res_pq, new_nonce, rsa_rand, 1700000001_000i64)?
 
     let sdh = hs_make_server_dh_ok(
         nonce,
@@ -306,7 +306,7 @@ test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
         ServerDhInnerData { nonce, server_nonce: srv_nonce, g: 3i32, dh_prime: p.clone(), g_a: g_a.clone(), server_time: 1700000050i32 },
         3u64,
     )?
-    let set_pkt1 = hs.handle_server_dh_params(sdh, dh_b1, aes_pad, [], 1700000002i64)?
+    let set_pkt1 = hs.handle_server_dh_params(sdh, dh_b1, aes_pad, [], 1700000002_000i64)?
     assert hs.state() == HandshakeState.WaitDhGenAnswer
 
     // Fake server decrypts set_client_DH_params #1, computes auth_key1, responds dh_gen_retry
@@ -326,7 +326,7 @@ test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
         5u64,
         SetClientDhParamsAnswer.Retry { nonce, server_nonce: srv_nonce, new_nonce_hash2: bad_h2 }.encode(),
     )
-    let r_bad_h2 = try { let _ = hs.handle_dh_gen_answer(bad_retry_pkt, dh_b2, aes_pad, 1700000003i64)?; false } catch { HandshakeError.NewNonceHashMismatch => true, _ => false }
+    let r_bad_h2 = try { let _ = hs.handle_dh_gen_answer(bad_retry_pkt, dh_b2, aes_pad, 1700000003_000i64)?; false } catch { HandshakeError.NewNonceHashMismatch => true, _ => false }
     assert r_bad_h2
 
     // Valid dh_gen_retry -> returns new set_client_DH_params with retry_id == aux1
@@ -334,7 +334,7 @@ test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
         5u64,
         SetClientDhParamsAnswer.Retry { nonce, server_nonce: srv_nonce, new_nonce_hash2: h2 }.encode(),
     )
-    let set_pkt2: Vec<u8> = match hs.handle_dh_gen_answer(retry_pkt, dh_b2, aes_pad, 1700000003i64)? {
+    let set_pkt2: Vec<u8> = match hs.handle_dh_gen_answer(retry_pkt, dh_b2, aes_pad, 1700000003_000i64)? {
         HandshakeStep.Send(pkt) => pkt,
         HandshakeStep.Done(_) => { assert false; Vec.new() },
     }
@@ -351,7 +351,7 @@ test "handshake full 2048-bit fake server with retry and dh_gen_ok" {
         7u64,
         SetClientDhParamsAnswer.Ok { nonce, server_nonce: srv_nonce, new_nonce_hash1: h1 }.encode(),
     )
-    let res = match hs.handle_dh_gen_answer(ok_pkt, [], [], 1700000004i64)? {
+    let res = match hs.handle_dh_gen_answer(ok_pkt, [], [], 1700000004_000i64)? {
         HandshakeStep.Done(r) => r,
         HandshakeStep.Send(_) => { assert false; AuthKeyResult { auth_key: [], auth_key_id: 0u64, initial_salt: 0u64, time_offset: 0i64, expires_at: .None } },
     }
