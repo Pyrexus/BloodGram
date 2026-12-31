@@ -64,6 +64,10 @@ A commit cannot contain its own hash, so hashes are filled in by the following c
 | T047 | 2026-12-31 21:58 | lead | create | client/src/file_id.blood | file_id codec, layout from TDLib's source (Boost licence) | done; matches a separate Python encoder; no ID from Telegram tried yet | see git log |
 | T048 | 2026-12-31 21:58 | lead | decision, create | mtproto/src/network.blood, client/src/online.blood | One service `Network` separates the connections (Neon) from the API side (lead), so both can be written and tested apart | done; CI passes, 255 tests | see git log |
 | T049 | 2026-12-31 21:58 | lead | create | client/src/run.blood | Login steps, update loop, storing the session, stopping | done against a scripted network; CI passes, 257 tests | see git log |
+| T050 | 2026-12-31 22:30 | lead | edit | .github/workflows/ci.yml | Tests against Telegram's test servers got a job of their own, whose failure does not count | done | see git log |
+| T051 | 2026-12-31 22:30 | lead | fix | mtproto/src/transport.blood | Telegram puts more than 15 bytes of padding behind unencrypted messages; the decoder refused them | done; on the review branch five of five live key exchanges in padded mode work | see git log |
+| T052 | 2026-12-31 22:30 | lead | decision, fix | client/src/run.blood | `serve_client` made `Client` and `Api` inside, where a handler could not reach them | they are now provided around it, next to the app, as in the bot framework | see git log |
+| T053 | 2026-12-31 22:30 | lead | create | client/src/console.blood, routes.blood | Login at the terminal, stopping with Ctrl+C, hooks for start, stop and connections, two more kinds of updates | type-checked; CI run pending | see git log |
 
 T008 to T019 were logged together at the end of the session, so their times are the logging time.
 "This commit" is the commit titled "docs: complete phase 0 planning documents".

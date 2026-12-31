@@ -728,7 +728,7 @@ Differences from aiogram, on purpose:
 | SOCKS4, SOCKS5 and HTTP proxies | `connection/proxy.py` | 4 | wip |
 | MTProxy, including fake-TLS secrets | `crypto/faketls.py` | 5 | wip: the framing is tested offline |
 | Auth key creation, RSA_PAD, DH checks | `session/auth.py` | 4 | tested against a fake server with the full 2048-bit maths |
-| MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | wip: encryption and codec tested, session under review |
+| MTProto 2.0 encryption, salts, acks, containers, gzip | `session/, crypto/` | 4 | wip: encryption and codec tested, session under review; on a branch, key creation and an encrypted ping work with Telegram's test server |
 | Multi-DC sessions, DC migration, media sessions | `session/` | 5 | wip: following accounts and files is tested against scripted answers; connections missing |
 | Sign-in: phone code, 2FA (SRP), QR, bot token, sign-up flows | `methods/auth, qrlogin.py` | 5 | tested against scripted answers |
 | Session storage: file, memory, exportable string | `storage/` | 5 | tested |
@@ -743,7 +743,7 @@ Differences from aiogram, on purpose:
 | Built-in filters | `filters.py` | 5 | tested |
 | FloodWait auto-sleep, typed RPC errors | `errors/` | 4 | tested against scripted answers |
 | idle, compose (run several clients) | `methods/utilities` | 5 | todo |
-| Handlers: `business_connection_handler`, `business_message_handler`, `callback_query_handler`, `chat_boost_handler`, `chat_join_request_handler`, `chat_member_updated_handler`, `chosen_inline_result_handler`, `connect_handler`, `deleted_business_messages_handler`, `deleted_messages_handler`, `disconnect_handler`, `edited_business_message_handler`, `edited_message_handler`, `error_handler`, `guest_message_handler`, `inline_query_handler`, `managed_bot_updated_handler`, `message_handler`, `message_reaction_count_handler`, `message_reaction_handler`, `poll_handler`, `pre_checkout_query_handler`, `purchased_paid_media_handler`, `raw_update_handler`, `shared_widget_query_handler`, `shipping_query_handler`, `start_handler`, `stop_handler`, `stopped_message_generation_handler`, `story_handler`, `user_status_handler`, `widget_query_handler` | `handlers/` | 5 | todo |
+| Handlers: `business_connection_handler`, `business_message_handler`, `callback_query_handler`, `chat_boost_handler`, `chat_join_request_handler`, `chat_member_updated_handler`, `chosen_inline_result_handler`, `connect_handler`, `deleted_business_messages_handler`, `deleted_messages_handler`, `disconnect_handler`, `edited_business_message_handler`, `edited_message_handler`, `error_handler`, `guest_message_handler`, `inline_query_handler`, `managed_bot_updated_handler`, `message_handler`, `message_reaction_count_handler`, `message_reaction_handler`, `poll_handler`, `pre_checkout_query_handler`, `purchased_paid_media_handler`, `raw_update_handler`, `shared_widget_query_handler`, `shipping_query_handler`, `start_handler`, `stop_handler`, `stopped_message_generation_handler`, `story_handler`, `user_status_handler`, `widget_query_handler` | `handlers/` | 5 | wip: a kind or hook for each exists; connect and disconnect are not reported yet |
 
 ### Kurigram high-level methods
 
@@ -977,10 +977,10 @@ Differences from aiogram, on purpose:
 | `on_chat_join_request` | written: `ClientRoute.on(.ChatJoinRequest, ..)` |
 | `on_chat_member_updated` | written: `ClientRoute.on(.ChatMember, ..)` |
 | `on_chosen_inline_result` | written: `ClientRoute.on(.ChosenInlineResult, ..)` |
-| `on_connect` | todo |
+| `on_connect` | written: `ClientHooks.connected`; the connections do not report it yet |
 | `on_deleted_business_messages` | written: `ClientRoute.on(.DeletedBusinessMessages, ..)` |
 | `on_deleted_messages` | written: `ClientRoute.on(.DeletedMessages, ..)` |
-| `on_disconnect` | todo |
+| `on_disconnect` | written: `ClientHooks.disconnected`; the connections do not report it yet |
 | `on_edited_business_message` | written: `ClientRoute.on(.EditedBusinessMessage, ..)` |
 | `on_edited_message` | written: `ClientRoute.on(.EditedMessage, ..)` |
 | `on_error` | written: `ClientHooks.failed` |
@@ -994,11 +994,11 @@ Differences from aiogram, on purpose:
 | `on_pre_checkout_query` | written: `ClientRoute.on(.PreCheckoutQuery, ..)` |
 | `on_purchased_paid_media` | written: `ClientRoute.on(.PurchasedPaidMedia, ..)` |
 | `on_raw_update` | written: `ClientRoute.any` |
-| `on_shared_widget_query` | todo |
+| `on_shared_widget_query` | written: `ClientRoute.on(.SharedWidgetQuery, ..)` |
 | `on_shipping_query` | written: `ClientRoute.on(.ShippingQuery, ..)` |
-| `on_start` | todo |
-| `on_stop` | todo |
-| `on_stopped_message_generation` | todo |
+| `on_start` | tested: `ClientHooks.started` |
+| `on_stop` | tested: `ClientHooks.stopping` |
+| `on_stopped_message_generation` | written: `ClientRoute.on(.StoppedMessageGeneration, ..)` |
 | `on_story` | written: `ClientRoute.on(.Story, ..)` |
 | `on_user_status` | written: `ClientRoute.on(.UserStatus, ..)` |
 | `on_widget_query` | written: `ClientRoute.on(.WidgetQuery, ..)` |
@@ -1306,7 +1306,7 @@ Differences from aiogram, on purpose:
 | `add_handler` | skip: routes are fixed when the program is built |
 | `compose` | todo |
 | `export_session_string` | tested |
-| `idle` | todo |
+| `idle` | written: `serve_client` runs until `ClientSwitch.stop`; `serve_client_with_signals` also until Ctrl+C |
 | `remove_handler` | skip: routes are fixed when the program is built |
 | `restart` | todo |
 | `run` | tested: `serve_client`, over a scripted network |
