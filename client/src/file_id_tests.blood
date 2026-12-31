@@ -1,0 +1,49 @@
+namespace bloodgram.client
+
+// The texts come from a separate encoder in Python that follows TDLib's FileLocation.hpp.
+priv const REFERENCE: str = "0100000009aabb0000ff"
+
+priv fn same_both_ways(f: FileId, id: str, unique: str) fails { FileIdError } {
+    assert f.encode() == id
+    assert f.unique() == unique
+    assert FileId.decode(id)? == f
+}
+
+test "a file_id is written and read as Telegram does it" {
+    let reference = std.enc.hex_decode_vec(REFERENCE)?
+    same_both_ways(FileId { kind: .Video, dc: 2, reference: reference.clone(), place: .Document { id: 5211111111111111111, access_hash: -42 } }, "BAACAgIAAwoBAAMJqrsAAv8AAcdx3ibylVFI1v________82BA", "AgADx3HeJvKVUUg")?
+    same_both_ways(FileId { kind: .Photo, dc: 4, reference, place: .Photo { id: 77, access_hash: -1, size: "x" } }, "AgACAgQAAwoBAAMJqrsAAv8AAU0AB___________AQADAgADeAADNgQ", "AQADTQAHfQ")?
+    same_both_ways(FileId { kind: .ProfilePhoto, dc: 1, place: .ChatPhoto { id: 88, access_hash: 0, chat: channel_id(7), chat_hash: 70, big: true } }, "AQADAQADWAAPAwAD-e9aKxf___9GAAc2BA", "AQADWAAHAQ")?
+    same_both_ways(FileId { kind: .Thumbnail, dc: 2, place: .SetThumbnail { id: 0, access_hash: 0, set: 123, set_hash: 456, version: 3 } }, "AAQCABMJAAN7AAfIAQAGAwADNgQ", "AQADAnsABwMAAw")?
+}
+
+test "a photo's file_id from before 2020 still names its size" {
+    assert FileId.decode("AgADBAADTQAH___________nAwAGAQADAgADbQADBQADGwQ")?.place == .Photo { id: 77, access_hash: -1, size: "m" }
+}
+
+test "damaged file_ids are refused" {
+    let good = "AgACAgQAAwoBAAMJqrsAAv8AAU0AB___________AQADAgADeAADNgQ"
+    let bad: Vec<str> = ["", "x", "hello world", "AAAA", "BAACAgIAAwoBAAMJ", "____", "AQQ", "https://example.com/a.jpg"]
+    for t in bad {
+        let refused = try { let _ = FileId.decode(t)?; false } catch { FileIdError { .. } => true }
+        assert refused
+    }
+    // Every shorter version of a good one is refused too, and none of them stops the program.
+    let b = std.bytes.of_str(good)
+    for n in 0..b.len() {
+        let cut = std.text.from_utf8_lossy(b[0..n])
+        let refused = try { let _ = FileId.decode(cut)?; false } catch { FileIdError { .. } => true }
+        assert refused
+    }
+}
+
+test "a file_id leads to the file and back to a message" {
+    let photo = FileId { kind: .Photo, dc: 4, place: .Photo { id: 77, access_hash: 1, size: "x" } }
+    let there = photo.file()
+    assert there is .Some(RemoteFile { location: .Photo { id: 77, .. }, dc: 4, .. })
+    assert photo.source() is .Some(.Photo(_))
+    let round: bloodgram.tl.Document = .Document(bloodgram.tl.DocumentData { id: 1, access_hash: 2, file_reference: bloodgram.tl.Blob { data: [9] }, date: 0, mime_type: "video/mp4", size: 5, dc_id: 2, attributes: [.Video(bloodgram.tl.DocumentAttributeVideoData { round_message: true, duration: 1.0, w: 1, h: 1 })] })
+    let named = document_file_id(round) ?? photo
+    assert named.kind == .VideoNote
+    assert named.reference == [9]
+}

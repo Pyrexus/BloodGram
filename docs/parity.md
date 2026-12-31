@@ -737,7 +737,7 @@ Differences from aiogram, on purpose:
 | Raw API: invoke any TL function | `methods/advanced/invoke` | 4 | todo |
 | Parallel upload and download, streaming, CDN DCs | `methods/messages, client.py` | 6 | todo |
 | HTML and Markdown parsers and unparsers | `parser/` | 3 | todo |
-| Bot API compatible file_id codec | `file_id.py` | 6 | todo |
+| Bot API compatible file_id codec | `file_id.py` | 6 | tested against a separate encoder; not yet with an ID from Telegram |
 | Decorators and handler groups, stop and continue propagation | `methods/decorators, dispatcher.py` | 5 | todo |
 | Smart plugins (Blood has no dynamic import; use compile-time registration) | `client.py` | 5 | todo |
 | Built-in filters | `filters.py` | 5 | todo |

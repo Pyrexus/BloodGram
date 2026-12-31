@@ -1,0 +1,298 @@
+/// The `file_id` and `file_unique_id` texts of the Bot API, so that files can go from a bot that
+/// uses the Bot API to a client of the same bot and back. A `file_id` works only for the bot that got it.
+/// The layout is that of [TDLib](https://github.com/tdlib/td), which the Bot API server is built on.
+namespace bloodgram.client
+
+/// What a file is used as. The order is that of the numbers in a `file_id`.
+@derive(std.Eq, std.Show, Copy)
+pub enum FileKind {
+    Thumbnail, ProfilePhoto, Photo, VoiceNote, Video, Document, Encrypted, Temp, Sticker, Audio, Animation, EncryptedThumbnail, Wallpaper, VideoNote,
+    SecureDecrypted, SecureEncrypted, Background, DocumentAsFile, Ringtone, CallLog, PhotoStory, VideoStory, SelfDestructingPhoto, SelfDestructingVideo,
+    SelfDestructingVideoNote, SelfDestructingVoiceNote, LivePhoto, SelfDestructingLivePhoto, SpeechRecognitionAudio,
+}
+
+priv fn file_kinds() -> Vec<FileKind> {
+    [
+        .Thumbnail, .ProfilePhoto, .Photo, .VoiceNote, .Video, .Document, .Encrypted, .Temp, .Sticker, .Audio, .Animation, .EncryptedThumbnail, .Wallpaper, .VideoNote,
+        .SecureDecrypted, .SecureEncrypted, .Background, .DocumentAsFile, .Ringtone, .CallLog, .PhotoStory, .VideoStory, .SelfDestructingPhoto, .SelfDestructingVideo,
+        .SelfDestructingVideoNote, .SelfDestructingVoiceNote, .LivePhoto, .SelfDestructingLivePhoto, .SpeechRecognitionAudio,
+    ]
+}
+
+/// Where the file is.
+@derive(std.Eq, std.Show)
+pub enum FilePlace {
+    Document { id: i64, access_hash: i64 },
+    /// One size of a photo, or the preview of a document. `size` is a letter, as in `photoSize.type`.
+    Photo { id: i64, access_hash: i64, size: str },
+    /// `chat` is an ID as in `Who.Id`.
+    ChatPhoto { id: i64, access_hash: i64, chat: i64, chat_hash: i64, big: bool },
+    SetThumbnail { id: i64, access_hash: i64, set: i64, set_hash: i64, version: i32 },
+    Web { url: str, access_hash: i64 },
+}
+
+@derive(std.Eq, std.Show)
+pub struct FileId {
+    pub kind: FileKind
+    pub dc: i32
+    /// Runs out after some time.
+    pub reference: Vec<u8> = []
+    pub place: FilePlace
+}
+
+pub struct FileIdError { pub detail: str }
+
+priv const WEB_FLAG: u32 = 0x100_0000
+priv const REFERENCE_FLAG: u32 = 0x200_0000
+/// The layout below holds from version 32 on. A server refuses versions newer than its own, so
+/// this is not the newest one.
+priv const FILE_ID_VERSION: u8 = 54
+priv const FIRST_SHORT_VERSION: u8 = 32
+priv const FIRST_SOURCE_VERSION: u8 = 22
+
+priv fn is_photo(k: FileKind) -> bool {
+    match k { .Photo | .ProfilePhoto | .Thumbnail | .EncryptedThumbnail | .Wallpaper | .PhotoStory | .SelfDestructingPhoto => true, _ => false }
+}
+
+priv fn put_long(mut out: Vec<u8>, n: i64) { out.push_u64_le(n.cast_unsigned()) }
+
+priv fn put_text(mut out: Vec<u8>, b: [u8]) {
+    let start = out.len()
+    if b.len() < 254 { out.push(b.len().to_u8()) } else { out.push_u32_le(254 | (b.len().to_u32() << 8)) }
+    out.push_bytes(b)
+    while (out.len() - start) % 4 != 0 { out.push(0) }
+}
+
+/// Runs of zeros become one zero and their length.
+priv fn squeeze(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        out.push(b[i])
+        if b[i] == 0 {
+            let n: u64 = 1
+            while n < 250 && i + n < b.len() && b[i + n] == 0 { n += 1 }
+            out.push(n.to_u8())
+            i += n
+        } else { i += 1 }
+    }
+    out
+}
+
+priv fn unsqueeze(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0 && i + 1 < b.len() {
+            for _ in 0..b[i + 1].to_u64() { out.push(0) }
+            i += 2
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn letter(size: str) -> u8 {
+    let b = std.bytes.of_str(size)
+    if b.is_empty() { 0 } else { b[0] }
+}
+
+/// The text a Bot API method takes as a file.
+pub fn FileId.encode(f: FileId) -> str {
+    let number: u32 = 0
+    let all = file_kinds()
+    for i in 0..all.len() { if all[i] == f.kind { number = i.to_u32() } }
+    if f.place is .Web { .. } { number |= WEB_FLAG }
+    if !f.reference.is_empty() { number |= REFERENCE_FLAG }
+    let out: Vec<u8> = []
+    out.push_u32_le(number)
+    out.push_u32_le(f.dc.cast_unsigned())
+    if !f.reference.is_empty() { put_text(mut out, f.reference) }
+    match f.place {
+        .Document { id, access_hash } => {
+            put_long(mut out, id)
+            put_long(mut out, access_hash)
+        },
+        .Photo { id, access_hash, size } => {
+            put_long(mut out, id)
+            put_long(mut out, access_hash)
+            out.push_u32_le(1)
+            out.push_u32_le(number & 0xff)
+            out.push_u32_le(letter(size).to_u32())
+        },
+        .ChatPhoto { id, access_hash, chat, chat_hash, big } => {
+            put_long(mut out, id)
+            put_long(mut out, access_hash)
+            out.push_u32_le(if big { 3 } else { 2 })
+            put_long(mut out, chat)
+            put_long(mut out, chat_hash)
+        },
+        .SetThumbnail { id, access_hash, set, set_hash, version } => {
+            put_long(mut out, id)
+            put_long(mut out, access_hash)
+            out.push_u32_le(9)
+            put_long(mut out, set)
+            put_long(mut out, set_hash)
+            out.push_u32_le(version.cast_unsigned())
+        },
+        .Web { url, access_hash } => {
+            put_text(mut out, std.bytes.of_str(url))
+            put_long(mut out, access_hash)
+        },
+    }
+    let small = squeeze(out)
+    small.push(FILE_ID_VERSION)
+    small.push(4)
+    std.enc.base64_str(small, .UrlNoPad)
+}
+
+/// The text that is the same for every bot. It names a file but cannot fetch it.
+pub fn FileId.unique(f: FileId) -> str {
+    let out: Vec<u8> = []
+    let class: u32 = if f.place is .Web { .. } { 0 } else if is_photo(f.kind) { 1 } else {
+        match f.kind { .SecureDecrypted | .SecureEncrypted => 3, .Encrypted => 4, .Temp => 5, _ => 2 }
+    }
+    out.push_u32_le(class)
+    match f.place {
+        .Document { id, .. } => put_long(mut out, id),
+        .Photo { id, size, .. } => {
+            put_long(mut out, id)
+            let l = letter(size)
+            // 'a' and 'c' are the small and the big picture of a chat.
+            out.push(if l == 97 { 0 } else if l == 99 { 1 } else { l.wrapping_add(5) })
+        },
+        .ChatPhoto { id, big, .. } => {
+            put_long(mut out, id)
+            out.push(if big { 1 } else { 0 })
+        },
+        .SetThumbnail { set, version, .. } => {
+            out.push(2)
+            put_long(mut out, set)
+            out.push_u32_le(version.cast_unsigned())
+        },
+        .Web { url, .. } => put_text(mut out, std.bytes.of_str(url)),
+    }
+    std.enc.base64_str(squeeze(out), .UrlNoPad)
+}
+
+priv struct IdReader { b: Vec<u8>, at: u64 }
+
+priv fn IdReader.take(mut r: IdReader, n: u64) -> Vec<u8> fails { FileIdError } {
+    if n > r.b.len() - r.at { fail FileIdError { detail: "the file_id is cut off" } }
+    let out = r.b[r.at..r.at + n].to_vec()
+    r.at += n
+    out
+}
+
+priv fn IdReader.int(mut r: IdReader) -> u32 fails { FileIdError } { std.bytes.load_u32_le(r.take(4)?, 0) }
+
+priv fn IdReader.long(mut r: IdReader) -> i64 fails { FileIdError } { std.bytes.load_u64_le(r.take(8)?, 0).cast_signed() }
+
+priv fn IdReader.text(mut r: IdReader) -> Vec<u8> fails { FileIdError } {
+    let first = r.take(1)?[0]
+    let head: u64 = if first == 254 { 4 } else { 1 }
+    let n: u64 = if first == 254 {
+        let l = r.take(3)?
+        l[0].to_u64() | (l[1].to_u64() << 8) | (l[2].to_u64() << 16)
+    } else { first.to_u64() }
+    let out = r.take(n)?
+    let _ = r.take((4 - (head + n) % 4) % 4)?
+    out
+}
+
+/// Reads a `file_id`. Those of photos from before 2020 are refused: Telegram's schema for them is gone.
+pub fn FileId.decode(text: str) -> FileId fails { FileIdError } {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(text.trim()), .UrlNoPad) catch { std.Malformed { .. } => fail FileIdError { detail: "not a file_id" } }
+    let n = raw.len()
+    if n < 3 { fail FileIdError { detail: "not a file_id" } }
+    let mark = raw[n - 1]
+    if mark != 2 && mark != 4 { fail FileIdError { detail: "not the file_id of a stored file" } }
+    let version: u8 = if mark == 4 { raw[n - 2] } else { 0 }
+    let r = IdReader { b: unsqueeze(raw[0..if mark == 4 { n - 2 } else { n - 1 }]), at: 0 }
+    let number = r.int()?
+    let all = file_kinds()
+    let index = (number & ~(WEB_FLAG | REFERENCE_FLAG)).to_u64()
+    if index >= all.len() { fail FileIdError { detail: "unknown kind of file" } }
+    let kind = all[index]
+    let dc = r.int()?.cast_signed()
+    let reference: Vec<u8> = if number & REFERENCE_FLAG != 0 { r.text()? } else { [] }
+    let place: FilePlace = if number & WEB_FLAG != 0 {
+        let url = std.text.from_utf8(r.text()?) catch { _ => fail FileIdError { detail: "the address is not text" } }
+        .Web { url, access_hash: r.long()? }
+    } else if is_photo(kind) { read_photo(mut r, version)? } else { .Document { id: r.long()?, access_hash: r.long()? } }
+    if r.at != r.b.len() { fail FileIdError { detail: "the file_id is too long" } }
+    FileId { kind, dc, reference, place }
+}
+
+priv fn read_photo(mut r: IdReader, version: u8) -> FilePlace fails { FileIdError } {
+    if version < FIRST_SOURCE_VERSION { fail FileIdError { detail: "the file_id is too old" } }
+    let id = r.long()?
+    let access_hash = r.long()?
+    let old = version < FIRST_SHORT_VERSION
+    if old { let _ = r.long()? }
+    let place: FilePlace = match r.int()? {
+        1 => {
+            let _ = r.int()?
+            let l = r.int()?
+            if l > 127 { fail FileIdError { detail: "unknown size of a photo" } }
+            .Photo { id, access_hash, size: std.text.from_utf8([l.to_u8()]) catch { _ => fail FileIdError { detail: "unknown size of a photo" } } }
+        },
+        2 => .ChatPhoto { id, access_hash, chat: r.long()?, chat_hash: r.long()?, big: false },
+        3 => .ChatPhoto { id, access_hash, chat: r.long()?, chat_hash: r.long()?, big: true },
+        9 => .SetThumbnail { id, access_hash, set: r.long()?, set_hash: r.long()?, version: r.int()?.cast_signed() },
+        _ => fail FileIdError { detail: "the file_id is too old" },
+    }
+    if old { let _ = r.int()? }
+    place
+}
+
+/// The file, to download it; `.None` for one that is not on Telegram's servers.
+pub fn FileId.file(f: FileId) -> Option<RemoteFile> {
+    let file_reference = bloodgram.tl.Blob { data: f.reference.clone() }
+    let location: bloodgram.tl.InputFileLocation = match f.place {
+        .Document { id, access_hash } => .Document { id, access_hash, file_reference, thumb_size: "" },
+        .Photo { id, access_hash, size } => if f.kind == .Thumbnail { .Document { id, access_hash, file_reference, thumb_size: size.clone() } } else { .Photo { id, access_hash, file_reference, thumb_size: size.clone() } },
+        .ChatPhoto { id, chat, chat_hash, big, .. } => .PeerPhoto { big, peer: KnownPeer { id: chat, access_hash: chat_hash }.input_peer(), photo_id: id },
+        .SetThumbnail { set, set_hash, version, .. } => .StickerSetThumb { stickerset: .ID { id: set, access_hash: set_hash }, thumb_version: version },
+        .Web { .. } => return .None,
+    }
+    .Some(RemoteFile { location, dc: f.dc })
+}
+
+/// The file, to send it again; `.None` for previews and the pictures of chats.
+pub fn FileId.source(f: FileId) -> Option<Source> {
+    let file_reference = bloodgram.tl.Blob { data: f.reference.clone() }
+    match f.place {
+        .Document { id, access_hash } => .Some(.Document(.InputDocument { id, access_hash, file_reference })),
+        .Photo { id, access_hash, .. } => if f.kind == .Photo { .Some(.Photo(.InputPhoto { id, access_hash, file_reference })) } else { .None },
+        _ => .None,
+    }
+}
+
+/// The `file_id` of a document from a message.
+pub fn document_file_id(d: bloodgram.tl.Document) -> Option<FileId> {
+    let .Document(x) = d else { return .None }
+    let kind = FileKind.Document
+    for a in x.attributes {
+        match a {
+            .Sticker { .. } | .CustomEmoji { .. } => return .Some(file_id_of(x, .Sticker)),
+            .Animated => kind = .Animation,
+            .Video(v) => if kind == .Document { kind = if v.round_message { .VideoNote } else { .Video } },
+            .Audio { voice, .. } => kind = if voice { .VoiceNote } else { .Audio },
+            _ => {},
+        }
+    }
+    .Some(file_id_of(x, kind))
+}
+
+priv fn file_id_of(x: bloodgram.tl.DocumentData, kind: FileKind) -> FileId { FileId { kind, dc: x.dc_id, reference: x.file_reference.data.clone(), place: .Document { id: x.id, access_hash: x.access_hash } } }
+
+/// The `file_id` of a photo in its largest size.
+pub fn photo_file_id(p: bloodgram.tl.Photo) -> Option<FileId> {
+    let .Photo(x) = p else { return .None }
+    let f = photo_file(p) ?? return .None
+    let size = if f.location is .Photo { thumb_size, .. } { thumb_size.clone() } else { return .None }
+    .Some(FileId { kind: .Photo, dc: x.dc_id, reference: x.file_reference.data.clone(), place: .Photo { id: x.id, access_hash: x.access_hash, size } })
+}
