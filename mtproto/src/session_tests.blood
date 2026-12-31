@@ -1,0 +1,586 @@
+namespace bloodgram.mtproto
+
+fn sess_test_key() -> Vec<u8> {
+    let k: Vec<u8> = []
+    for i in 0..256 { k.push(((i * 53 + 11) & 0xff).to_u8()) }
+    k
+}
+
+fn sess_server_encrypt(
+    auth_key: [u8],
+    salt: u64,
+    session_id: u64,
+    msg_id: u64,
+    seq_no: u32,
+    body: [u8],
+) -> Vec<u8> fails { KdfError } {
+    let pad = Vec.filled(min_padding_len(body.len()), 0x44u8)
+    encrypt_message(auth_key, Direction.ServerToClient, salt, session_id, msg_id | 1u64, seq_no, body, pad)?
+}
+
+fn sess_make_msg_id(unix_secs: i64, low_bits: u64) -> u64 {
+    (unix_secs.to_u64() << 32) | low_bits
+}
+
+test "session msg_id, seq_no, containers, rpc_result, acks, and updates" {
+    let ak = sess_test_key()
+    let sid: u64 = 0x1122_3344_5566_7788u64
+    let salt: u64 = 0xaaaa_bbbb_cccc_ddddu64
+    let pad_seed: [u8; 16] = [0x99u8; 16]
+    let now_s: i64 = 1700000000i64
+    let now_ms: i64 = now_s * 1000i64 + 375i64
+
+    let s = Session.new(ak, sid, salt, SessionConfig.default_with_offset(0i64))?
+    let q1 = s.enqueue_query([0x01u8, 0x02u8, 0x03u8, 0x04u8])?
+    let q2 = s.enqueue_query([0x05u8, 0x06u8, 0x07u8, 0x08u8])?
+
+    // Two queries are bundled into one msg_container
+    let pkts = s.flush_outgoing(now_ms, pad_seed)?
+    assert pkts.len() == 1
+    assert s.in_flight_count() == 2
+
+    let dec = decrypt_message(ak, Direction.ClientToServer, sid, pkts[0])?
+    assert (dec.msg_id & 3u64) == 0u64
+    assert (dec.msg_id & 0xFFFF_FFFFu64) != 0u64 // Finding 3: fractional lower 32 bits non-empty
+    assert (dec.seq_no & 1u32) == 0u32 // container has even seq_no
+    let mc = match decode_mtproto_message(dec.data)? {
+        MtprotoMessage.MsgContainer(c) => c,
+        _ => { assert false; MsgContainer { messages: [] } },
+    }
+    assert mc.messages.len() == 2
+    assert mc.messages[0].msg_id < mc.messages[1].msg_id
+    assert mc.messages[1].msg_id < dec.msg_id
+    assert (mc.messages[0].msg_id & 0xFFFF_FFFFu64) != 0u64
+    assert mc.messages[0].seq_no == 1u32
+    assert mc.messages[1].seq_no == 3u32
+
+    // Server replies with container holding rpc_result for q1, rpc_error for q2, and an update
+    let r1 = RpcResult { req_msg_id: mc.messages[0].msg_id, result: [0xdeu8, 0xadu8, 0xbeu8, 0xefu8].to_vec() }.encode()
+    let r2 = RpcResult {
+        req_msg_id: mc.messages[1].msg_id,
+        result: RpcError { error_code: 400i32, error_message: "BAD_REQUEST" }.encode()?,
+    }.encode()
+    let upd: Vec<u8> = [0x11u8, 0x22u8, 0x33u8, 0x44u8].to_vec()
+
+    let srv_mc = MsgContainer {
+        messages: [
+            ContainerMessage { msg_id: sess_make_msg_id(now_s, 1u64), seq_no: 1u32, body: r1 },
+            ContainerMessage { msg_id: sess_make_msg_id(now_s, 5u64), seq_no: 3u32, body: r2 },
+            ContainerMessage { msg_id: sess_make_msg_id(now_s, 9u64), seq_no: 5u32, body: upd.clone() },
+        ].to_vec(),
+    }.encode()
+    let srv_pkt = sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 13u64), 0u32, srv_mc)?
+
+    let events = s.handle_incoming(srv_pkt, now_ms)?
+    assert events.len() == 3
+    assert events[0] == SessionEvent.RpcResult { query_id: q1, body: [0xdeu8, 0xadu8, 0xbeu8, 0xefu8].to_vec() }
+    assert events[1] == SessionEvent.RpcError { query_id: q2, error_code: 400i32, error_message: "BAD_REQUEST" }
+    assert events[2] == SessionEvent.Update(upd)
+    assert s.in_flight_count() == 0
+
+    // Advancing 61 seconds flushes the 3 collected ACKs via tick + flush_outgoing
+    let _ = s.tick(now_ms + 61_000i64)
+    let ack_pkts = s.flush_outgoing(now_ms + 61_000i64, pad_seed)?
+    assert ack_pkts.len() == 1
+    let ack_dec = decrypt_message(ak, Direction.ClientToServer, sid, ack_pkts[0])?
+    let has_ack = match decode_mtproto_message(ack_dec.data)? {
+        MtprotoMessage.MsgsAck(a) => a.msg_ids.len() == 3,
+        MtprotoMessage.MsgContainer(c) => {
+            let found = false
+            for m in c.messages {
+                if decode_mtproto_message(m.body)? is MtprotoMessage.MsgsAck(a) {
+                    if a.msg_ids.len() == 3 { found = true }
+                }
+            }
+            found
+        },
+        _ => false,
+    }
+    assert has_ack
+}
+
+test "session gzip decompression and gunzip size limit enforcement" {
+    let ak = sess_test_key()
+    let sid: u64 = 0x2233_4455_6677_8899u64
+    let salt: u64 = 0x1234u64
+    let pad_seed: [u8; 16] = [0x11u8; 16]
+    let now_s: i64 = 1700000000i64
+    let now_ms: i64 = now_s * 1000i64 + 125i64
+
+    let raw_payload: Vec<u8> = Vec.filled(16, 0xaau8)
+    let gz: Vec<u8> = [0x1fu8, 0x8bu8, 0x08u8, 0x00u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0xffu8].to_vec()
+    gz.push(0x01u8)
+    gz.push_u16_le(16u16)
+    gz.push_u16_le(0xffffu16 ^ 16u16)
+    gz.push_bytes(raw_payload)
+    gz.push_u32_le(std.hash.crc32(raw_payload))
+    gz.push_u32_le(16u32)
+
+    let gz_tl = GzipPacked { packed_data: gz }.encode()?
+
+    let cfg_ok = SessionConfig {
+        time_offset: 0i64,
+        max_gunzip_bytes: 64,
+        max_seen_ids: 64,
+        ping_interval_secs: 0i64,
+        ping_timeout_secs: 15i64,
+        ping_disconnect_delay: 75i32,
+    }
+    let s1 = Session.new(ak, sid, salt, cfg_ok)?
+    let qid = s1.enqueue_query([1u8, 2u8, 3u8, 4u8])?
+    let out1 = s1.flush_outgoing(now_ms, pad_seed)?
+    let req_mid = decrypt_message(ak, Direction.ClientToServer, sid, out1[0])?.msg_id
+
+    let rr_gz = RpcResult { req_msg_id: req_mid, result: gz_tl.clone() }.encode()
+    let pkt1 = sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 1u64), 1u32, rr_gz)?
+    let ev1 = s1.handle_incoming(pkt1, now_ms)?
+    assert ev1.len() == 1
+    assert ev1[0] == SessionEvent.RpcResult { query_id: qid, body: raw_payload.clone() }
+
+    let pkt2 = sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 5u64), 3u32, gz_tl.clone())?
+    let ev2 = s1.handle_incoming(pkt2, now_ms)?
+    assert ev2.len() == 1
+    assert ev2[0] == SessionEvent.Update(raw_payload)
+
+    let cfg_small = SessionConfig {
+        time_offset: 0i64,
+        max_gunzip_bytes: 8,
+        max_seen_ids: 64,
+        ping_interval_secs: 0i64,
+        ping_timeout_secs: 15i64,
+        ping_disconnect_delay: 75i32,
+    }
+    let s2 = Session.new(ak, sid, salt, cfg_small)?
+    let pkt3 = sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 9u64), 1u32, gz_tl)?
+    let r_lim = try { let _ = s2.handle_incoming(pkt3, now_ms)?; false } catch { SessionError.GzipError => true, _ => false }
+    assert r_lim
+}
+
+test "session finding 1: rejected container or lone ping applies salt/time and unknown bad_msg_id is ignored" {
+    let ak = sess_test_key()
+    let sid: u64 = 0x5566_7788_99aa_bbccu64
+    let salt: u64 = 0x1111u64
+    let pad_seed: [u8; 16] = [0x22u8; 16]
+    let now_s: i64 = 1700000000i64
+    let now_ms: i64 = now_s * 1000i64 + 500i64
+
+    let s = Session.new(ak, sid, salt, SessionConfig.default_with_offset(0i64))?
+    let _ = s.enqueue_query([1u8, 2u8, 3u8, 4u8])?
+    let _ = s.enqueue_query([5u8, 6u8, 7u8, 8u8])?
+    let pkts = s.flush_outgoing(now_ms, pad_seed)?
+    assert pkts.len() == 1
+    let outer = decrypt_message(ak, Direction.ClientToServer, sid, pkts[0])?
+    assert s.in_flight_count() == 2
+
+    // Unknown bad_msg_id must NOT change salt or requeue anything
+    let bss_unk = BadMsgNotification.BadServerSalt {
+        bad_msg_id: 0x1234_5678_0000_0000u64,
+        bad_msg_seqno: 0u32,
+        error_code: 48i32,
+        new_server_salt: 0xdeadbeefu64,
+    }.encode()
+    let ev_unk = s.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 1u64), 0u32, bss_unk)?, now_ms)?
+    assert ev_unk.len() == 0
+    assert s.salt() == 0x1111u64
+    assert s.in_flight_count() == 2
+    assert s.queued_count() == 0
+
+    // bad_server_salt referencing the container's outer msg_id updates salt AND requeues both queries
+    let bss_cont = BadMsgNotification.BadServerSalt {
+        bad_msg_id: outer.msg_id,
+        bad_msg_seqno: outer.seq_no,
+        error_code: 48i32,
+        new_server_salt: 0x9999u64,
+    }.encode()
+    let ev_cont = s.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 5u64), 0u32, bss_cont)?, now_ms)?
+    assert ev_cont == [SessionEvent.SaltUpdated { new_salt: 0x9999u64 }].to_vec()
+    assert s.salt() == 0x9999u64
+    assert s.in_flight_count() == 0
+    assert s.queued_count() == 2
+
+    // Lone ping rejected by bad_msg_notification 16 still adjusts time_offset
+    let s2 = Session.new(ak, sid, salt, SessionConfig.default_with_offset(0i64))?
+    s2.enqueue_ping(77u64, 75i32, now_ms)
+    let pp = s2.flush_outgoing(now_ms, pad_seed)?
+    let p_outer = decrypt_message(ak, Direction.ClientToServer, sid, pp[0])?
+    let bmn16 = BadMsgNotification.BadMsg {
+        bad_msg_id: p_outer.msg_id,
+        bad_msg_seqno: p_outer.seq_no,
+        error_code: 16i32,
+    }.encode()
+    let ev16 = s2.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s + 200i64, 1u64), 0u32, bmn16)?, now_ms)?
+    assert ev16 == [SessionEvent.TimeOffsetUpdated { time_offset: 200i64 }].to_vec()
+    assert s2.time_offset() == 200i64
+}
+
+test "session finding 2: repeated messages are skipped & re-acked; broken inner message does not drop siblings" {
+    let ak = sess_test_key()
+    let sid: u64 = 0x3344_5566_7788_99aau64
+    let salt: u64 = 0x5678u64
+    let pad_seed: [u8; 16] = [0x33u8; 16]
+    let now_s: i64 = 1700000000i64
+    let now_ms: i64 = now_s * 1000i64 + 250i64
+
+    let s = Session.new(ak, sid, salt, SessionConfig.default_with_offset(0i64))?
+    let upd1: Vec<u8> = [0x01u8, 0x02u8, 0x03u8, 0x04u8].to_vec()
+    let upd2: Vec<u8> = [0x05u8, 0x06u8, 0x07u8, 0x08u8].to_vec()
+    let mid1 = sess_make_msg_id(now_s, 1u64)
+
+    // Deliver upd1 once, flush its ACK
+    let p1 = sess_server_encrypt(ak, salt, sid, mid1, 1u32, upd1.clone())?
+    let ev1 = s.handle_incoming(p1.clone(), now_ms)?
+    assert ev1 == [SessionEvent.Update(upd1.clone())].to_vec()
+    let _ = s.tick(now_ms + 65_000i64)
+    let _ = s.flush_outgoing(now_ms + 65_000i64, pad_seed)?
+    assert s.pending_ack_count() == 0
+
+    // Repeated outer message: produces no duplicate event, and queues ACK again!
+    let ev_dup_outer = s.handle_incoming(p1, now_ms + 65_000i64)?
+    assert ev_dup_outer.len() == 0
+    assert s.pending_ack_count() == 1
+
+    // Container holding: (a) already-seen mid1, (b) malformed gzip_packed, (c) fresh upd2
+    let bad_gz = GzipPacked { packed_data: [0xffu8, 0x00u8, 0x01u8].to_vec() }.encode()?
+    let mc = MsgContainer {
+        messages: [
+            ContainerMessage { msg_id: mid1, seq_no: 1u32, body: upd1 },
+            ContainerMessage { msg_id: sess_make_msg_id(now_s + 65i64, 5u64), seq_no: 3u32, body: bad_gz },
+            ContainerMessage { msg_id: sess_make_msg_id(now_s + 65i64, 9u64), seq_no: 5u32, body: upd2.clone() },
+        ].to_vec(),
+    }.encode()
+    let p_mc = sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s + 65i64, 13u64), 0u32, mc)?
+    let ev_mc = s.handle_incoming(p_mc, now_ms + 65_000i64)?
+    // Must deliver MalformedMessage AND fresh upd2 without dropping either!
+    assert ev_mc.len() == 2
+    assert ev_mc[0] is SessionEvent.MalformedMessage { .. }
+    assert ev_mc[1] == SessionEvent.Update(upd2)
+}
+
+test "session finding 3: msg_id carries non-zero fractional lower 32 bits from milliseconds" {
+    // At exact second boundary (ms = 0), lower 32 bits must still be non-zero and divisible by 4.
+    let id0 = make_client_msg_id_ms(1700000000_000i64, 0u64)
+    assert (id0 >> 32) == 1700000000u64
+    assert (id0 & 0xFFFF_FFFFu64) != 0u64
+    assert (id0 & 3u64) == 0u64
+
+    // At +500ms, lower 32 bits represent ~0.5s (approx 0x8000_0000)
+    let id500 = make_client_msg_id_ms(1700000000_500i64, id0)
+    assert id500 > id0
+    assert (id500 & 3u64) == 0u64
+    let frac = id500 & 0xFFFF_FFFFu64
+    assert frac >= 0x7FFF_0000u64 && frac <= 0x8001_0000u64
+
+    // Same millisecond still strictly rises by 4
+    let id500b = make_client_msg_id_ms(1700000000_500i64, id500)
+    assert id500b == id500 + 4u64
+}
+
+test "session findings 4, 5, 6: reconnect msgs_state_req, new_session_created resend, and bad_msg 17 reset" {
+    let ak = sess_test_key()
+    let sid: u64 = 0x7788_99aa_bbcc_ddeeu64
+    let salt: u64 = 0x1111u64
+    let pad_seed: [u8; 16] = [0x44u8; 16]
+    let now_s: i64 = 1700000000i64
+    let now_ms: i64 = now_s * 1000i64 + 100i64
+
+    let cfg = SessionConfig {
+        time_offset: 0i64,
+        max_gunzip_bytes: 4096,
+        max_seen_ids: 64,
+        ping_interval_secs: 0i64,
+        ping_timeout_secs: 15i64,
+        ping_disconnect_delay: 75i32,
+    }
+    let s = Session.new(ak, sid, salt, cfg)?
+    let q1 = s.enqueue_query([0x11, 0x11, 0x11, 0x11])?
+    let q2 = s.enqueue_query([0x22, 0x22, 0x22, 0x22])?
+    let pkts = s.flush_outgoing(now_ms, pad_seed)?
+    let dec = decrypt_message(ak, Direction.ClientToServer, sid, pkts[0])?
+    let mc = match decode_mtproto_message(dec.data)? {
+        MtprotoMessage.MsgContainer(c) => c,
+        _ => { assert false; MsgContainer { messages: [] } },
+    }
+    let m1 = mc.messages[0].msg_id
+    let m2 = mc.messages[1].msg_id
+
+    // Server acknowledges q1 only
+    let ack = MsgsAck { msg_ids: [m1].to_vec() }.encode()
+    let _ = s.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 1u64), 0u32, ack)?, now_ms)?
+
+    // Finding 4: on_reconnect keeps q1 waiting, sends msgs_state_req for q2 only
+    s.on_reconnect()
+    assert s.in_flight_count() == 2 // neither blindly dropped!
+    let sr_pkts = s.flush_outgoing(now_ms + 1_000i64, pad_seed)?
+    assert sr_pkts.len() == 1
+    let sr_dec = decrypt_message(ak, Direction.ClientToServer, sid, sr_pkts[0])?
+    let sr_msg = match decode_mtproto_message(sr_dec.data)? {
+        MtprotoMessage.MsgsStateReq(r) => r,
+        _ => { assert false; MsgsStateReq { msg_ids: [] } },
+    }
+    assert sr_msg.msg_ids == [m2].to_vec()
+
+    // Server answers msgs_state_info: 0x01 (unknown) for m2 -> only q2 is requeued!
+    let si = MsgsStateInfo { req_msg_id: sr_dec.msg_id, info: [0x01u8].to_vec() }.encode()?
+    let _ = s.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s + 1i64, 5u64), 0u32, si)?, now_ms + 1_000i64)?
+    assert s.in_flight_count() == 1 // q1 still waiting
+    assert s.queued_count() == 1 // q2 queued for resend
+
+    // Unanswered msgs_state_req timeout -> ConnectionDead
+    let s_to = Session.new(ak, sid, salt, cfg)?
+    let _ = s_to.enqueue_query([1, 2, 3, 4])?
+    let _ = s_to.flush_outgoing(now_ms, pad_seed)?
+    s_to.on_reconnect()
+    let _ = s_to.flush_outgoing(now_ms + 1_000i64, pad_seed)?
+    let ev_dead = s_to.tick(now_ms + 20_000i64)
+    assert ev_dead == [SessionEvent.ConnectionDead].to_vec()
+
+    // Finding 5: new_session_created with first_msg_id > old query resends old query
+    let s_nsc = Session.new(ak, sid, salt, cfg)?
+    let _ = s_nsc.enqueue_query([0xaa, 0xbb, 0xcc, 0xdd])?
+    let _ = s_nsc.flush_outgoing(now_ms, pad_seed)?
+    let _ = s_nsc.enqueue_query([0xee, 0xff, 0x00, 0x11])?
+    let p_new = s_nsc.flush_outgoing(now_ms + 2_000i64, pad_seed)?
+    let new_mid = decrypt_message(ak, Direction.ClientToServer, sid, p_new[0])?.msg_id
+    let nsc = NewSessionCreated { first_msg_id: new_mid, unique_id: 999u64, server_salt: 0x7777u64 }.encode()
+    let _ = s_nsc.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s + 2i64, 9u64), 1u32, nsc)?, now_ms + 2_000i64)?
+    assert s_nsc.in_flight_count() == 1 // newer query stayed in flight
+    assert s_nsc.queued_count() == 1   // older query (< first_msg_id) was resent
+
+    // Finding 6: bad_msg_notification 17 (msg_id too high) emits SessionResetRequired & reset_session_id switches session
+    let s17 = Session.new(ak, sid, salt, cfg)?
+    let _ = s17.enqueue_query([0x01, 0x02, 0x03, 0x04])?
+    let p17 = s17.flush_outgoing(now_ms + 500_000i64, pad_seed)?
+    let d17 = decrypt_message(ak, Direction.ClientToServer, sid, p17[0])?
+    let bmn17 = BadMsgNotification.BadMsg { bad_msg_id: d17.msg_id, bad_msg_seqno: d17.seq_no, error_code: 17i32 }.encode()
+    let ev17 = s17.handle_incoming(sess_server_encrypt(ak, salt, sid, sess_make_msg_id(now_s, 13u64), 0u32, bmn17)?, now_ms + 500_000i64)?
+    assert ev17.len() == 2
+    assert ev17[0] is SessionEvent.TimeOffsetUpdated { .. }
+    assert ev17[1] is SessionEvent.SessionResetRequired { .. }
+    s17.reset_session_id(0x9999_8888_7777_6666u64)
+    assert s17.session_id() == 0x9999_8888_7777_6666u64
+    let p17_new = s17.flush_outgoing(now_ms + 500_000i64, pad_seed)?
+    let d17_new = decrypt_message(ak, Direction.ClientToServer, 0x9999_8888_7777_6666u64, p17_new[0])?
+    assert d17_new.msg_id < d17.msg_id // lower msg_id is now on a fresh session_id
+    let _ = q1
+}
+
+test "session finding 7: full fake-server scenario guarantees every query runs once and gets one answer" {
+    let ak = sess_test_key()
+    let sid: u64 = 0xabcd_ef01_2345_6789u64
+    let initial_salt: u64 = 0x1000u64
+    let good_salt: u64 = 0x2000u64
+    let pad_seed: [u8; 16] = [0x55u8; 16]
+    let now_s: i64 = 1700000000i64
+    let now_ms: i64 = now_s * 1000i64 + 200i64
+
+    // Fake server execution counters for queries 1..=5
+    let exec_count: [u32; 6] = [0u32; 6]
+    let ans_count: [u32; 6] = [0u32; 6]
+    let srv_seq: u32 = 0u32
+    let srv_low: u64 = 1u64
+
+    let s = Session.new(ak, sid, initial_salt, SessionConfig.default_with_offset(0i64))?
+
+    // Stage 1: Client sends container of 3 queries with stale salt -> server rejects outer container with bad_server_salt
+    let q1 = s.enqueue_query([1u8, 0u8, 0u8, 0u8])?
+    let q2 = s.enqueue_query([2u8, 0u8, 0u8, 0u8])?
+    let q3 = s.enqueue_query([3u8, 0u8, 0u8, 0u8])?
+    let p_stage1 = s.flush_outgoing(now_ms, pad_seed)?
+    assert p_stage1.len() == 1
+    let d1 = decrypt_message(ak, Direction.ClientToServer, sid, p_stage1[0])?
+    assert d1.salt == initial_salt
+
+    // Fake server refuses container due to bad salt (does NOT run q1..q3)
+    let bss = BadMsgNotification.BadServerSalt {
+        bad_msg_id: d1.msg_id,
+        bad_msg_seqno: d1.seq_no,
+        error_code: 48i32,
+        new_server_salt: good_salt,
+    }.encode()
+    let ev_bss = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, sess_make_msg_id(now_s, srv_low), srv_seq, bss)?, now_ms)?
+    srv_low += 4u64
+    assert ev_bss == [SessionEvent.SaltUpdated { new_salt: good_salt }].to_vec()
+    assert s.queued_count() == 3
+
+    // Client resends container with good_salt; fake server executes q1, q2, q3 once each
+    let p_stage2 = s.flush_outgoing(now_ms + 500i64, pad_seed)?
+    assert p_stage2.len() == 1
+    let d2 = decrypt_message(ak, Direction.ClientToServer, sid, p_stage2[0])?
+    assert d2.salt == good_salt
+    let mc2 = match decode_mtproto_message(d2.data)? {
+        MtprotoMessage.MsgContainer(c) => c,
+        _ => { assert false; MsgContainer { messages: [] } },
+    }
+    assert mc2.messages.len() == 3
+    for m in mc2.messages {
+        let tag = m.body[0].to_u64()
+        exec_count[tag] += 1u32
+    }
+
+    // Stage 2: Server replies with q1's answer alone, then a container containing a REPEATED q1 answer + q2 + q3
+    let r1_body = RpcResult { req_msg_id: mc2.messages[0].msg_id, result: [0xA1u8, 0u8, 0u8, 0u8].to_vec() }.encode()
+    let r2_body = RpcResult { req_msg_id: mc2.messages[1].msg_id, result: [0xA2u8, 0u8, 0u8, 0u8].to_vec() }.encode()
+    let r3_body = RpcResult { req_msg_id: mc2.messages[2].msg_id, result: [0xA3u8, 0u8, 0u8, 0u8].to_vec() }.encode()
+
+    let r1_mid = sess_make_msg_id(now_s + 1i64, srv_low)
+    srv_low += 4u64
+    srv_seq += 1u32
+    let r1_seq = srv_seq
+    srv_seq += 1u32
+    let ev_r1 = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, r1_mid, r1_seq, r1_body.clone())?, now_ms + 1_000i64)?
+    for ev in ev_r1 {
+        if ev is SessionEvent.RpcResult { query_id, .. } { ans_count[query_id] += 1u32 }
+    }
+
+    let r2_mid = sess_make_msg_id(now_s + 1i64, srv_low); srv_low += 4u64
+    let r2_seq = srv_seq + 1u32; srv_seq += 2u32
+    let r3_mid = sess_make_msg_id(now_s + 1i64, srv_low); srv_low += 4u64
+    let r3_seq = srv_seq + 1u32; srv_seq += 2u32
+    let cmid = sess_make_msg_id(now_s + 1i64, srv_low); srv_low += 4u64
+    let srv_mc = MsgContainer {
+        messages: [
+            ContainerMessage { msg_id: r1_mid, seq_no: r1_seq, body: r1_body }, // repeated!
+            ContainerMessage { msg_id: r2_mid, seq_no: r2_seq, body: r2_body },
+            ContainerMessage { msg_id: r3_mid, seq_no: r3_seq, body: r3_body },
+        ].to_vec(),
+    }.encode()
+    let ev_r23 = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, cmid, srv_seq, srv_mc)?, now_ms + 1_200i64)?
+    for ev in ev_r23 {
+        if ev is SessionEvent.RpcResult { query_id, .. } { ans_count[query_id] += 1u32 }
+    }
+
+    // Stage 3: Client sends q4 and q5. Server receives & acks q4 (runs once), drops q5 (never received).
+    let q4 = s.enqueue_query([4u8, 0u8, 0u8, 0u8])?
+    let q5 = s.enqueue_query([5u8, 0u8, 0u8, 0u8])?
+    let p_stage3 = s.flush_outgoing(now_ms + 2_000i64, pad_seed)?
+    let d3 = decrypt_message(ak, Direction.ClientToServer, sid, p_stage3[0])?
+    let mc3 = match decode_mtproto_message(d3.data)? {
+        MtprotoMessage.MsgContainer(c) => c,
+        _ => { assert false; MsgContainer { messages: [] } },
+    }
+    let m4 = mc3.messages[0].msg_id
+    let m5 = mc3.messages[1].msg_id
+    exec_count[4] += 1u32 // server received q4
+    // Server acks q4 before link drops
+    let ack4 = MsgsAck { msg_ids: [m4].to_vec() }.encode()
+    let _ = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, sess_make_msg_id(now_s + 2i64, srv_low), srv_seq, ack4)?, now_ms + 2_100i64)?
+    srv_low += 4u64
+
+    // Connection drops and reconnects!
+    s.on_reconnect()
+    let p_reconn = s.flush_outgoing(now_ms + 3_000i64, pad_seed)?
+    assert p_reconn.len() == 1
+    let d_sr = decrypt_message(ak, Direction.ClientToServer, sid, p_reconn[0])?
+    let sr_req_mid = d_sr.msg_id
+    // Server answers msgs_state_info: m5 is unknown (0x01)
+    let si = MsgsStateInfo { req_msg_id: sr_req_mid, info: [0x01u8].to_vec() }.encode()?
+    let _ = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, sess_make_msg_id(now_s + 3i64, srv_low), srv_seq, si)?, now_ms + 3_100i64)?
+    srv_low += 4u64
+
+    // Client resends ONLY q5 (never q4!)
+    let p_q5 = s.flush_outgoing(now_ms + 3_200i64, pad_seed)?
+    assert p_q5.len() == 1
+    let d_q5 = decrypt_message(ak, Direction.ClientToServer, sid, p_q5[0])?
+    // Find q5's new msg_id (might be alone or in container with ACKs)
+    let m5_new: u64 = match decode_mtproto_message(d_q5.data)? {
+        MtprotoMessage.MsgContainer(c) => {
+            let found = 0u64
+            for m in c.messages {
+                if m.body.len() == 4 && m.body[0] == 5u8 { found = m.msg_id }
+            }
+            found
+        },
+        MtprotoMessage.Raw(b) => {
+            assert b[0] == 5u8
+            d_q5.msg_id
+        },
+        _ => { assert false; 0u64 },
+    }
+    assert m5_new != 0u64
+    exec_count[5] += 1u32 // server executes q5 once
+
+    // Server delivers answers for q4 (under original m4) and q5 (under m5_new)
+    let r4_body = RpcResult { req_msg_id: m4, result: [0xA4u8, 0u8, 0u8, 0u8].to_vec() }.encode()
+    let r5_body = RpcResult { req_msg_id: m5_new, result: [0xA5u8, 0u8, 0u8, 0u8].to_vec() }.encode()
+    let ev4 = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, sess_make_msg_id(now_s + 4i64, srv_low), srv_seq + 1u32, r4_body)?, now_ms + 4_000i64)?
+    srv_low += 4u64; srv_seq += 2u32
+    let ev5 = s.handle_incoming(sess_server_encrypt(ak, good_salt, sid, sess_make_msg_id(now_s + 4i64, srv_low), srv_seq + 1u32, r5_body)?, now_ms + 4_100i64)?
+    for ev in ev4 { if ev is SessionEvent.RpcResult { query_id, .. } { ans_count[query_id] += 1u32 } }
+    for ev in ev5 { if ev is SessionEvent.RpcResult { query_id, .. } { ans_count[query_id] += 1u32 } }
+
+    // Verify invariant: EVERY query q1..q5 ran on the fake server EXACTLY ONCE and got EXACTLY ONE answer!
+    assert q1 == 1u64 && q2 == 2u64 && q3 == 3u64 && q4 == 4u64 && q5 == 5u64
+    for i in 1..6 {
+        assert exec_count[i] == 1u32
+        assert ans_count[i] == 1u32
+    }
+    assert s.in_flight_count() == 0
+    let _ = m5
+}
+
+/// A session with two queries on their way in one container, whose msg_id comes with it.
+priv fn sess_two_on_the_way(now_ms: i64) -> (Session, u64, Vec<u64>) fails { SessionError, KdfError, WireError } {
+    let s = Session.new(sess_test_key(), 9u64, 1u64, SessionConfig.default_with_offset(0i64))?
+    let _ = s.enqueue_query([1u8, 0u8, 0u8, 0u8])?
+    let _ = s.enqueue_query([2u8, 0u8, 0u8, 0u8])?
+    let sent = s.flush_outgoing(now_ms, [7u8; 16])?
+    let outer = decrypt_message(sess_test_key(), Direction.ClientToServer, 9u64, sent[0])?
+    let inner: Vec<u64> = []
+    if decode_mtproto_message(outer.data)? is MtprotoMessage.MsgContainer(c) { for m in c.messages { inner.push(m.msg_id) } }
+    (move s, outer.msg_id, inner)
+}
+
+test "session: a refused container ends all its queries" {
+    let now_ms: i64 = 1700000000_375i64
+    let (s, container, _) = sess_two_on_the_way(now_ms)?
+    let note = BadMsgNotification.BadMsg { bad_msg_id: container, bad_msg_seqno: 4u32, error_code: 64i32 }.encode()
+    let events = s.handle_incoming(sess_server_encrypt(sess_test_key(), 1u64, 9u64, sess_make_msg_id(1700000000i64, 1u64), 0u32, note)?, now_ms)?
+    assert events == [SessionEvent.QueryFailed { query_id: 1u64, error_code: 64i32 }, SessionEvent.QueryFailed { query_id: 2u64, error_code: 64i32 }]
+    assert s.in_flight_count() == 0
+}
+
+test "session: an unreadable answer ends its query and leaves the others alone" {
+    let now_ms: i64 = 1700000000_375i64
+    let (s, _, ids) = sess_two_on_the_way(now_ms)?
+    let broken: Vec<u8> = []
+    broken.push_u32_le(TL_GZIP_PACKED)
+    broken.push_bytes([4u8, 1u8, 2u8, 3u8, 4u8, 0u8, 0u8, 0u8]) // four bytes that are no gzip
+    let both = MsgContainer { messages: [
+        ContainerMessage { msg_id: sess_make_msg_id(1700000000i64, 1u64), seq_no: 1u32, body: RpcResult { req_msg_id: ids[0], result: broken }.encode() },
+        ContainerMessage { msg_id: sess_make_msg_id(1700000000i64, 5u64), seq_no: 3u32, body: RpcResult { req_msg_id: ids[1], result: [9u8, 9u8, 9u8, 9u8].to_vec() }.encode() },
+    ] }.encode()
+    let events = s.handle_incoming(sess_server_encrypt(sess_test_key(), 1u64, 9u64, sess_make_msg_id(1700000000i64, 9u64), 4u32, both)?, now_ms)?
+    assert events.contains(SessionEvent.QueryFailed { query_id: 1u64, error_code: ANSWER_UNREADABLE })
+    assert events.contains(SessionEvent.RpcResult { query_id: 2u64, body: [9u8, 9u8, 9u8, 9u8].to_vec() })
+    assert s.in_flight_count() == 0
+}
+
+test "session: what came before a broken container item is still delivered" {
+    let now_ms: i64 = 1700000000_375i64
+    let (s, _, ids) = sess_two_on_the_way(now_ms)?
+    let both = MsgContainer { messages: [
+        ContainerMessage { msg_id: sess_make_msg_id(1700000000i64, 1u64), seq_no: 1u32, body: RpcResult { req_msg_id: ids[0], result: [9u8, 9u8, 9u8, 9u8].to_vec() }.encode() },
+        ContainerMessage { msg_id: sess_make_msg_id(1700000000i64, 4u64), seq_no: 3u32, body: [1u8, 1u8, 1u8, 1u8].to_vec() }, // even: not from a server
+    ] }.encode()
+    let events = s.handle_incoming(sess_server_encrypt(sess_test_key(), 1u64, 9u64, sess_make_msg_id(1700000000i64, 9u64), 4u32, both)?, now_ms)?
+    assert events.len() == 2
+    assert events[0] == SessionEvent.RpcResult { query_id: 1u64, body: [9u8, 9u8, 9u8, 9u8].to_vec() }
+    assert events[1] is .MalformedMessage { .. }
+}
+
+test "session: a refused salt drops the cached ones, and a refused question is asked again" {
+    let now_ms: i64 = 1700000000_375i64
+    let (s, _, _) = sess_two_on_the_way(now_ms)?
+    let salts = FutureSalts { req_msg_id: 1u64, now: 1700000000i32, salts: [FutureSalt { valid_since: 1699999000i32, valid_until: 1700009000i32, salt: 5u64 }] }.encode()
+    let _ = s.handle_incoming(sess_server_encrypt(sess_test_key(), 1u64, 9u64, sess_make_msg_id(1700000000i64, 1u64), 0u32, salts)?, now_ms)?
+    assert s.salt() == 5u64
+    s.on_reconnect()
+    let asked = decrypt_message(sess_test_key(), Direction.ClientToServer, 9u64, s.flush_outgoing(now_ms, [7u8; 16])?[0])?
+    let refused = BadMsgNotification.BadServerSalt { bad_msg_id: asked.msg_id, bad_msg_seqno: asked.seq_no, error_code: 48i32, new_server_salt: 6u64 }.encode()
+    let _ = s.handle_incoming(sess_server_encrypt(sess_test_key(), 5u64, 9u64, sess_make_msg_id(1700000000i64, 5u64), 0u32, refused)?, now_ms)?
+    let again = decrypt_message(sess_test_key(), Direction.ClientToServer, 9u64, s.flush_outgoing(now_ms, [7u8; 16])?[0])?
+    assert s.salt() == 6u64
+    assert decode_mtproto_message(again.data)? is .MsgsStateReq(_)
+    // The queries themselves were not sent twice.
+    assert s.in_flight_count() == 2
+}

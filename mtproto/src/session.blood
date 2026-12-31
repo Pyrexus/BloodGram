@@ -1,0 +1,1128 @@
+/// Pure encrypted MTProto 2.0 session state machine.
+///
+/// Covers `msg_id` generation (fractional millisecond low 32 bits, strictly rising, divisible by 4),
+/// `seq_no` tracking, `msg_container` packing and unpacking, bounded `gzip_packed` decompression,
+/// batched `msgs_ack`, `bad_server_salt`, `bad_msg_notification` (16, 17, 20, 32, 33, etc.),
+/// `new_session_created`, `msgs_state_req` / `msgs_state_info` / `msgs_all_info`,
+/// `msg_detailed_info`, `msg_resend_req`, `rpc_result` / `rpc_error`, safe reconnect recovery
+/// (never double-executing acknowledged or server-known queries), `rpc_drop_answer` cancellation,
+/// `ping_delay_disconnect`, `future_salts`, and replay/window checks.
+namespace bloodgram.mtproto
+
+/// Maximum messages packed into a single outgoing `msg_container` (Telegram limit is 1020).
+pub const MAX_CONTAINER_MESSAGES: u64 = 1020
+
+/// Maximum approximate serialized payload size for a single outgoing `msg_container` (1 MiB).
+pub const MAX_CONTAINER_BYTES: u64 = 1024 * 1024
+
+/// Default maximum decompressed size for `gzip_packed` payloads (16 MiB).
+pub const DEFAULT_MAX_GUNZIP_BYTES: u64 = 16 * 1024 * 1024
+
+/// Default number of recent incoming `msg_id`s retained for replay/duplicate rejection.
+pub const DEFAULT_MAX_SEEN_IDS: u64 = 512
+
+/// Maximum number of recently sent outer messages (containers, queries, service messages)
+/// tracked for `bad_msg_notification` / `bad_server_salt` validation and container requeueing.
+pub const DEFAULT_MAX_SENT_HISTORY: u64 = 256
+
+/// Default count of pending ACKs that triggers an immediate standalone `msgs_ack`.
+pub const DEFAULT_ACK_BATCH_THRESHOLD: u64 = 16
+
+/// Default maximum delay (seconds) before flushing pending ACKs.
+pub const DEFAULT_ACK_MAX_DELAY_SECS: i64 = 60i64
+
+/// Default periodic ping interval (seconds).
+pub const DEFAULT_PING_INTERVAL_SECS: i64 = 60i64
+
+/// Default ping timeout (seconds) after which `SessionEvent.ConnectionDead` is emitted.
+pub const DEFAULT_PING_TIMEOUT_SECS: i64 = 15i64
+
+/// Default timeout (seconds) for an unanswered `msgs_state_req` after reconnect.
+pub const DEFAULT_STATE_REQ_TIMEOUT_SECS: i64 = 15i64
+
+/// Default `disconnect_delay` sent in `ping_delay_disconnect` (seconds).
+pub const DEFAULT_PING_DISCONNECT_DELAY: i32 = 75i32
+
+/// The `error_code` of a `QueryFailed` whose answer arrived but could not be read.
+pub const ANSWER_UNREADABLE: i32 = -1i32
+
+/// Configuration for an encrypted MTProto 2.0 `Session`.
+@derive(Copy, Eq, Show)
+pub struct SessionConfig {
+    /// Initial server time offset (`server_time - local_time` in seconds).
+    pub time_offset: i64
+    /// Maximum allowed decompressed byte size for `gzip_packed` messages and `rpc_result` bodies.
+    pub max_gunzip_bytes: u64
+    /// Maximum number of recent incoming `msg_id`s tracked for replay/duplicate rejection.
+    pub max_seen_ids: u64
+    /// Periodic `ping_delay_disconnect` interval in seconds (`0` disables automatic pings).
+    pub ping_interval_secs: i64
+    /// Seconds to wait for `pong` before emitting `SessionEvent.ConnectionDead`.
+    pub ping_timeout_secs: i64
+    /// `disconnect_delay` parameter for `ping_delay_disconnect`.
+    pub ping_disconnect_delay: i32
+}
+
+/// Returns a `SessionConfig` with standard MTProto defaults.
+pub fn SessionConfig.default_with_offset(time_offset: i64) -> SessionConfig {
+    SessionConfig {
+        time_offset,
+        max_gunzip_bytes: DEFAULT_MAX_GUNZIP_BYTES,
+        max_seen_ids: DEFAULT_MAX_SEEN_IDS,
+        ping_interval_secs: DEFAULT_PING_INTERVAL_SECS,
+        ping_timeout_secs: DEFAULT_PING_TIMEOUT_SECS,
+        ping_disconnect_delay: DEFAULT_PING_DISCONNECT_DELAY,
+    }
+}
+
+/// Events produced by `Session` for the caller (never contains key material).
+@derive(Eq, Show)
+pub enum SessionEvent {
+    /// Successful RPC response for `query_id` (raw TL bytes, already de-gzipped if needed).
+    RpcResult { query_id: u64, body: Vec<u8> },
+    /// Server returned `rpc_error` for `query_id`.
+    RpcError { query_id: u64, error_code: i32, error_message: str },
+    /// Server rejected `query_id` via `bad_msg_notification` with a non-recoverable error code.
+    QueryFailed { query_id: u64, error_code: i32 },
+    /// Server sent an unsolicited API-layer object (e.g. updates).
+    Update(Vec<u8>),
+    /// Server created a new session; caller should treat updates as potentially missed.
+    NewSessionCreated { first_msg_id: u64, unique_id: u64, server_salt: u64 },
+    /// Active server salt was updated (from `bad_server_salt` or `future_salts`).
+    SaltUpdated { new_salt: u64 },
+    /// Local-to-server clock offset was adjusted (from `bad_msg_notification` 16/17).
+    TimeOffsetUpdated { time_offset: i64 },
+    /// Server returned future salts.
+    FutureSalts(Vec<FutureSalt>),
+    /// Server answered a ping.
+    Pong { ping_id: u64 },
+    /// One inner message inside a container could not be decoded; other messages were still delivered.
+    MalformedMessage { msg_id: u64, detail: str },
+    /// The session cannot continue on the current `session_id` (e.g. `bad_msg_notification` 17
+    /// msg_id too high, or an unanswered `msgs_state_req` timed out). Caller should reset the
+    /// session with a fresh `session_id` (or call `Session.reset_session_id`) and reconnect.
+    SessionResetRequired { reason: str },
+    /// Ping timed out without a `pong`; caller should reconnect.
+    ConnectionDead,
+}
+
+/// Errors returned by `Session` operations (never contains key material).
+@derive(Copy, Eq, Show)
+pub enum SessionError {
+    /// `auth_key` must be 256 bytes.
+    InvalidAuthKeyLength { got: u64 },
+    /// Outgoing payload is empty or not 4-byte aligned.
+    InvalidPayloadLength { got: u64 },
+    /// Incoming packet failed MTProto 2.0 decryption or header checks.
+    DecryptFailed(KdfError),
+    /// Incoming message `msg_id` is outside the `-300s..+30s` server time window.
+    MsgIdOutOfWindow,
+    /// Incoming `msg_id` was already processed or is older than the replay window.
+    DuplicateMsgId,
+    /// Inner container message violated MTProto rules (non-odd `msg_id`, `inner >= outer`, or nested container).
+    InvalidContainer,
+    /// `gzip_packed` decompression failed or exceeded `max_gunzip_bytes`.
+    GzipError,
+    /// Underlying TL wire decoding error.
+    Wire(WireError),
+}
+
+priv struct QueuedOutgoing {
+    pub query_id: Option<u64>
+    pub content_related: bool
+    pub body: Vec<u8>
+    /// Non-empty when this outgoing service message is a `msgs_state_req` querying these `msg_id`s.
+    pub state_req_targets: Vec<u64>
+}
+
+priv struct InFlightQuery {
+    pub query_id: u64
+    pub msg_id: u64
+    pub container_msg_id: u64
+    pub seq_no: u32
+    pub body: Vec<u8>
+    pub acked: bool
+}
+
+priv struct SentRecord {
+    pub outer_msg_id: u64
+    pub inner_msg_ids: Vec<u64>
+}
+
+priv struct PendingStateReq {
+    pub req_msg_id: u64
+    pub target_msg_ids: Vec<u64>
+    pub sent_at_ms: i64
+}
+
+/// Pure encrypted MTProto 2.0 session state machine.
+pub struct Session {
+    priv auth_key: Vec<u8>
+    priv session_id: u64
+    priv salt: u64
+    priv cfg: SessionConfig
+    priv time_offset: i64
+    priv last_msg_id: u64
+    priv content_seq: u32
+    priv next_query_id: u64
+    priv next_ping_id: u64
+    priv outgoing: Vec<QueuedOutgoing>
+    priv in_flight: Vec<InFlightQuery>
+    priv sent_history: Vec<SentRecord>
+    priv pending_state_reqs: Vec<PendingStateReq>
+    priv pending_acks: Vec<u64>
+    priv oldest_ack_time_ms: Option<i64>
+    priv seen_ids: Vec<u64>
+    priv min_seen_id: u64
+    priv future_salts: Vec<FutureSalt>
+    priv last_ping_time_ms: Option<i64>
+    priv pending_ping_id: Option<u64>
+    priv pending_ping_sent_at_ms: i64
+}
+
+/// Creates a new encrypted `Session` for a 256-byte `auth_key`, random `session_id`, and `initial_salt`.
+pub fn Session.new(
+    auth_key: [u8],
+    session_id: u64,
+    initial_salt: u64,
+    cfg: SessionConfig,
+) -> Session fails { SessionError } {
+    if auth_key.len() != 256 {
+        fail SessionError.InvalidAuthKeyLength { got: auth_key.len() }
+    }
+    Session {
+        auth_key: auth_key.to_vec(),
+        session_id,
+        salt: initial_salt,
+        cfg,
+        time_offset: cfg.time_offset,
+        last_msg_id: 0u64,
+        content_seq: 0u32,
+        next_query_id: 1u64,
+        next_ping_id: 1u64,
+        outgoing: [],
+        in_flight: [],
+        sent_history: [],
+        pending_state_reqs: [],
+        pending_acks: [],
+        oldest_ack_time_ms: .None,
+        seen_ids: [],
+        min_seen_id: 0u64,
+        future_salts: [],
+        last_ping_time_ms: .None,
+        pending_ping_id: .None,
+        pending_ping_sent_at_ms: 0i64,
+    }
+}
+
+/// Returns the currently active 64-bit server `salt`.
+pub fn Session.salt(s: Session) -> u64 { s.salt }
+
+/// Returns the active 64-bit `session_id`.
+pub fn Session.session_id(s: Session) -> u64 { s.session_id }
+
+/// Returns the current `server_time - local_time` offset in seconds.
+pub fn Session.time_offset(s: Session) -> i64 { s.time_offset }
+
+/// Returns the number of pending outgoing messages waiting for `flush_outgoing`.
+pub fn Session.queued_count(s: Session) -> u64 { s.outgoing.len() }
+
+/// Returns the number of unanswered in-flight RPC queries.
+pub fn Session.in_flight_count(s: Session) -> u64 { s.in_flight.len() }
+
+/// Returns the number of pending outgoing `msgs_ack` IDs.
+pub fn Session.pending_ack_count(s: Session) -> u64 { s.pending_acks.len() }
+
+/// Switches to a fresh `new_session_id` (e.g., after `bad_msg_notification` 17 / `SessionResetRequired`),
+/// resets `last_msg_id`, `content_seq`, replay tracking, and sent history, and requeues all
+/// unanswered in-flight queries so they can be sent on the new session without violating monotonic `msg_id`.
+pub fn Session.reset_session_id(mut s: Session, new_session_id: u64) {
+    let to_resend: Vec<QueuedOutgoing> = []
+    for q in s.in_flight {
+        to_resend.push(QueuedOutgoing {
+            query_id: .Some(q.query_id),
+            content_related: true,
+            body: q.body.clone(),
+            state_req_targets: [],
+        })
+    }
+    s.session_id = new_session_id
+    s.last_msg_id = 0u64
+    s.content_seq = 0u32
+    s.in_flight = []
+    s.sent_history = []
+    s.pending_state_reqs = []
+    s.pending_acks = []
+    s.oldest_ack_time_ms = .None
+    s.seen_ids = []
+    s.min_seen_id = 0u64
+    s.pending_ping_id = .None
+    for item in to_resend {
+        s.outgoing.push(QueuedOutgoing {
+            query_id: item.query_id,
+            content_related: item.content_related,
+            body: item.body.clone(),
+            state_req_targets: [],
+        })
+    }
+}
+
+/// Enqueues a content-related RPC query (raw TL bytes) and returns its caller `query_id`.
+pub fn Session.enqueue_query(mut s: Session, body: [u8]) -> u64 fails { SessionError } {
+    if body.len() == 0 || body.len() % 4 != 0 {
+        fail SessionError.InvalidPayloadLength { got: body.len() }
+    }
+    let qid = s.next_query_id
+    s.next_query_id += 1u64
+    s.outgoing.push(QueuedOutgoing {
+        query_id: .Some(qid),
+        content_related: true,
+        body: body.to_vec(),
+        state_req_targets: [],
+    })
+    qid
+}
+
+/// Enqueues a `get_future_salts` request and returns its `query_id`.
+pub fn Session.request_future_salts(mut s: Session, num: i32) -> u64 {
+    let qid = s.next_query_id
+    s.next_query_id += 1u64
+    s.outgoing.push(QueuedOutgoing {
+        query_id: .Some(qid),
+        content_related: false,
+        body: GetFutureSalts { num }.encode(),
+        state_req_targets: [],
+    })
+    qid
+}
+
+/// Enqueues a `ping_delay_disconnect` message (non-content-related) and records it as pending.
+pub fn Session.enqueue_ping(mut s: Session, ping_id: u64, disconnect_delay: i32, now_unix_ms: i64) {
+    s.outgoing.push(QueuedOutgoing {
+        query_id: .None,
+        content_related: false,
+        body: PingDelayDisconnect { ping_id, disconnect_delay }.encode(),
+        state_req_targets: [],
+    })
+    s.pending_ping_id = .Some(ping_id)
+    s.pending_ping_sent_at_ms = now_unix_ms
+    s.last_ping_time_ms = .Some(now_unix_ms)
+}
+
+/// Cancels a queued or in-flight query by `query_id`. If it was already sent, enqueues `rpc_drop_answer`.
+pub fn Session.cancel_query(mut s: Session, query_id: u64) -> bool {
+    let i: u64 = 0
+    while i < s.outgoing.len() {
+        if s.outgoing[i].query_id == .Some(query_id) {
+            try { let _ = s.outgoing.remove(i)? } catch { std.NotFound { .. } => {} }
+            return true
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < s.in_flight.len() {
+        if s.in_flight[j].query_id == query_id {
+            let req_msg_id = s.in_flight[j].msg_id
+            try { let _ = s.in_flight.remove(j)? } catch { std.NotFound { .. } => {} }
+            s.outgoing.push(QueuedOutgoing {
+                query_id: .None,
+                content_related: true,
+                body: RpcDropAnswerReq { req_msg_id }.encode(),
+                state_req_targets: [],
+            })
+            return true
+        }
+        j += 1
+    }
+    false
+}
+
+/// Handles a transport reconnect on the same MTProto session without double-executing queries:
+/// - Queries already acknowledged (`acked == true`) remain in-flight waiting for the server to
+///   re-deliver their answers.
+/// - Unacknowledged in-flight queries are probed via `msgs_state_req` instead of being blindly
+///   resent under new `msg_id`s; only those the server reports as unknown are later resent.
+pub fn Session.on_reconnect(mut s: Session) {
+    s.pending_ping_id = .None
+    s.pending_state_reqs = []
+    let unknown_ids: Vec<u64> = []
+    for q in s.in_flight {
+        if !q.acked {
+            unknown_ids.push(q.msg_id)
+        }
+    }
+    if unknown_ids.len() > 0u64 {
+        let req_body = MsgsStateReq { msg_ids: unknown_ids.clone() }.encode()
+        s.outgoing.push(QueuedOutgoing {
+            query_id: .None,
+            content_related: false,
+            body: req_body,
+            state_req_targets: unknown_ids,
+        })
+    }
+}
+
+priv fn session_next_msg_id(mut s: Session, now_unix_ms: i64) -> u64 {
+    let adj_ms = now_unix_ms + s.time_offset * 1000i64
+    let mid = make_client_msg_id_ms(adj_ms, s.last_msg_id)
+    s.last_msg_id = mid
+    mid
+}
+
+priv fn session_next_seq_no(mut s: Session, content_related: bool) -> u32 {
+    if content_related {
+        let seq = s.content_seq * 2u32 + 1u32
+        s.content_seq += 1u32
+        seq
+    } else {
+        s.content_seq * 2u32
+    }
+}
+
+priv fn session_record_sent(mut s: Session, outer_msg_id: u64, inner_msg_ids: Vec<u64>) {
+    s.sent_history.push(SentRecord { outer_msg_id, inner_msg_ids: inner_msg_ids.clone() })
+    if s.sent_history.len() > DEFAULT_MAX_SENT_HISTORY {
+        try { let _ = s.sent_history.remove(0u64)? } catch { std.NotFound { .. } => {} }
+    }
+}
+
+priv fn session_find_sent_record(s: Session, bad_msg_id: u64) -> Option<Vec<u64>> {
+    for rec in s.sent_history {
+        if rec.outer_msg_id == bad_msg_id {
+            return .Some(rec.inner_msg_ids.clone())
+        }
+        for inner in rec.inner_msg_ids {
+            if inner == bad_msg_id {
+                return .Some([bad_msg_id].to_vec())
+            }
+        }
+    }
+    .None
+}
+
+priv fn session_maybe_rotate_salt(mut s: Session, now_unix_ms: i64) -> Option<u64> {
+    let srv_now = (now_unix_ms / 1000i64) + s.time_offset
+    for fs in s.future_salts {
+        if fs.valid_since.to_i64() <= srv_now && srv_now < fs.valid_until.to_i64() {
+            if fs.salt != s.salt {
+                s.salt = fs.salt
+                return .Some(fs.salt)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn session_queue_ack(mut s: Session, msg_id: u64, now_unix_ms: i64) {
+    for existing in s.pending_acks {
+        if existing == msg_id { return }
+    }
+    s.pending_acks.push(msg_id)
+    if s.oldest_ack_time_ms is .None {
+        s.oldest_ack_time_ms = .Some(now_unix_ms)
+    }
+}
+
+/// Advances timers at `now_unix_ms` (Unix milliseconds):
+/// - rotates active salt from cached `future_salts` if a newer salt is valid
+/// - flushes pending ACKs if `DEFAULT_ACK_MAX_DELAY_SECS` elapsed
+/// - schedules periodic `ping_delay_disconnect`
+/// - emits `SessionEvent.ConnectionDead` if an outstanding ping timed out
+/// - emits `SessionEvent.ConnectionDead` if an unanswered `msgs_state_req` timed out
+pub fn Session.tick(mut s: Session, now_unix_ms: i64) -> Vec<SessionEvent> {
+    let events: Vec<SessionEvent> = []
+    if session_maybe_rotate_salt(mut s, now_unix_ms) is .Some(new_salt) {
+        events.push(SessionEvent.SaltUpdated { new_salt })
+    }
+    // Check unanswered msgs_state_req timeouts
+    let state_timed_out = false
+    for sr in s.pending_state_reqs {
+        if now_unix_ms - sr.sent_at_ms >= DEFAULT_STATE_REQ_TIMEOUT_SECS * 1000i64 {
+            state_timed_out = true
+            break
+        }
+    }
+    if state_timed_out {
+        s.pending_state_reqs = []
+        events.push(SessionEvent.ConnectionDead)
+    }
+    if s.pending_ping_id is .Some(_) {
+        if now_unix_ms - s.pending_ping_sent_at_ms >= s.cfg.ping_timeout_secs * 1000i64 {
+            s.pending_ping_id = .None
+            events.push(SessionEvent.ConnectionDead)
+        }
+    } else if s.cfg.ping_interval_secs > 0i64 {
+        let due = match s.last_ping_time_ms {
+            .None => true,
+            .Some(t) => now_unix_ms - t >= s.cfg.ping_interval_secs * 1000i64,
+        }
+        if due {
+            let pid = s.next_ping_id
+            s.next_ping_id += 1u64
+            s.enqueue_ping(pid, s.cfg.ping_disconnect_delay, now_unix_ms)
+        }
+    }
+    if s.pending_acks.len() > 0u64 {
+        let flush_acks = if s.pending_acks.len() >= DEFAULT_ACK_BATCH_THRESHOLD {
+            true
+        } else {
+            match s.oldest_ack_time_ms {
+                .Some(t) => now_unix_ms - t >= DEFAULT_ACK_MAX_DELAY_SECS * 1000i64,
+                .None => false,
+            }
+        }
+        if flush_acks {
+            let ack_ids = s.pending_acks.clone()
+            s.pending_acks = []
+            s.oldest_ack_time_ms = .None
+            s.outgoing.push(QueuedOutgoing {
+                query_id: .None,
+                content_related: false,
+                body: MsgsAck { msg_ids: ack_ids }.encode(),
+                state_req_targets: [],
+            })
+        }
+    }
+    events
+}
+
+priv fn derive_pad_bytes(pad_seed: [u8], counter: u64, pad_len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(pad_len)
+    let block: u64 = 0
+    while out.len() < pad_len {
+        let h = std.crypto.Sha256.new()
+        h.update(pad_seed)
+        let ctr_b: [u8; 8] = [0u8; 8]
+        std.bytes.store_u64_le_slice(mut ctr_b, 0, counter)
+        h.update(ctr_b)
+        let blk_b: [u8; 8] = [0u8; 8]
+        std.bytes.store_u64_le_slice(mut blk_b, 0, block)
+        h.update(blk_b)
+        let d = h.finish()
+        for b in d {
+            if out.len() < pad_len { out.push(b) }
+        }
+        block += 1
+    }
+    out
+}
+
+/// Encrypts and drains all queued outgoing messages (plus any pending ACKs when messages are sent
+/// or when the ACK batch threshold is reached), bundling multiple messages into `msg_container`
+/// within `MAX_CONTAINER_MESSAGES` and `MAX_CONTAINER_BYTES`.
+/// Caller supplies `now_unix_ms` (Unix milliseconds) and at least 16 random bytes in `pad_seed`.
+pub fn Session.flush_outgoing(
+    mut s: Session,
+    now_unix_ms: i64,
+    pad_seed: [u8],
+) -> Vec<Vec<u8>> fails { SessionError } {
+    let _ = session_maybe_rotate_salt(mut s, now_unix_ms)
+    if s.pending_acks.len() > 0u64 && (s.outgoing.len() > 0u64 || s.pending_acks.len() >= DEFAULT_ACK_BATCH_THRESHOLD) {
+        let ack_ids = s.pending_acks.clone()
+        s.pending_acks = []
+        s.oldest_ack_time_ms = .None
+        s.outgoing.push(QueuedOutgoing {
+            query_id: .None,
+            content_related: false,
+            body: MsgsAck { msg_ids: ack_ids }.encode(),
+            state_req_targets: [],
+        })
+    }
+    if s.outgoing.len() == 0u64 { return [] }
+
+    let items = s.outgoing.clone()
+    s.outgoing = []
+
+    let packets: Vec<Vec<u8>> = []
+    let idx: u64 = 0
+    let pkt_ctr: u64 = 0
+
+    while idx < items.len() {
+        let remaining = items.len() - idx
+        if remaining == 1u64 {
+            let mid = session_next_msg_id(mut s, now_unix_ms)
+            let seq = session_next_seq_no(mut s, items[idx].content_related)
+            if items[idx].query_id is .Some(qid) {
+                s.in_flight.push(InFlightQuery {
+                    query_id: qid,
+                    msg_id: mid,
+                    container_msg_id: mid,
+                    seq_no: seq,
+                    body: items[idx].body.clone(),
+                    acked: false,
+                })
+            }
+            if items[idx].state_req_targets.len() > 0u64 {
+                s.pending_state_reqs.push(PendingStateReq {
+                    req_msg_id: mid,
+                    target_msg_ids: items[idx].state_req_targets.clone(),
+                    sent_at_ms: now_unix_ms,
+                })
+            }
+            session_record_sent(mut s, mid, [mid].to_vec())
+            let pad_len = min_padding_len(items[idx].body.len())
+            let pad = derive_pad_bytes(pad_seed, pkt_ctr, pad_len)
+            pkt_ctr += 1u64
+            let pkt = try {
+                encrypt_message(
+                    s.auth_key,
+                    Direction.ClientToServer,
+                    s.salt,
+                    s.session_id,
+                    mid,
+                    seq,
+                    items[idx].body,
+                    pad,
+                )?
+            } catch { e => fail SessionError.DecryptFailed(e) }
+            packets.push(move pkt)
+            idx += 1u64
+        } else {
+            // Pack as many messages as fit within MAX_CONTAINER_MESSAGES and MAX_CONTAINER_BYTES
+            let batch: Vec<ContainerMessage> = []
+            let inner_ids: Vec<u64> = []
+            let batch_in_flight_start = s.in_flight.len()
+            let batch_bytes: u64 = 8u64 // msg_container header + count
+            while idx < items.len() && batch.len() < MAX_CONTAINER_MESSAGES {
+                let item_size = 16u64 + items[idx].body.len()
+                if batch.len() > 0u64 && batch_bytes + item_size > MAX_CONTAINER_BYTES {
+                    break
+                }
+                let mid = session_next_msg_id(mut s, now_unix_ms)
+                let seq = session_next_seq_no(mut s, items[idx].content_related)
+                if items[idx].query_id is .Some(qid) {
+                    s.in_flight.push(InFlightQuery {
+                        query_id: qid,
+                        msg_id: mid,
+                        container_msg_id: mid,
+                        seq_no: seq,
+                        body: items[idx].body.clone(),
+                        acked: false,
+                    })
+                }
+                if items[idx].state_req_targets.len() > 0u64 {
+                    s.pending_state_reqs.push(PendingStateReq {
+                        req_msg_id: mid,
+                        target_msg_ids: items[idx].state_req_targets.clone(),
+                        sent_at_ms: now_unix_ms,
+                    })
+                }
+                inner_ids.push(mid)
+                batch.push(ContainerMessage { msg_id: mid, seq_no: seq, body: items[idx].body.clone() })
+                batch_bytes += item_size
+                idx += 1u64
+            }
+            let container_body = MsgContainer { messages: batch }.encode()
+            // Container msg_id is strictly greater than all inner msg_ids; container seq_no is even.
+            let cmid = session_next_msg_id(mut s, now_unix_ms)
+            let cseq = session_next_seq_no(mut s, false)
+            for k in batch_in_flight_start..s.in_flight.len() {
+                s.in_flight[k].container_msg_id = cmid
+            }
+            session_record_sent(mut s, cmid, inner_ids)
+            let pad_len = min_padding_len(container_body.len())
+            let pad = derive_pad_bytes(pad_seed, pkt_ctr, pad_len)
+            pkt_ctr += 1u64
+            let pkt = try {
+                encrypt_message(
+                    s.auth_key,
+                    Direction.ClientToServer,
+                    s.salt,
+                    s.session_id,
+                    cmid,
+                    cseq,
+                    container_body,
+                    pad,
+                )?
+            } catch { e => fail SessionError.DecryptFailed(e) }
+            packets.push(move pkt)
+        }
+    }
+    packets
+}
+
+priv fn session_has_seen(s: Session, msg_id: u64) -> bool {
+    if s.seen_ids.len() >= s.cfg.max_seen_ids && msg_id <= s.min_seen_id {
+        return true
+    }
+    for id in s.seen_ids {
+        if id == msg_id { return true }
+    }
+    false
+}
+
+priv fn session_mark_seen(mut s: Session, msg_id: u64) {
+    if session_has_seen(s, msg_id) { return }
+    s.seen_ids.push(msg_id)
+    if s.seen_ids.len() > s.cfg.max_seen_ids {
+        let min_idx: u64 = 0
+        let min_val = s.seen_ids[0]
+        for i in 1..s.seen_ids.len() {
+            if s.seen_ids[i] < min_val {
+                min_val = s.seen_ids[i]
+                min_idx = i
+            }
+        }
+        try { let _ = s.seen_ids.remove(min_idx)? } catch { std.NotFound { .. } => {} }
+        if min_val > s.min_seen_id { s.min_seen_id = min_val }
+    }
+}
+
+priv fn session_check_msg_id_window(s: Session, msg_id: u64, now_unix_ms: i64) -> bool {
+    let msg_time = (msg_id >> 32).to_i64()
+    let srv_now = (now_unix_ms / 1000i64) + s.time_offset
+    msg_time >= srv_now - 300i64 && msg_time <= srv_now + 30i64
+}
+
+priv fn session_find_in_flight_by_msg_id(s: Session, msg_id: u64) -> Option<u64> {
+    for i in 0..s.in_flight.len() {
+        if s.in_flight[i].msg_id == msg_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn session_requeue_by_msg_id(mut s: Session, msg_id: u64) -> bool {
+    if session_find_in_flight_by_msg_id(s, msg_id) is .Some(idx) {
+        let q_opt: Option<InFlightQuery> = try { Option.Some(s.in_flight.remove(idx)?) } catch { std.NotFound { .. } => Option.None }
+        if q_opt is .Some(q) {
+            s.outgoing.push(QueuedOutgoing {
+                query_id: .Some(q.query_id),
+                content_related: true,
+                body: q.body,
+                state_req_targets: [],
+            })
+            return true
+        }
+    }
+    false
+}
+
+/// Asks again what a refused `msgs_state_req` asked.
+priv fn session_requeue_state_req(mut s: Session, msg_id: u64) {
+    let again: Vec<u64> = []
+    let keep: Vec<PendingStateReq> = []
+    for r in s.pending_state_reqs {
+        if r.req_msg_id == msg_id { again = r.target_msg_ids.clone() } else { keep.push(PendingStateReq { req_msg_id: r.req_msg_id, target_msg_ids: r.target_msg_ids.clone(), sent_at_ms: r.sent_at_ms }) }
+    }
+    if again.is_empty() { return }
+    s.pending_state_reqs = keep
+    s.outgoing.push(QueuedOutgoing { query_id: .None, content_related: false, body: MsgsStateReq { msg_ids: again.clone() }.encode(), state_req_targets: again })
+}
+
+/// Validates that `bad_msg_id` was recently sent by this session (outer container, query, or service
+/// message), and requeues every in-flight query belonging to `bad_msg_id` (or its container).
+/// Returns `true` iff `bad_msg_id` was found in recent sent history or in-flight queries.
+priv fn session_accept_and_requeue_bad_msg(mut s: Session, bad_msg_id: u64) -> bool {
+    let matched_ids: Option<Vec<u64>> = session_find_sent_record(s, bad_msg_id)
+    match matched_ids {
+        .Some(ids) => {
+            for id in ids {
+                let _ = session_requeue_by_msg_id(mut s, id)
+                session_requeue_state_req(mut s, id)
+            }
+            // A ping may have been in there: do not take its missing answer for a dead connection.
+            s.pending_ping_id = .None
+            s.last_ping_time_ms = .None
+            true
+        },
+        .None => session_requeue_by_msg_id(mut s, bad_msg_id),
+    }
+}
+
+priv fn session_handle_state_codes(mut s: Session, msg_ids: [u64], info: [u8]) {
+    let n = if msg_ids.len() < info.len() { msg_ids.len() } else { info.len() }
+    for i in 0..n {
+        let mid = msg_ids[i]
+        let code = info[i] & 7u8
+        if code == 1u8 || code == 2u8 || code == 3u8 {
+            // Server does not have the message (1: nothing known, 2: not received, 3: not received/high) -> resend
+            let _ = session_requeue_by_msg_id(mut s, mid)
+        } else if code == 4u8 || code == 0u8 {
+            // Server received it -> mark acknowledged and wait for its answer
+            if session_find_in_flight_by_msg_id(s, mid) is .Some(idx) {
+                s.in_flight[idx].acked = true
+            }
+        }
+    }
+}
+
+priv fn session_maybe_gunzip(s: Session, raw: [u8], depth: u32) -> Vec<u8> fails { SessionError } {
+    if depth > MAX_TL_DEPTH { fail SessionError.Wire(WireError.NestingTooDeep) }
+    if raw.len() >= 4u64 && std.bytes.load_u32_le(raw, 0) == TL_GZIP_PACKED {
+        let msg = try { decode_mtproto_message_depth(raw, depth)? } catch { e => fail SessionError.Wire(e) }
+        match msg {
+            MtprotoMessage.GzipPacked(gz) => {
+                let unpacked = try {
+                    std.compress.gzip.decompress(gz.packed_data, s.cfg.max_gunzip_bytes)?
+                } catch { _ => fail SessionError.GzipError }
+                return session_maybe_gunzip(s, unpacked, depth + 1u32)?
+            },
+            _ => (),
+        }
+    }
+    raw.to_vec()
+}
+
+priv fn session_handle_body(
+    mut s: Session,
+    msg_id: u64,
+    seq_no: u32,
+    body: [u8],
+    now_unix_ms: i64,
+    in_container: bool,
+    depth: u32,
+    mut events: Vec<SessionEvent>,
+) fails { SessionError } {
+    if depth > MAX_TL_DEPTH { fail SessionError.Wire(WireError.NestingTooDeep) }
+
+    // Content-related server messages (odd seq_no) require acknowledgement.
+    if (seq_no & 1u32) == 1u32 {
+        session_queue_ack(mut s, msg_id, now_unix_ms)
+    }
+
+    let decoded = try { decode_mtproto_message_depth(body, depth)? } catch { e => fail SessionError.Wire(e) }
+    match decoded {
+        MtprotoMessage.MsgContainer(mc) => {
+            if in_container { fail SessionError.InvalidContainer }
+            for item in mc.messages {
+                if (item.msg_id & 1u64) == 0u64 || item.msg_id >= msg_id {
+                    fail SessionError.InvalidContainer
+                }
+                if session_has_seen(s, item.msg_id) {
+                    // Repeated inner message: skip handling, but acknowledge again if content-related.
+                    if (item.seq_no & 1u32) == 1u32 {
+                        session_queue_ack(mut s, item.msg_id, now_unix_ms)
+                    }
+                    continue
+                }
+                session_mark_seen(mut s, item.msg_id)
+                // Isolate per-item decode/gzip errors so sibling messages in the container still deliver.
+                let item_res: Result<(), SessionError> = try {
+                    session_handle_body(
+                        mut s,
+                        item.msg_id,
+                        item.seq_no,
+                        item.body,
+                        now_unix_ms,
+                        true,
+                        depth + 1u32,
+                        mut events,
+                    )?
+                    .Ok(())
+                } catch { e => .Err(e) }
+                if item_res is .Err(err) {
+                    match err {
+                        SessionError.InvalidContainer => fail SessionError.InvalidContainer,
+                        _ => {
+                            events.push(SessionEvent.MalformedMessage {
+                                msg_id: item.msg_id,
+                                detail: std.text.show(err),
+                            })
+                        },
+                    }
+                }
+            }
+        },
+        MtprotoMessage.MsgCopy(orig) => {
+            if (orig.msg_id & 1u64) == 0u64 { fail SessionError.InvalidContainer }
+            if session_has_seen(s, orig.msg_id) {
+                if (orig.seq_no & 1u32) == 1u32 {
+                    session_queue_ack(mut s, orig.msg_id, now_unix_ms)
+                }
+            } else {
+                session_mark_seen(mut s, orig.msg_id)
+                session_handle_body(
+                    mut s,
+                    orig.msg_id,
+                    orig.seq_no,
+                    orig.body,
+                    now_unix_ms,
+                    in_container,
+                    depth + 1u32,
+                    mut events,
+                )?
+            }
+        },
+        MtprotoMessage.GzipPacked(gz) => {
+            let unpacked = try {
+                std.compress.gzip.decompress(gz.packed_data, s.cfg.max_gunzip_bytes)?
+            } catch { _ => fail SessionError.GzipError }
+            // Do not double-ack the same msg_id when recursing into decompressed payload
+            session_handle_body(
+                mut s,
+                msg_id,
+                seq_no & ~1u32,
+                unpacked,
+                now_unix_ms,
+                in_container,
+                depth + 1u32,
+                mut events,
+            )?
+        },
+        MtprotoMessage.RpcResult(rr) => {
+            if session_find_in_flight_by_msg_id(s, rr.req_msg_id) is .Some(idx) {
+                let q_opt: Option<InFlightQuery> = try { Option.Some(s.in_flight.remove(idx)?) } catch { std.NotFound { .. } => Option.None }
+                if q_opt is .Some(q) {
+                    let res_bytes = session_maybe_gunzip(s, rr.result, depth + 1u32) catch {
+                        // The query left the list above, so it must end here or its caller waits for ever.
+                        e => {
+                            events.push(SessionEvent.QueryFailed { query_id: q.query_id, error_code: ANSWER_UNREADABLE })
+                            fail e
+                        },
+                    }
+                    if res_bytes.len() >= 4u64 && std.bytes.load_u32_le(res_bytes, 0) == TL_RPC_ERROR {
+                        let err = RpcError.decode(res_bytes) catch {
+                            e => {
+                                events.push(SessionEvent.QueryFailed { query_id: q.query_id, error_code: ANSWER_UNREADABLE })
+                                fail SessionError.Wire(e)
+                            },
+                        }
+                        events.push(SessionEvent.RpcError {
+                            query_id: q.query_id,
+                            error_code: err.error_code,
+                            error_message: err.error_message,
+                        })
+                    } else {
+                        events.push(SessionEvent.RpcResult {
+                            query_id: q.query_id,
+                            body: res_bytes,
+                        })
+                    }
+                }
+            }
+        },
+        MtprotoMessage.RpcError(err) => {
+            events.push(SessionEvent.RpcError {
+                query_id: 0u64,
+                error_code: err.error_code,
+                error_message: err.error_message,
+            })
+        },
+        MtprotoMessage.MsgsAck(ack) => {
+            for aid in ack.msg_ids {
+                if session_find_in_flight_by_msg_id(s, aid) is .Some(idx) {
+                    s.in_flight[idx].acked = true
+                }
+            }
+        },
+        MtprotoMessage.NewSessionCreated(nsc) => {
+            s.salt = nsc.server_salt
+            // Match TDLib (SessionConnection.cpp:314-320 + Session.cpp:723-741):
+            // Map first_msg_id to its enclosing container_msg_id if known, then resend
+            // all in-flight queries whose container_msg_id < effective_first_msg_id.
+            let effective_first = nsc.first_msg_id
+            for rec in s.sent_history {
+                for inner in rec.inner_msg_ids {
+                    if inner == nsc.first_msg_id {
+                        effective_first = rec.outer_msg_id
+                        break
+                    }
+                }
+            }
+            let keep: Vec<InFlightQuery> = []
+            for q in s.in_flight {
+                if q.container_msg_id < effective_first {
+                    s.outgoing.push(QueuedOutgoing {
+                        query_id: .Some(q.query_id),
+                        content_related: true,
+                        body: q.body.clone(),
+                        state_req_targets: [],
+                    })
+                } else {
+                    keep.push(InFlightQuery {
+                        query_id: q.query_id,
+                        msg_id: q.msg_id,
+                        container_msg_id: q.container_msg_id,
+                        seq_no: q.seq_no,
+                        body: q.body.clone(),
+                        acked: q.acked,
+                    })
+                }
+            }
+            s.in_flight = keep
+            events.push(SessionEvent.NewSessionCreated {
+                first_msg_id: nsc.first_msg_id,
+                unique_id: nsc.unique_id,
+                server_salt: nsc.server_salt,
+            })
+        },
+        MtprotoMessage.BadMsgNotification(bmn) => {
+            match bmn {
+                BadMsgNotification.BadServerSalt { bad_msg_id, new_server_salt, .. } => {
+                    if session_accept_and_requeue_bad_msg(mut s, bad_msg_id) {
+                        s.salt = new_server_salt
+                        // Otherwise the next packet could go back to a cached salt that the server refuses.
+                        s.future_salts = []
+                        events.push(SessionEvent.SaltUpdated { new_salt: new_server_salt })
+                    }
+                },
+                BadMsgNotification.BadMsg { bad_msg_id, bad_msg_seqno, error_code } => {
+                    if error_code == 16i32 {
+                        // msg_id too low: advance time_offset and requeue the rejected message/container.
+                        if session_accept_and_requeue_bad_msg(mut s, bad_msg_id) {
+                            let srv_secs = (msg_id >> 32).to_i64()
+                            s.time_offset = srv_secs - (now_unix_ms / 1000i64)
+                            events.push(SessionEvent.TimeOffsetUpdated { time_offset: s.time_offset })
+                        }
+                    } else if error_code == 17i32 {
+                        // msg_id too high: matches TDLib (SessionConnection.cpp:351-356).
+                        // Cannot roll msg_id backwards in the same session; update time_offset and
+                        // require a fresh session_id.
+                        if session_accept_and_requeue_bad_msg(mut s, bad_msg_id) {
+                            let srv_secs = (msg_id >> 32).to_i64()
+                            s.time_offset = srv_secs - (now_unix_ms / 1000i64)
+                            events.push(SessionEvent.TimeOffsetUpdated { time_offset: s.time_offset })
+                            events.push(SessionEvent.SessionResetRequired { reason: "bad_msg_notification 17: msg_id too high" })
+                        }
+                    } else if error_code == 20i32 {
+                        // msg_id too old: resend under a fresh msg_id.
+                        let _ = session_accept_and_requeue_bad_msg(mut s, bad_msg_id)
+                    } else if error_code == 32i32 || error_code == 33i32 {
+                        if session_accept_and_requeue_bad_msg(mut s, bad_msg_id) {
+                            if error_code == 32i32 {
+                                let min_cs = (bad_msg_seqno / 2u32) + 2u32
+                                if s.content_seq < min_cs { s.content_seq = min_cs }
+                            } else {
+                                s.content_seq = bad_msg_seqno / 2u32
+                            }
+                        }
+                    } else {
+                        // The message may be a container: then all queries in it were refused.
+                        for id in session_find_sent_record(s, bad_msg_id) ?? [bad_msg_id] {
+                            if session_find_in_flight_by_msg_id(s, id) is .Some(idx) {
+                                let q_opt: Option<InFlightQuery> = try { Option.Some(s.in_flight.remove(idx)?) } catch { std.NotFound { .. } => Option.None }
+                                if q_opt is .Some(q) {
+                                    events.push(SessionEvent.QueryFailed { query_id: q.query_id, error_code })
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        },
+        MtprotoMessage.Pong(pg) => {
+            if s.pending_ping_id == .Some(pg.ping_id) {
+                s.pending_ping_id = .None
+            }
+            events.push(SessionEvent.Pong { ping_id: pg.ping_id })
+        },
+        MtprotoMessage.FutureSalts(fs) => {
+            if session_find_in_flight_by_msg_id(s, fs.req_msg_id) is .Some(idx) {
+                try { let _ = s.in_flight.remove(idx)? } catch { std.NotFound { .. } => {} }
+            }
+            s.future_salts = fs.salts.clone()
+            let _ = session_maybe_rotate_salt(mut s, now_unix_ms)
+            events.push(SessionEvent.FutureSalts(fs.salts))
+        },
+        MtprotoMessage.MsgDetailedInfo(info) => {
+            let ans_id = match info {
+                MsgDetailedInfo.Detailed { answer_msg_id, .. } => answer_msg_id,
+                MsgDetailedInfo.NewDetailed { answer_msg_id, .. } => answer_msg_id,
+            }
+            if session_has_seen(s, ans_id) {
+                session_queue_ack(mut s, ans_id, now_unix_ms)
+            } else {
+                s.outgoing.push(QueuedOutgoing {
+                    query_id: .None,
+                    content_related: false,
+                    body: MsgResendReq { msg_ids: [ans_id].to_vec() }.encode(),
+                    state_req_targets: [],
+                })
+            }
+        },
+        MtprotoMessage.MsgsStateReq(req) => {
+            let info: Vec<u8> = Vec.with_capacity(req.msg_ids.len())
+            for id in req.msg_ids {
+                if session_has_seen(s, id) { info.push(0x04u8) } else { info.push(0x01u8) }
+            }
+            let encoded = try { MsgsStateInfo { req_msg_id: msg_id, info }.encode()? } catch { e => fail SessionError.Wire(e) }
+            s.outgoing.push(QueuedOutgoing {
+                query_id: .None,
+                content_related: false,
+                body: encoded,
+                state_req_targets: [],
+            })
+        },
+        MtprotoMessage.MsgResendReq(req) => {
+            for id in req.msg_ids {
+                let _ = session_requeue_by_msg_id(mut s, id)
+            }
+        },
+        MtprotoMessage.MsgsStateInfo(si) => {
+            let found_idx: Option<u64> = .None
+            for i in 0..s.pending_state_reqs.len() {
+                if s.pending_state_reqs[i].req_msg_id == si.req_msg_id {
+                    found_idx = .Some(i)
+                    break
+                }
+            }
+            if found_idx is .Some(idx) {
+                let req_opt: Option<PendingStateReq> = try { Option.Some(s.pending_state_reqs.remove(idx)?) } catch { std.NotFound { .. } => Option.None }
+                if req_opt is .Some(req) {
+                    session_handle_state_codes(mut s, req.target_msg_ids, si.info)
+                }
+            }
+        },
+        MtprotoMessage.MsgsAllInfo(ai) => {
+            session_handle_state_codes(mut s, ai.msg_ids, ai.info)
+        },
+        MtprotoMessage.RpcDropAnswer(_) => (),
+        MtprotoMessage.DestroySessionRes(_) => (),
+        MtprotoMessage.DestroyAuthKeyRes(_) => (),
+        MtprotoMessage.Raw(raw) => {
+            events.push(SessionEvent.Update(raw))
+        },
+    }
+}
+
+priv fn is_clock_or_salt_correction(data: [u8]) -> bool {
+    if data.len() < 4u64 { return false }
+    let cid = std.bytes.load_u32_le(data, 0)
+    cid == TL_BAD_MSG_NOTIFICATION || cid == TL_BAD_SERVER_SALT
+}
+
+/// Decrypts, validates, and processes one incoming encrypted MTProto 2.0 packet at `now_unix_ms`
+/// (Unix milliseconds), returning all resulting `SessionEvent`s.
+///
+/// Repeated outer messages are skipped (returning no duplicate events) and acknowledged again
+/// when content-related so the server stops retransmitting them.
+pub fn Session.handle_incoming(
+    mut s: Session,
+    packet: [u8],
+    now_unix_ms: i64,
+) -> Vec<SessionEvent> fails { SessionError } {
+    let dec = try {
+        decrypt_message(s.auth_key, Direction.ServerToClient, s.session_id, packet)?
+    } catch { e => fail SessionError.DecryptFailed(e) }
+
+    // Enforce -300s..+30s msg_id window (allowing bad_msg_notification / bad_server_salt
+    // so the session can recover when the local clock is skewed).
+    if !session_check_msg_id_window(s, dec.msg_id, now_unix_ms) && !is_clock_or_salt_correction(dec.data) {
+        fail SessionError.MsgIdOutOfWindow
+    }
+
+    if session_has_seen(s, dec.msg_id) {
+        if (dec.seq_no & 1u32) == 1u32 {
+            session_queue_ack(mut s, dec.msg_id, now_unix_ms)
+        }
+        return []
+    }
+    session_mark_seen(mut s, dec.msg_id)
+
+    let events: Vec<SessionEvent> = []
+    session_handle_body(
+        mut s,
+        dec.msg_id,
+        dec.seq_no,
+        dec.data,
+        now_unix_ms,
+        false,
+        0u32,
+        mut events,
+    ) catch {
+        // The messages before the broken one count as seen and never come again: deliver their events.
+        e => if events.is_empty() { fail e } else { events.push(SessionEvent.MalformedMessage { msg_id: dec.msg_id, detail: std.text.show(e) }) },
+    }
+    events
+}
