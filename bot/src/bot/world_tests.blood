@@ -1,0 +1,119 @@
+namespace bloodgram
+
+/// A counter under a button, and an echo.
+priv layer Counter: App needs { Bot, Storage } {
+    fn routes() -> Vec<Route> {
+        [Route.message("start", Filter.command("start")), Route.callback("more", Filter.callback("more")), Route.message("echo", Filter.content("text"))]
+    }
+
+    fn handle(mut ctx: Context) fails { BotError, StorageError, AppError, Skip } {
+        if ctx.route == "more" {
+            let .Some(q) = ctx.callback() else { return }
+            let .Some(.Message(under)) = q.message else { return }
+            let m = under.get()
+            let _ = Bot.edit_message_text(.{ chat_id: .Some(.Id(m.chat.id)), message_id: .Some(m.message_id), text: .Some("${m.text ?? ""}+"), reply_markup: .Some(one_button("More", "more")) })?
+            let _ = Bot.answer_callback_query(.{ callback_query_id: q.id.clone(), text: .Some("done") })?
+            return
+        }
+        let .Some(m) = ctx.message() else { return }
+        let _ = if ctx.route == "start" {
+            Bot.send_message(.{ chat_id: .Some(.Id(m.chat.id)), text: "<b>0</b>", parse_mode: .Some("HTML"), reply_markup: .Some(.Inline(one_button("More", "more"))) })?
+        } else { m.answer(ctx.text())? }
+    }
+}
+
+priv fn one_button(label: str, data: str) -> InlineKeyboardMarkup { InlineKeyboardMarkup { inline_keyboard: [[InlineKeyboardButton { text: label.clone(), callback_data: .Some(data.clone()) }]] } }
+
+priv fn texts(chat: i64) -> Vec<str> needs { World } {
+    let out: Vec<str> = []
+    for m in World.messages(chat) { out.push((m.text ?? m.caption ?? "").clone()) }
+    out
+}
+
+/// Telegram's reason, or `""` if the request went through.
+priv fn reason<T>(r: Result<T, BotError>) -> str {
+    match r {
+        .Ok(_) => "",
+        .Err(.BadRequest { description }) => description.clone(),
+        .Err(.Forbidden { description }) => description.clone(),
+        .Err(e) => "$e",
+    }
+}
+
+test "a conversation in the simulated world" {
+    provide { Bot.World("my_bot"), Storage.Memory, std.sys.Stdio.Null, Hooks.None, Counter } {
+        let d = Dispatcher.new("my_bot", DispatchOptions {})?
+        let ada = Actor {}
+        assert World.presses(ada, "More") is .None
+        assert d.feed(World.says(ada, "/start"))
+        assert texts(5) == ["/start", "0"]
+        assert World.messages(5)[1].entities is .Some(e) && e[0].type == "bold"
+        for _ in 0..2 {
+            let .Some(click) = World.presses(ada, "More") else { fail AppError { detail: "no button" } }
+            assert d.feed(click)
+        }
+        assert texts(5) == ["/start", "0++"]
+        assert World.popups() == ["done", "done"]
+        assert World.presses(ada, "Less") is .None
+        assert d.feed(World.says(ada, "hello"))
+        assert texts(5) == ["/start", "0++", "hello", "hello"]
+        // Each chat is apart.
+        assert World.messages(6).is_empty()
+    }
+}
+
+test "the world refuses what Telegram refuses" {
+    provide { Bot.World("my_bot") } {
+        let ada = Actor {}
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "hi" })) == "Bad Request: chat not found"
+        let _ = World.says(ada, "hi")
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: " " })) == "Bad Request: message text is empty"
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "a".repeat(4097) })) == "Bad Request: message is too long"
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "<b>x", parse_mode: .Some("HTML") })).starts_with("Bad Request: can't parse entities")
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "x", reply_markup: .Some(.Inline(one_button("b", "a".repeat(65)))) })) == "Bad Request: BUTTON_DATA_INVALID"
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "x", reply_parameters: .Some(ReplyParameters { message_id: .Some(99) }) })) == "Bad Request: message to be replied not found"
+        let sent = Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "x" })?
+        assert reason(try Bot.edit_message_text(.{ chat_id: .Some(.Id(5)), message_id: .Some(sent.message_id), text: .Some("x") })).starts_with("Bad Request: message is not modified")
+        assert reason(try Bot.edit_message_text(.{ chat_id: .Some(.Id(5)), message_id: .Some(World.messages(5)[0].message_id), text: .Some("y") })) == "Bad Request: message can't be edited"
+        assert Bot.delete_message(.{ chat_id: .Id(5), message_id: sent.message_id })?
+        assert reason(try Bot.delete_message(.{ chat_id: .Id(5), message_id: sent.message_id })) == "Bad Request: message to delete not found"
+        World.blocks(ada)
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "x" })) == "Forbidden: bot was blocked by the user"
+        let _ = World.says(ada, "back")
+        assert reason(try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "x" })) == ""
+        // What it does not know, it says, unless the test gives an answer.
+        assert reason(try Bot.get_my_commands(.{})).starts_with("Bad Request: the test world does not know getMyCommands")
+        MockBot.on("getMyCommands", .Result("[]"))
+        assert Bot.get_my_commands(.{})?.is_empty()
+        MockBot.on("sendMessage", .Fail(.RetryAfter { seconds: 3, description: "slow" }))
+        assert (try Bot.send_message(.{ chat_id: .Some(.Id(5)), text: "x" })) is .Err(.RetryAfter { seconds: 3, .. })
+    }
+}
+
+test "groups, files and copies in the simulated world" {
+    provide { Bot.World("my_bot") } {
+        let bob = Actor { id: 7, name: "Bob", chat: -1001234567890 }
+        let there = ChatId.Id(bob.chat)
+        let _ = World.joins(bob)
+        assert Bot.get_chat_member_count(.{ chat_id: there.clone() })? == 2
+        assert Bot.get_chat_member(.{ chat_id: there.clone(), user_id: 7 })? is .Member(_)
+        assert Bot.ban_chat_member(.{ chat_id: there.clone(), user_id: 7 })?
+        assert Bot.get_chat_member(.{ chat_id: there.clone(), user_id: 7 })? is .Banned(_)
+        assert Bot.get_chat_member_count(.{ chat_id: there.clone() })? == 1
+        assert Bot.get_chat(.{ chat_id: there.clone() })?.type == "supergroup"
+
+        let doc = Bot.send_document(.{ chat_id: .Some(there.clone()), document: InputFile.from_bytes("a.txt", [1, 2, 3]), caption: .Some("a file") })?
+        let .Some(file) = doc.document else { fail AppError { detail: "no document" } }
+        let path = Bot.get_file(.{ file_id: file.get().file_id.clone() })?.file_path ?? ""
+        assert Bot.fetch(path)? == [1, 2, 3]
+
+        let ada = Actor {}
+        let _ = World.says(ada, "hi")
+        let sent = Bot.forward_message(.{ chat_id: .Id(5), from_chat_id: there.clone(), message_id: doc.message_id })?
+        assert sent.forward_origin is .Some(.User(o)) && o.sender_user.id == 42
+        let copy = Bot.copy_message(.{ chat_id: .Id(5), from_chat_id: there, message_id: doc.message_id, caption: .Some("mine") })?
+        assert copy.message_id > sent.message_id
+        assert texts(5) == ["hi", "a file", "mine"]
+        assert World.messages(5)[2].forward_origin is .None
+    }
+}

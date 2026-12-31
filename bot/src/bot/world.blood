@@ -1,0 +1,361 @@
+/// A small Telegram for tests: it keeps the messages, knows who is where, and refuses what Telegram
+/// would refuse.
+namespace bloodgram
+
+/// What happens in `Bot.World`. People act in it with `World.says`, `World.presses`, `World.joins` and
+/// so on, whose updates go to `Dispatcher.feed`.
+pub shareable service World {
+    /// The messages of a chat that still exist, oldest first, of people and of the bot.
+    fn messages(chat_id: i64) -> Vec<Message>;
+    /// The texts of `answerCallbackQuery`, oldest first; `""` where there was none.
+    fn popups() -> Vec<str>;
+    /// `who` writes a text or a command. Their private chat with the bot begins with it.
+    fn says(who: Actor, text: str) -> Update;
+    /// `who` presses the newest button with this label in their chat. `.None` if there is none, or
+    /// if it is not one that asks the bot.
+    fn presses(who: Actor, label: str) -> Option<Update>;
+    /// `who` comes into the group `who.chat`.
+    fn joins(who: Actor) -> Update;
+    fn leaves(who: Actor) -> Update;
+    /// The bot cannot write to `who` any more, until they say something in private.
+    fn blocks(who: Actor);
+}
+
+/// The chat a member belongs to, the person, and `member`, `restricted`, `left` or `kicked`.
+priv struct Resident { chat: i64, user: User, status: str, until: i64 }
+
+priv struct WorldState {
+    me: User, now: i64 = 1_700_000_000, next: i64 = 1, messages: Vec<Message>, chats: Vec<Chat>, people: Vec<Resident>, blocked: Vec<i64>, popups: Vec<str>,
+    calls: Vec<MockCall>, script: Vec<(str, MockReply)>, files: Vec<(str, Vec<u8>)>,
+}
+
+/// Of all kinds of keyboards only the buttons under a message are kept.
+@derive(std.Json)
+priv struct WorldKeys { pub inline_keyboard: Option<Vec<Vec<InlineKeyboardButton>>> = .None }
+
+/// The parameters that the world understands, of whichever method.
+@derive(std.Json)
+priv struct WorldAsk {
+    pub chat_id: Option<ChatId> = .None
+    pub from_chat_id: Option<ChatId> = .None
+    pub message_id: Option<i64> = .None
+    pub message_ids: Option<Vec<i64>> = .None
+    pub user_id: Option<i64> = .None
+    pub until_date: Option<i64> = .None
+    pub text: Option<str> = .None
+    pub caption: Option<str> = .None
+    pub parse_mode: Option<str> = .None
+    pub entities: Option<Vec<MessageEntity>> = .None
+    pub caption_entities: Option<Vec<MessageEntity>> = .None
+    pub reply_markup: Option<WorldKeys> = .None
+    pub reply_parameters: Option<ReplyParameters> = .None
+    pub file_id: Option<str> = .None
+}
+
+/// A bot named `username` in a world of its own. Besides `World` it is a `MockBot`: `calls()` lists
+/// the requests, and an answer given with `on` goes before what the world would say. It simulates
+/// sending, copying, forwarding, editing and deleting messages, members of groups, chats and files.
+/// Settings and the like are answered with `true`; any other method needs an answer from `on`.
+pub layer Bot.World(username: str): Bot, MockBot, World {
+    let state: std.sync.Shared<std.sync.Mutex<WorldState>> = new_world(username)
+
+    fn send(call: Call) -> str fails { BotError } {
+        let reply = std.sync.Shared.with_mutex(state, { mut w =>
+            let files: Vec<str> = []
+            for f in call.form.files { files.push(f.field.clone()) }
+            w.calls.push(MockCall { method: call.method.clone(), params: call.params.clone(), files })
+            if w.script.any({ r => r.0 == call.method }) { mock_take(mut w.script, call.method) } else {
+                try { MockReply.Result(w.answer(call)?) } catch { e => MockReply.Fail(e) }
+            }
+        })
+        match reply {
+            .Result(text) => text.clone(),
+            .Fail(e) => fail e.clone(),
+        }
+    }
+
+    fn fetch(file_path: str) -> Vec<u8> fails { BotError } {
+        let found = std.sync.Shared.with_mutex(state, { w => w.files.find({ f => f.0 == file_path }) })
+        let .Some(f) = found else { fail BotError.NotFound { description: "Not Found" } }
+        f.1.clone()
+    }
+
+    fn id() -> i64 { 42 }
+    fn on(method: str, reply: MockReply) { std.sync.Shared.with_mutex(state, { mut w => w.script.push((method.clone(), reply.clone())) }) }
+    fn put_file(file_path: str, data: Vec<u8>) { std.sync.Shared.with_mutex(state, { mut w => w.files.push((file_path.clone(), data.clone())) }) }
+    fn calls() -> Vec<MockCall> { std.sync.Shared.with_mutex(state, { w => w.calls.clone() }) }
+    fn clear() { std.sync.Shared.with_mutex(state, { mut w => w.calls.clear() }) }
+
+    fn messages(chat_id: i64) -> Vec<Message> { std.sync.Shared.with_mutex(state, { w => w.messages.filter({ m => m.chat.id == chat_id }) }) }
+    fn popups() -> Vec<str> { std.sync.Shared.with_mutex(state, { w => w.popups.clone() }) }
+
+    fn says(who: Actor, text: str) -> Update {
+        std.sync.Shared.with_mutex(state, { mut w =>
+            w.enter(who)
+            let m = who.message(text)
+            m.message_id = w.number()
+            w.messages.push(m.clone())
+            Update { update_id: m.message_id, event: .Message(m) }
+        })
+    }
+
+    fn presses(who: Actor, label: str) -> Option<Update> {
+        std.sync.Shared.with_mutex(state, { mut w =>
+            let place = who.place().id
+            let found: Option<(Message, str)> = .None
+            for m in w.messages {
+                if m.chat.id != place { continue }
+                let .Some(keys) = m.reply_markup else { continue }
+                for row in keys.get().inline_keyboard { for b in row {
+                    if b.text == label { found = if b.callback_data is .Some(data) { .Some((m.clone(), data.clone())) } else { .None } }
+                } }
+            }
+            match move found {
+                .Some((under, data)) => {
+                    let n = w.number()
+                    .Some(Update { update_id: n, event: .CallbackQuery(CallbackQuery { id: "$n", from: who.user(), chat_instance: "$place", message: .Some(.Message(Ref.new(under))), data: .Some(data) }) })
+                },
+                .None => .None,
+            }
+        })
+    }
+
+    fn joins(who: Actor) -> Update { std.sync.Shared.with_mutex(state, { mut w => w.enter(who) }); who.joins() }
+    fn leaves(who: Actor) -> Update { std.sync.Shared.with_mutex(state, { mut w => w.put(who.place().id, who.user(), "left", 0) }); who.leaves() }
+    fn blocks(who: Actor) { std.sync.Shared.with_mutex(state, { mut w => w.blocked.push(who.id) }) }
+}
+
+priv fn new_world(username: str) -> std.sync.Shared<std.sync.Mutex<WorldState>> {
+    std.sync.Shared.new_mutex(WorldState {
+        me: User { id: 42, is_bot: true, first_name: "Bot", username: .Some(username.clone()) },
+        messages: [], chats: [], people: [], blocked: [], popups: [], calls: [], script: [], files: [],
+    })
+}
+
+priv fn refuse(why: str) -> BotError { .BadRequest { description: "Bad Request: $why" } }
+
+/// The next number for a message, an update or a file.
+priv fn WorldState.number(mut w: WorldState) -> i64 { w.next += 1; w.next - 1 }
+
+/// `who` is in their chat from now on.
+priv fn WorldState.enter(mut w: WorldState, who: Actor) {
+    let place = who.place()
+    w.now = who.now
+    if place.id == who.id { w.blocked = w.blocked.filter({ id => id != who.id }) }
+    if !w.chats.any({ c => c.id == place.id }) { w.chats.push(place.clone()) }
+    w.put(place.id, who.user(), "member", 0)
+}
+
+priv fn WorldState.put(mut w: WorldState, chat: i64, user: User, status: str, until: i64) {
+    w.people = w.people.filter({ p => p.chat != chat || p.user.id != user.id })
+    w.people.push(Resident { chat, user: user.clone(), status: status.clone(), until })
+}
+
+/// The chat that a request names, as far as the world knows it.
+priv fn WorldState.chat(w: WorldState, at: Option<ChatId>) -> Chat fails { BotError } {
+    let found: Option<Chat> = match at {
+        .Some(.Id(id)) => w.chats.find({ c => c.id == id }),
+        .Some(.Username(name)) => w.chats.find({ c => c.id < 0 && "@${c.username ?? ""}" == name }),
+        .None => .None,
+    }
+    let .Some(chat) = found else { fail refuse("chat not found") }
+    chat.clone()
+}
+
+/// The chat, if the bot can write to it.
+priv fn WorldState.open_chat(w: WorldState, at: Option<ChatId>) -> Chat fails { BotError } {
+    let chat = w.chat(at)?
+    if w.blocked.any({ id => id == chat.id }) { fail BotError.Forbidden { description: "Forbidden: bot was blocked by the user" } }
+    chat
+}
+
+priv fn WorldState.find(w: WorldState, chat: i64, id: Option<i64>, why: str) -> u64 fails { BotError } {
+    let wanted = id ?? 0
+    for i in 0..w.messages.len() { if w.messages[i].chat.id == chat && w.messages[i].message_id == wanted { return i } }
+    fail refuse(why)
+}
+
+/// Text and formatting as people would see them.
+priv fn read_markup(text: str, entities: Option<Vec<MessageEntity>>, mode: Option<str>, longest: i64) -> (str, Option<Vec<MessageEntity>>) fails { BotError } {
+    let seen = match mode {
+        .Some("HTML") => parse_html(text) catch { bad => fail refuse("can't parse entities: ${bad.detail}") },
+        .Some("MarkdownV2") => parse_markdown(text) catch { bad => fail refuse("can't parse entities: ${bad.detail}") },
+        _ => Styled { text: text.clone(), entities: (entities ?? []).clone(), units: 0 },
+    }
+    if utf16_len(seen.text) > longest { fail refuse(if longest == 4096 { "message is too long" } else { "message caption is too long" }) }
+    (seen.text.clone(), if seen.entities.is_empty() { .None } else { .Some(seen.entities.clone()) })
+}
+
+/// The buttons under a message. Other keyboards are not part of it.
+priv fn buttons(markup: Option<WorldKeys>) -> Option<Ref<InlineKeyboardMarkup>> fails { BotError } {
+    let .Some(keys) = markup else { return .None }
+    let .Some(rows) = keys.inline_keyboard else { return .None }
+    for row in rows { for b in row {
+        if b.text.is_empty() { fail refuse("text buttons are unallowed in the inline keyboard") }
+        if (b.callback_data ?? "").len() > 64 { fail refuse("BUTTON_DATA_INVALID") }
+    } }
+    if rows.is_empty() { .None } else { .Some(Ref.new(InlineKeyboardMarkup { inline_keyboard: rows.clone() })) }
+}
+
+priv fn WorldState.answer(mut w: WorldState, call: Call) -> str fails { BotError } {
+    let ask = std.json.decode<WorldAsk>(call.params) catch { bad => fail refuse("can't read the parameters: ${bad.format()}") }
+    match call.method {
+        "getMe" => std.json.encode(w.me),
+        "sendMessage" => w.write(ask, "", call)?,
+        "sendPhoto" | "sendDocument" | "sendVideo" | "sendAnimation" | "sendAudio" | "sendVoice" | "sendVideoNote" | "sendSticker" => w.write(ask, call.method[4..call.method.len()].clone(), call)?,
+        "copyMessage" | "forwardMessage" => w.pass_on(ask, call.method == "forwardMessage")?,
+        "editMessageText" | "editMessageCaption" | "editMessageReplyMarkup" => w.edit(ask, call.method)?,
+        "deleteMessage" => {
+            let chat = w.chat(ask.chat_id)?
+            let at = w.find(chat.id, ask.message_id, "message to delete not found")?
+            let _ = try w.messages.remove(at)
+            "true"
+        },
+        "deleteMessages" => {
+            let chat = w.chat(ask.chat_id)?
+            let ids = ask.message_ids ?? []
+            w.messages = w.messages.filter({ m => m.chat.id != chat.id || !ids.any({ id => id == m.message_id }) })
+            "true"
+        },
+        "answerCallbackQuery" => {
+            w.popups.push(ask.text ?? "")
+            "true"
+        },
+        "getChat" => {
+            let c = w.chat(ask.chat_id)?
+            std.json.encode(ChatFullInfo { id: c.id, type: c.type.clone(), title: c.title.clone(), username: c.username.clone(), first_name: c.first_name.clone(), accent_color_id: 0, max_reaction_count: 11, accepted_gift_types: Ref.new(AcceptedGiftTypes {}) })
+        },
+        "getChatMember" => {
+            let chat = w.chat(ask.chat_id)?
+            let who = ask.user_id ?? 0
+            let .Some(p) = w.people.find({ p => p.chat == chat.id && p.user.id == who }) else { fail refuse("member not found") }
+            let member: ChatMember = match p.status {
+                "member" => .Member(ChatMemberMember { user: p.user.clone() }),
+                "restricted" => .Restricted(ChatMemberRestricted { user: p.user.clone(), is_member: true, until_date: p.until }),
+                "kicked" => .Banned(ChatMemberBanned { user: p.user.clone(), until_date: p.until }),
+                _ => .Left(ChatMemberLeft { user: p.user.clone() }),
+            }
+            std.json.encode(member)
+        },
+        "getChatMemberCount" => {
+            let chat = w.chat(ask.chat_id)?
+            // The bot itself is a member too.
+            "${w.people.filter({ p => p.chat == chat.id && (p.status == "member" || p.status == "restricted") }).len() + 1}"
+        },
+        "banChatMember" => w.treat(ask, "kicked")?,
+        "unbanChatMember" => w.treat(ask, "left")?,
+        "restrictChatMember" => w.treat(ask, "restricted")?,
+        "getFile" => {
+            let id = ask.file_id ?? ""
+            let .Some(f) = w.files.find({ f => f.0 == id }) else { fail refuse("invalid file_id") }
+            std.json.encode(File { file_id: id.clone(), file_unique_id: id.clone(), file_size: .Some(f.1.len().to_i64()), file_path: .Some(id.clone()) })
+        },
+        m => {
+            for start in ["set", "answer", "pin", "unpin", "sendChatAction"] { if m.starts_with(start) { return "true" } }
+            fail refuse("the test world does not know $m; give it an answer with MockBot.on")
+        },
+    }
+}
+
+priv fn WorldState.treat(mut w: WorldState, ask: WorldAsk, status: str) -> str fails { BotError } {
+    let chat = w.chat(ask.chat_id)?
+    if chat.id > 0 { fail refuse("can't ban members in private chats") }
+    let who = ask.user_id ?? 0
+    let .Some(p) = w.people.find({ p => p.chat == chat.id && p.user.id == who }) else { fail refuse("PARTICIPANT_ID_INVALID") }
+    let user = p.user.clone()
+    w.put(chat.id, user, status, ask.until_date ?? 0)
+    "true"
+}
+
+/// A new message of the bot, with a file if `kind` names one.
+priv fn WorldState.write(mut w: WorldState, ask: WorldAsk, kind: str, call: Call) -> str fails { BotError } {
+    let chat = w.open_chat(ask.chat_id)?
+    let m = Message { message_id: 0, from: .Some(w.me.clone()), date: w.now, chat, reply_markup: buttons(ask.reply_markup)? }
+    if ask.reply_parameters is .Some(r) {
+        let at = w.find(m.chat.id, r.message_id, "message to be replied not found")?
+        m.reply_to_message = .Some(Ref.new(w.messages[at].clone()))
+    }
+    if kind.is_empty() {
+        let (text, entities) = read_markup(ask.text ?? "", ask.entities, ask.parse_mode, 4096)?
+        if text.trim().is_empty() { fail refuse("message text is empty") }
+        m.text = .Some(text)
+        m.entities = entities
+    } else {
+        if ask.caption is .Some(c) {
+            let (text, entities) = read_markup(c, ask.caption_entities, ask.parse_mode, 1024)?
+            m.caption = .Some(text)
+            m.caption_entities = entities
+        }
+        let id = "file${w.number()}"
+        // What was uploaded can be downloaded again.
+        if !call.form.files.is_empty() { w.files.push((id.clone(), call.form.files[0].data.clone())) }
+        let all = "{\"file_id\":\"$id\",\"file_unique_id\":\"$id\",\"width\":1,\"height\":1,\"length\":1,\"duration\":1,\"is_animated\":false,\"is_video\":false,\"type\":\"regular\"}"
+        match kind {
+            "Photo" => m.photo = .Some([part<PhotoSize>(all)?]),
+            "Document" => m.document = .Some(Ref.new(part<Document>(all)?)),
+            "Video" => m.video = .Some(Ref.new(part<Video>(all)?)),
+            "Animation" => m.animation = .Some(Ref.new(part<Animation>(all)?)),
+            "Audio" => m.audio = .Some(Ref.new(part<Audio>(all)?)),
+            "Voice" => m.voice = .Some(Ref.new(part<Voice>(all)?)),
+            "VideoNote" => m.video_note = .Some(Ref.new(part<VideoNote>(all)?)),
+            _ => m.sticker = .Some(Ref.new(part<Sticker>(all)?)),
+        }
+    }
+    m.message_id = w.number()
+    w.messages.push(m.clone())
+    std.json.encode(m)
+}
+
+priv fn part<T: std.Json>(all: str) -> T fails { BotError } { std.json.decode<T>(all) catch { bad => fail refuse(bad.format()) } }
+
+priv fn WorldState.pass_on(mut w: WorldState, ask: WorldAsk, forward: bool) -> str fails { BotError } {
+    let to = w.open_chat(ask.chat_id)?
+    let from = w.chat(ask.from_chat_id)?
+    let at = w.find(from.id, ask.message_id, if forward { "message to forward not found" } else { "message to copy not found" })?
+    let m = w.messages[at].clone()
+    if forward {
+        if m.forward_origin is .None && m.from is .Some(u) { m.forward_origin = .Some(.User(MessageOriginUser { date: m.date, sender_user: u.clone() })) }
+        m.reply_markup = .None
+    } else {
+        m.forward_origin = .None
+        m.reply_markup = buttons(ask.reply_markup)?
+        if ask.caption is .Some(c) {
+            let (text, entities) = read_markup(c, ask.caption_entities, ask.parse_mode, 1024)?
+            m.caption = .Some(text)
+            m.caption_entities = entities
+        }
+    }
+    m.reply_to_message = .None
+    m.from = .Some(w.me.clone())
+    m.chat = to
+    m.date = w.now
+    m.message_id = w.number()
+    w.messages.push(m.clone())
+    if forward { std.json.encode(m) } else { std.json.encode(MessageId { message_id: m.message_id }) }
+}
+
+priv fn WorldState.edit(mut w: WorldState, ask: WorldAsk, method: str) -> str fails { BotError } {
+    let chat = w.open_chat(ask.chat_id)?
+    let at = w.find(chat.id, ask.message_id, "message to edit not found")?
+    let m = w.messages[at].clone()
+    let before = std.json.encode(m)
+    if m.from is .Some(u) && u.id != w.me.id { fail refuse("message can't be edited") }
+    if method == "editMessageText" {
+        if m.text is .None { fail refuse("there is no text in the message to edit") }
+        let (text, entities) = read_markup(ask.text ?? "", ask.entities, ask.parse_mode, 4096)?
+        if text.trim().is_empty() { fail refuse("message text is empty") }
+        m.text = .Some(text)
+        m.entities = entities
+    }
+    if method == "editMessageCaption" {
+        if m.text is .Some(_) { fail refuse("there is no caption in the message to edit") }
+        let (text, entities) = read_markup(ask.caption ?? "", ask.caption_entities, ask.parse_mode, 1024)?
+        m.caption = if text.is_empty() { .None } else { .Some(text) }
+        m.caption_entities = entities
+    }
+    m.reply_markup = buttons(ask.reply_markup)?
+    if std.json.encode(m) == before { fail refuse("message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message") }
+    m.edit_date = .Some(w.now)
+    w.messages[at] = m.clone()
+    std.json.encode(m)
+}
