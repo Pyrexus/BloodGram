@@ -54,7 +54,8 @@ pub fn Client.copy_story(to: Who, from: Who, id: i32, s: StoryOptions = StoryOpt
 
 pub fn Client.edit_story_caption(chat: Who, id: i32, caption: str, markup: Markup = .Plain) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError, bloodgram.MarkupError } {
     let t = read_text(caption, markup)?
-    sent_story(bloodgram.tl.Api.stories_edit_story(bloodgram.tl.StoriesEditStory { peer: Client.input_peer(chat)?, id, caption: .Some(t.text.clone()), entities: t.entities.clone() })?)?
+    // Text and formatting share one flag: without the second, the first would not be sent.
+    sent_story(bloodgram.tl.Api.stories_edit_story(bloodgram.tl.StoriesEditStory { peer: Client.input_peer(chat)?, id, caption: .Some(t.text.clone()), entities: .Some(t.entities ?? []) })?)?
 }
 
 pub fn Client.edit_story_privacy(chat: Who, id: i32, rules: Vec<bloodgram.tl.InputPrivacyRule>) -> bloodgram.tl.StoryItem needs { Client, bloodgram.tl.Api } fails { bloodgram.tl.ApiError, PeerError } { sent_story(bloodgram.tl.Api.stories_edit_story(bloodgram.tl.StoriesEditStory { peer: Client.input_peer(chat)?, id, privacy_rules: .Some(rules.clone()) })?)? }
